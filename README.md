@@ -1,0 +1,49 @@
+# CNR offline
+
+Keeps **Cops N Robbers: Pixel Craft Gun** (Android, `com.joydo.minestrikenew`, version 18.6.0) playable after
+its servers shut down on **16 January 2027**, with no network, for as long as the phone runs it.
+
+The project ships **tools and a server, never the game**:
+
+- **`cnr-patch`** turns *your own copy* of the game into a patched, re-signed APK that talks to a local server
+  instead of the official one.
+- **`cnr-server`** is that local server. Today it runs on a computer and reaches the phone over USB
+  (`adb reverse`). Later builds will put it inside the APK, started in the game's own process.
+
+Multiplayer is out of scope. Single-player content, progression, saves, the store (purchases are granted
+or disabled, never charged) and scheduled events are the goal.
+
+## Status
+
+Build 01 (milestone M0): the patcher, the server skeleton (router, login, a safe answer for every API call)
+and the research tools. The game is **not playable yet**: player state lives behind a KBEngine connection
+that is recorded but not yet emulated. See [docs/STATUS.md](docs/STATUS.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Quick start (developers)
+
+```bash
+scripts/build.sh all                     # build + tests
+scripts/build.sh server                  # local server on 127.0.0.1:15030
+CNR_XAPK=~/game.xapk CNR_FF_LATE=~/ff_late scripts/build.sh patch
+scripts/build.sh install                 # adb install-multiple + adb reverse
+```
+
+Players: see [docs/PLAYER-SETUP.md](docs/PLAYER-SETUP.md).
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [docs/BRIEF.md](docs/BRIEF.md) | goals, ground rules, game facts |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | how the pieces fit |
+| [docs/PROTOCOL.md](docs/PROTOCOL.md) | what the game sends and what the server answers |
+| [docs/MODULES.md](docs/MODULES.md) | code layout and coding rules |
+| [docs/DEV-LOOP.md](docs/DEV-LOOP.md) | build, run, patch, test on a phone, collect logs |
+| [docs/STATUS.md](docs/STATUS.md) | per-build results and device checklists |
+| [docs/research/](docs/research/) | research notes 01–08 with evidence and confidence |
+
+## Legal and ethics
+
+No game files are in this repository or its releases: no APK, libraries, assemblies, decompiled code, data,
+textures, audio or keys. The patcher only works on a copy the player already has. There is no payment and no
+tracking: analytics, ads and crash-report endpoints are accepted and dropped.

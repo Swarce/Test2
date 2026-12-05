@@ -1,0 +1,44 @@
+# Status
+
+## Build 01 (b01, milestone M0)
+
+### What is in it
+
+- **Patcher** (`cnr-patch`): reads an `.xapk`, a folder from `adb pull`, or APK files; rewrites the three
+  router URLs in the IL2CPP metadata to `http://127.0.0.1:15030`; writes a new `unity_app_guid` so Unity
+  re-extracts the patched metadata; merges the 53 `ff_late` bundles into the APK and removes the pack from
+  `CustomAssetPacksData.json`; strips the old signatures; aligns stored entries; signs base and split with
+  the player's key (created on first use in `~/.config/CNR/`); verifies every entry and the signature;
+  writes `deliver/patch-report-b01.txt`.
+- **Server** (`cnr-server`, standalone): router, frontend API with visitor login and an exact-type empty
+  answer for every other call, empty answers for gateway calls, 404 for missing files, a record-only
+  KBEngine listener, a status page at `/cnr/status`, one log file per start.
+- **Research tools** (`tools/research`), **tests** (38), **docs**, `scripts/build.sh`.
+
+### Results on the computer
+
+- `scripts/build.sh all`: build clean (warnings are errors), **38 of 38 tests pass** with the real game
+  (`CNR_XAPK`, `CNR_FF_LATE`, `CNR_PROTOS`); 36 pass and 2 skip without it.
+- Real game patched in about 20 s. Independent checks (Python `zipfile`, `unzip -t`, `zipalign -c -p 4`,
+  `apksigner verify`): of the base APK's 1,331 entries, 1,324 are byte-identical to the original, 3 changed as
+  intended (metadata, guid, pack config), the 4 signature files were replaced by the new signature, and 53
+  bundles were added byte-identical to the player's pack. In the metadata only the three literals' bytes and their three length fields changed.
+- Server replies parse with the game's own rebuilt schemas (router, login, fallback types).
+
+### Device checklist (Galaxy S22)
+
+The game is **not expected to reach the lobby** in b01: player state needs the KBEngine emulator (b02).
+This run is to confirm the patch and record what the game sends. All items: expected; to be confirmed on a
+device.
+
+| # | Check | How to see it | Result |
+| --- | --- | --- | --- |
+| 1 | Patched APK installs (after uninstalling the Play version) | `adb install-multiple` says Success | |
+| 2 | Game starts; no HTProtect kill or warning | the splash and loading screens appear | |
+| 3 | Router call arrives over plain HTTP | server log: `POST /router/ServerCheck` | |
+| 4 | Visitor login succeeds | server log: `account/ReqLogin`, `login idp=0 account=10000001` | |
+| 5 | KBEngine connection recorded | server log: `[kbe] connection from` and hex bytes | |
+| 6 | No asset-pack download prompt; `ff_late` content loads | no "download" dialog; `adb logcat` shows no missing-bundle errors | |
+| 7 | List of API / gateway calls made before it stops | server log: `FALLBACK` and `UNHANDLED` lines | |
+
+Logs to send: `cnr-data/logs/cnr-*.log` and the `adb logcat` capture (see DEV-LOOP).

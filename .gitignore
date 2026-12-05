@@ -1,0 +1,35 @@
+# Build outputs
+__pycache__/
+*.pyc
+.venv/
+bin/
+obj/
+build/
+*.user
+.vs/
+.idea/
+
+# Patched APKs, reports and signing material never live in the repo
+deliver/
+*.p12
+*.jks
+*.keystore
+*.pass
+
+# Local server data (saves, logs)
+cnr-data/
+
+# Game files: never commit any of these (see docs/BRIEF.md ground rules)
+*.apk
+*.xapk
+*.apks
+*.aab
+*.obb
+*.bundle
+*.so
+global-metadata.dat
+libil2cpp*
+ff_late*/
+assetpacks/
+*.fds
+content/endpoints.json

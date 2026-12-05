@@ -1,0 +1,92 @@
+using System.Buffers.Binary;
+using System.Text;
+using Cnr.Patcher.Zip;
+
+namespace Cnr.Tests;
+
+/// <summary>Synthetic stand-ins for game files. No real game data is used in these tests.</summary>
+public static class TestData
+{
+    public static string TempDir()
+    {
+        var d = Path.Combine(Path.GetTempPath(), "cnr-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(d);
+        return d;
+    }
+
+    /// <summary>Builds a minimal IL2CPP metadata file (v31 header layout) holding the given string literals.</summary>
+    public static byte[] Metadata(IReadOnlyList<string> literals, int version = 31, IReadOnlyList<(int Index, int Length)>? rawEntries = null)
+    {
+        var data = new MemoryStream();
+        var entries = new List<(uint Len, int Index)>();
+        foreach (var s in literals)
+        {
+            var b = Encoding.UTF8.GetBytes(s);
+            entries.Add(((uint)b.Length, (int)data.Length));
+            data.Write(b);
+        }
+        if (rawEntries is not null) entries.AddRange(rawEntries.Select(e => ((uint)e.Length, e.Index)));
+        const int headerSize = 256;
+        var tableOffset = headerSize;
+        var tableSize = entries.Count * 8;
+        var dataOffset = tableOffset + tableSize;
+        var file = new byte[dataOffset + data.Length + 32];
+        BinaryPrimitives.WriteUInt32LittleEndian(file, 0xFAB11BAF);
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(4), version);
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(8), tableOffset);
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(12), tableSize);
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(16), dataOffset);
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(20), (int)data.Length);
+        for (var i = 0; i < entries.Count; i++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(tableOffset + i * 8), entries[i].Len);
+            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(tableOffset + i * 8 + 4), entries[i].Index);
+        }
+        data.ToArray().CopyTo(file, dataOffset);
+        return file;
+    }
+
+    public static byte[] Bundle(string tag) => [.. "UnityFS\0"u8.ToArray(), .. new byte[24], .. Encoding.UTF8.GetBytes(tag)];
+
+    public static void WriteZip(string path, IEnumerable<(string Name, byte[] Data, ZipMethod Method)> entries)
+    {
+        using var w = new ZipWriter(File.Create(path));
+        foreach (var (name, data, method) in entries) w.Add(name, data, method);
+        w.Finish();
+    }
+
+    public const string GameMetadataPath = "assets/bin/Data/Managed/Metadata/global-metadata.dat";
+
+    /// <summary>A fake base APK and arm64 split shaped like the real game's.</summary>
+    public static (string Base, string Split) FakeGame(string dir, IReadOnlyList<string> bundles)
+    {
+        var meta = Metadata(["hello", .. Cnr.Patcher.Steps.MetadataPatcher.RouterUrls, "world"]);
+        var config = "{\"Entries\":[{\"AssetPackName\":\"ff_late\",\"DeliveryType\":2,\"AssetBundles\":[" +
+                     string.Join(',', bundles.Select(b => $"\"{b}\"")) + "]}]}";
+        var basePath = Path.Combine(dir, "base.apk");
+        WriteZip(basePath,
+        [
+            ("AndroidManifest.xml", "fake-binary-xml"u8.ToArray(), ZipMethod.Deflated),
+            ("resources.arsc", new byte[123], ZipMethod.Stored),
+            (GameMetadataPath, meta, ZipMethod.Deflated),
+            ("assets/bin/Data/unity_app_guid", "9fff7175-2448-48ad-a792-ca795649478e"u8.ToArray(), ZipMethod.Stored),
+            ("assets/CustomAssetPacksData.json", Encoding.UTF8.GetBytes(config), ZipMethod.Stored),
+            ("assets/aa/Android/in_apk_assets_all_0.bundle", Bundle("in-apk"), ZipMethod.Stored),
+            ("classes.dex", new byte[999], ZipMethod.Deflated),
+            ("META-INF/BNDLTOOL.SF", "sf"u8.ToArray(), ZipMethod.Deflated),
+            ("META-INF/BNDLTOOL.RSA", "rsa"u8.ToArray(), ZipMethod.Deflated),
+            ("META-INF/MANIFEST.MF", "mf"u8.ToArray(), ZipMethod.Deflated),
+            ("META-INF/androidx.core_core.version", "1.0"u8.ToArray(), ZipMethod.Stored),
+            ("stamp-cert-sha256", new byte[32], ZipMethod.Stored),
+        ]);
+        var splitPath = Path.Combine(dir, "split_config.arm64_v8a.apk");
+        WriteZip(splitPath,
+        [
+            ("AndroidManifest.xml", "fake-split-xml"u8.ToArray(), ZipMethod.Deflated),
+            ("lib/arm64-v8a/libil2cpp.so", new byte[5000], ZipMethod.Deflated),
+            ("lib/arm64-v8a/libstored.so", new byte[7000], ZipMethod.Stored),
+            ("META-INF/BNDLTOOL.SF", "sf"u8.ToArray(), ZipMethod.Deflated),
+        ]);
+        return (basePath, splitPath);
+    }
+}

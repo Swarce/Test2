@@ -1,0 +1,98 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Cnr.Core;
+using Cnr.Services.Storage;
+
+namespace Cnr.Services.Account;
+
+public sealed class LocalAccount
+{
+    public ulong AccountId { get; set; }
+    public ulong AvatarId { get; set; }
+    public string AccountName { get; set; } = "";
+    public string DeviceId { get; set; } = "";
+    public string Token { get; set; } = "";
+    public int Idp { get; set; }
+    public int CountryCode { get; set; }
+    public ulong CreateTime { get; set; }
+    public ulong LastLoginTime { get; set; }
+}
+
+public sealed class AccountFile
+{
+    public int Version { get; set; } = 1;
+    public ulong NextId { get; set; } = 10_000_001;
+    public List<LocalAccount> Accounts { get; set; } = [];
+}
+
+[JsonSourceGenerationOptions(WriteIndented = true)]
+[JsonSerializable(typeof(AccountFile))]
+internal sealed partial class AccountJson : JsonSerializerContext;
+
+/// <summary>
+/// Local accounts, one per device/visitor name. Stored in saves/accounts.json with atomic writes.
+/// Offline there is one player per install, but the store does not assume it.
+/// </summary>
+public sealed class AccountStore
+{
+    private readonly string _path;
+    private readonly IClock _clock;
+    private readonly object _gate = new();
+    private AccountFile _file;
+
+    public AccountStore(string saveDir, IClock clock)
+    {
+        _path = Path.Combine(saveDir, "accounts.json");
+        _clock = clock;
+        var data = AtomicFile.Read(_path, d => TryParse(d) != null);
+        _file = data != null ? TryParse(data)! : new AccountFile();
+        if (data == null && File.Exists(_path))
+            throw new InvalidOperationException($"{_path} exists but neither it nor its backups can be read; refusing to overwrite it");
+        Log.Info("account", $"{_file.Accounts.Count} local account(s)");
+    }
+
+    private static AccountFile? TryParse(byte[] d)
+    {
+        try { return JsonSerializer.Deserialize(d, AccountJson.Default.AccountFile); }
+        catch (JsonException) { return null; }
+    }
+
+    /// <summary>Find the account for this visitor (by account name, then device id) or create one.</summary>
+    public LocalAccount LoginOrCreate(string accountName, string deviceId, int idp, int countryCode)
+    {
+        lock (_gate)
+        {
+            var acc = _file.Accounts.FirstOrDefault(a => accountName.Length > 0 && a.AccountName == accountName)
+                   ?? _file.Accounts.FirstOrDefault(a => deviceId.Length > 0 && a.DeviceId == deviceId);
+            var now = _clock.UnixSeconds();
+            if (acc == null)
+            {
+                acc = new LocalAccount
+                {
+                    AccountId = _file.NextId++,
+                    AccountName = accountName,
+                    DeviceId = deviceId,
+                    Idp = idp,
+                    CountryCode = countryCode,
+                    CreateTime = now,
+                };
+                acc.AvatarId = acc.AccountId; // one avatar per account
+                _file.Accounts.Add(acc);
+                Log.Info("account", $"created local account {acc.AccountId}");
+            }
+            acc.LastLoginTime = now;
+            if (deviceId.Length > 0) acc.DeviceId = deviceId;
+            acc.Token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+            Save();
+            return acc;
+        }
+    }
+
+    public LocalAccount? ByToken(string token)
+    {
+        lock (_gate) return _file.Accounts.FirstOrDefault(a => a.Token.Length > 0 && a.Token == token);
+    }
+
+    private void Save() => AtomicFile.Write(_path, JsonSerializer.SerializeToUtf8Bytes(_file, AccountJson.Default.AccountFile));
+}
