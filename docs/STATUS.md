@@ -90,3 +90,28 @@ device.
 | 7 | List of API / gateway calls made before it stops | server log: `FALLBACK` and `UNHANDLED` lines | |
 
 Logs to send: `cnr-data/logs/cnr-*.log` and the `adb logcat` capture (see DEV-LOOP).
+
+## Milestone M2 (embedded server + offline features) — in progress
+
+The server now runs **inside the app** (`libcnrsrv.so`, NativeAOT arm64) loaded by `libcnrboot.so`
+(DT_NEEDED into `libmain.so`), so a patched phone needs no PC. Device-confirmed: the loader injects,
+`cnr_start` returns 0, loopback binds in-process, KBE login completes once (the old ~31 s re-login loop is
+gone). Offline features added for the player's own single-player copy:
+
+- **Infinite currency**: coins/gems/giftBoxes/guildCoin default to 2,000,000,000 (int32-safe) as Avatar
+  properties (`server/Services/Kbe/KbeEntityDef.cs`).
+- **Offline buy**: the embedded KBE server answers `Base::onRemoteMethodCall` (301) for every `reqBuy*`
+  with the success code 200 and the echoed id(s), so the client grants the item locally (unit-tested).
+- **Show everything (incl. hidden)**: `libcnrboot.so` overwrites four store-visibility gates in
+  `libil2cpp.so` with return stubs so the shop lists all items; the player buys with the (effectively
+  infinite) currency and the buy flow above grants them.
+
+Device-run log and the per-iteration history live in `docs/design/embedded-server.md`.
+
+**emb8 (current, 2026-12-05):** fixes the emb7 store-patch crash. emb7 reached login and applied all four
+patches, but the native store patch left a code page non-executable (W^X: a page made writable can't regain
+`EXEC` on Android), so the game `SIGSEGV`'d (`SEGV_ACCERR`) when it later executed that page. emb8's
+`write_stub` keeps the page executable throughout (single `mprotect` RWX, never drops `EXEC`); confirmed in
+the shipped loader bytes. Config split re-cut and re-signed (same cert `bfa12fc0…3928`, installs over emb7
+with no uninstall); base APK unchanged. **Expected to show all store items and let buying spend currency
+without crashing; to be confirmed on the next device run.**

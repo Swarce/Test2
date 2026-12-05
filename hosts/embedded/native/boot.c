@@ -25,6 +25,7 @@
 
 #include <android/log.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <pthread.h>
 #include <unistd.h>
 #include <stdint.h>
@@ -88,13 +89,15 @@ static int write_stub(uintptr_t addr, int ret_val) {
     uintptr_t page = addr & ~((uintptr_t)ps - 1);
     size_t span = (addr + sizeof(insn)) - page;
 
-    // Make the code page writable (drop EXEC to satisfy W^X), write, flush i-cache, restore R+X.
-    if (mprotect((void *)page, span, PROT_READ | PROT_WRITE) != 0) {
-        if (mprotect((void *)page, span, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return -1;
-    }
+    // Keep EXEC set the whole time: request R+W+X in one call, write, flush the i-cache, and leave the page
+    // executable. We must NOT drop EXEC and restore it: on Android W^X/SELinux a page made writable cannot
+    // regain execute in an app domain, so a write(RW)->restore(RX) sequence leaves the page non-executable and
+    // the next call into it instruction-aborts (SIGSEGV SEGV_ACCERR). HTProtect decrypts IL2CPP code into these
+    // pages at runtime, so this process's domain already permits write+execute here. If R+W+X is refused we do
+    // NOT write a half-patch (which would also leave the page wrong) — we fail cleanly and the caller logs it.
+    if (mprotect((void *)page, span, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return -errno;
     memcpy((void *)addr, insn, sizeof(insn));
     __builtin___clear_cache((char *)addr, (char *)addr + sizeof(insn));
-    mprotect((void *)page, span, PROT_READ | PROT_EXEC); // best effort
     return 0;
 }
 
@@ -115,11 +118,12 @@ static void *patch_thread(void *_unused) {
     for (int i = 0; i < N_PATCHES; i++) {
         uintptr_t addr = g_il2cpp_base + PATCHES[i].rva;
         uint32_t before = *(volatile uint32_t *)addr; // first word, for the log
-        if (write_stub(addr, PATCHES[i].ret_val) == 0) {
+        int rc = write_stub(addr, PATCHES[i].ret_val);
+        if (rc == 0) {
             LOGI("patch: %s @%p ret=%d (was %08x)", PATCHES[i].name, (void *)addr, PATCHES[i].ret_val, before);
             ok++;
         } else {
-            LOGW("patch: %s @%p FAILED (mprotect)", PATCHES[i].name, (void *)addr);
+            LOGW("patch: %s @%p FAILED (mprotect errno=%d)", PATCHES[i].name, (void *)addr, -rc);
         }
     }
     LOGI("patch: applied %d/%d store-visibility patches", ok, N_PATCHES);

@@ -145,8 +145,10 @@ the self-test). `scripts/build.sh build` runs the self-test so the stub encoding
 2. **patch** — waits (via `dl_iterate_phdr`) for `libil2cpp.so` to be mapped, settles ~8 s so HTProtect has
    decoded the code segment, then overwrites a small table of store-visibility methods in memory with a
    two-instruction stub (`movz w0,#v ; ret`): `IsHideWeaponInStore` → false and the `ActivityConfigManager`
-   `IsWeaponShow/IsItemShow…InStore` gates → true. Writes are `mprotect(RW)` → `memcpy` → `__clear_cache` →
-   `mprotect(RX)`. Every target is logged to logcat `CNRBOOT` with its address and the original first word.
+   `IsWeaponShow/IsItemShow…InStore` gates → true. The write keeps the page executable the whole time:
+   `mprotect(page, RWX)` → `memcpy` → `__clear_cache`, and it does **not** drop and restore `EXEC` (see the
+   emb7 crash below). Every target is logged to logcat `CNRBOOT` with its address, the original first word,
+   and, on failure, the `mprotect` errno.
 
 Effect: the store lists every item (including hidden/unreleased); the player buys with the effectively
 infinite currency; the embedded KBE server answers each buy with success so the item is granted. The method
@@ -156,3 +158,26 @@ which is strong evidence it is the right lever. **Expected to reveal and grant a
 confirmed on a device.** The in-memory edit of `libil2cpp.so` intersects the open HTProtect-CRC question
 (research/06): if a checksum pass notices it, the device log/behaviour will show it and we neutralise that
 check next. The patch table is one array, so any gate the device run shows still hidden is a one-line add.
+
+### Device run (emb7, 2026-12-05): store patch crashed on W^X; fixed in emb8
+
+emb7 reached login-complete with no re-login loop and all four store patches logged as applied (CNRBOOT
+showed real prologues as the "was" words, so HTProtect had decoded the segment and the RVA→runtime math is
+exact). The server loaded and bound in-process as before. But ~17 s in — as the game executed code on the
+patched page — it took `SIGSEGV / SEGV_ACCERR` ("trying to execute non-executable memory", Instruction Abort)
+with `pc` at libil2cpp.so offset **`0x3401000`**, the 4 KB page base of `IsHideWeaponInStore` (`0x3401ADC`).
+
+Cause: `write_stub` used the classic `mprotect(RW)` → write → `mprotect(RX)` sequence. On Android
+(W^X / SELinux in an app domain) a page that has been made writable cannot regain `PROT_EXEC`, so the
+restore to R+X was silently refused (the code ignored its return) and the page was left **non-executable**.
+The first 13 s capture looked clean only because the game had not yet called into that page; the crash came
+the moment it did. This was a loader bug, **not** an HTProtect tamper response (a CRC kill looks nothing like
+an instruction-abort on a permissions-wrong page).
+
+Fix (emb8): `write_stub` now takes `mprotect(page, PROT_READ|PROT_WRITE|PROT_EXEC)` in one call and leaves the
+page executable — `EXEC` is never dropped, so no thread can fault on a non-exec page and there is no denied
+RW→RX transition. HTProtect itself decrypts IL2CPP code into these pages at runtime, so this process's domain
+already permits write+execute here; the single RWX request is expected to succeed. If it is ever refused,
+`write_stub` writes nothing (no half-patch) and logs the errno, so the worst case is "store stays filtered",
+never a crash. Confirmed in the shipped loader by disassembly (`mov w2, #0x7` immediately before the lone
+`bl <mprotect@plt>`). **Expected to reveal all store items without crashing; to be confirmed on a device.**
