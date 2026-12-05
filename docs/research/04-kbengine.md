@@ -62,3 +62,33 @@ ff_late still loops `-15` in the background, but the game now proceeds **past** 
 3. `login` -> `onLoginSuccessfully` returning baseapp = `127.0.0.1:20013` (same in-process port) + a session key.
 4. `Baseapp::hello` + `loginBaseapp` -> `onCreatedProxies` + `onEntityEnterWorld` for the saved Avatar.
 Then the Avatar property set and remote calls, backed by the local save.
+
+## Loginapp handshake implemented (2026-12-05, emb4)
+
+The server now answers the KBE loginapp handshake in-process (`server/Services/Kbe/`: `KbeStream.cs` wire
+primitives, `KbeProtocol.cs` message ids + payloads, `KbeListener.cs` the stateful per-connection dispatcher).
+Every field layout was checked byte-for-byte against the open-source Unity plugin source (fetched to the local
+scratchpad, never committed): `Client_onHelloCB` (`ver, scriptVer, protocolMD5, entitydefMD5, int32 ctype` —
+`ctype` is only logged, never validated; `onServerDigest` just caches, so empty MD5s are accepted),
+`onImportClientMessages` (`uint16 count; {uint16 id, int16 msglen, string name, int8 argstype, uint8 argsize,
+argsize×uint8}`), `Loginapp_login` (`int8 clientType, blob clientdatas, string user, string pass`),
+`Client_onLoginSuccessfully` (`string account, string baseappIP, uint16 port, uint16 udpPort, blob`). Outgoing
+framing matches the client `MessageReader`: a `msglen == -1` message carries a `uint16` length prefix, a
+`msglen == 0` message carries none.
+
+Flow served: `hello(4) → onHelloCB(521)`; `importClientMessages(5) → onImportClientMessages(518)` (our id↔name
+map; `Client_*` names bind by reflection on the client, the rest become sendable messages); `importServerErrorsDescr(6)
+→ onImportServerErrorsDescr(12)` (zero errors); `login(3) → onLoginSuccessfully(10)` redirecting the client to
+baseapp `127.0.0.1:<kbe port>` (the same in-process listener). The client then opens a **fresh** TCP connection
+whose first message is `Baseapp_hello(200)`, which we tell apart from loginapp's `hello(4)` and answer with
+`onHelloCB`. Chosen non-fixed ids: `login=3, importServerErrorsDescr=6, onClientActiveTick=7,
+onLoginSuccessfully=10, onLoginFailed=11, onImportServerErrorsDescr=12, onAppActiveTickCB=13`.
+
+Verified by `tests/Cnr.Tests/KbeHandshakeTests.cs`, which speaks the client wire by hand (no game files) and
+asserts the dictionary, the error descr, and the login redirect carry the right bytes. **Expected on a device:**
+the client completes loginapp login and reaches the baseapp hello; **to be confirmed on a device** from the
+`CNR` logcat / cnr-logs mirror. The baseapp protocol import, `importClientEntityDef`, and entity enter-world
+(`onCreatedProxies` + `onEntityEnterWorld` for the saved Avatar) are the next build — they need datatype ids
+from the EntityDef, so this build record-logs the baseapp import request and stops there. If the ~11–20 s
+native crash timing changes with the handshake answered, that points at the KBE stall rather than an integrity
+timer (the open question in research/06).

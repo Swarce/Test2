@@ -100,3 +100,35 @@ Fix: `AccountStore` now mints the session token from `Guid.NewGuid()` (crypto-st
 `System.Security.Cryptography`. The token is a local session id for an offline single-player server, so
 Guid-grade randomness is more than enough. Rebuilt `libcnrsrv.so`, re-injected, re-signed
 (`deliver/cnr-b01emb2-config.arm64_v8a.apk`). Expected to clear the abort; **to be confirmed on a device.**
+
+## Reproducible NativeAOT build (arm64 `libcnrsrv.so`)
+
+The in-APK server cross-compiles from linux-x64 to `linux-bionic-arm64` with the Android NDK (r27c) as the
+linker. The regular .NET 10 SDK does not auto-resolve the bionic ILCompiler packs, so three things must be
+supplied by hand: the **host** ILCompiler runtime (`runtime.linux-x64.Microsoft.DotNet.ILCompiler`, injected
+as a `PackageReference` for the restore via a transient early-imported props, so the repo csproj stays
+host-agnostic), the **target** framework/native paths (the `Microsoft.NETCore.App.Runtime.NativeAOT.linux-bionic-arm64`
+pack), and the NDK clang/objcopy. `PublishAot=true` must be set **at restore time** or the SDK never injects
+the ILCompiler reference.
+
+```bash
+NDK=<ndk>/android-ndk-r27c; BIN=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
+BIONIC=~/.nuget/packages/microsoft.netcore.app.runtime.nativeaot.linux-bionic-arm64/10.0.15/runtimes/linux-bionic-arm64
+HOSTILC=~/.nuget/packages/runtime.linux-x64.microsoft.dotnet.ilcompiler/10.0.15
+# restore with PublishAot=true + a props that adds the host ilc PackageReference
+dotnet restore hosts/embedded/Cnr.Embedded.csproj -r linux-bionic-arm64 -p:PublishAot=true \
+  -p:CustomBeforeMicrosoftCommonProps=<ilchost.props> --configfile <nuget.aot.config>
+dotnet publish hosts/embedded/Cnr.Embedded.csproj -c Release -r linux-bionic-arm64 -p:PublishAot=true \
+  --no-restore -p:CustomBeforeMicrosoftCommonProps=<ilchost.props> --configfile <nuget.aot.config> \
+  -p:IlcHostPackagePath=$HOSTILC -p:IlcFrameworkPath=$BIONIC/lib/ -p:IlcFrameworkNativePath=$BIONIC/native/ \
+  -p:SysRoot=$NDK/.../sysroot -p:CppCompilerAndLinker=$BIN/aarch64-linux-android24-clang \
+  -p:ObjCopyName=$BIN/llvm-objcopy -p:LinkerFlavor=lld
+```
+
+Output is `.../publish/Cnr.Embedded.so` (a stripped aarch64 ELF exporting `cnr_start@@V1.0` / `cnr_stop@@V1.0`,
+NEEDED `libdl/libm/libc`; `liblog.so` is resolved lazily by the logcat `DllImport`). Package: `patchelf
+--set-soname libcnrsrv.so`, swap it into the arm64 config split (stored DEFLATE, next to `libmain.so`/
+`libcnrboot.so`), `zipalign -f -p 4`, then `apksigner` v1/v2/v3 with the dev key. The signer cert must stay
+`d16eddf5…cd7030` so the build installs over the player's copy and keeps their save. None of these artifacts
+(NDK, packs, `.so`, `.apk`, key) live in the repo; `deliver/` is git-ignored and patched APKs go to the player
+privately.
