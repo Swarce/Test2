@@ -1,0 +1,19 @@
+<Solution>
+  <Folder Name="/hosts/" />
+  <Folder Name="/hosts/standalone/">
+    <Project Path="hosts/standalone/Cnr.Standalone.csproj" />
+  </Folder>
+  <Folder Name="/patcher/">
+    <Project Path="patcher/Cnr.Patcher.csproj" />
+  </Folder>
+  <Folder Name="/server/" />
+  <Folder Name="/server/Core/">
+    <Project Path="server/Core/Cnr.Core.csproj" />
+  </Folder>
+  <Folder Name="/server/Services/">
+    <Project Path="server/Services/Cnr.Services.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Cnr.Tests/Cnr.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,92 @@
+# Status
+
+## Build 01 (b01, milestone M0)
+
+### What is in it
+
+- **Patcher** (`cnr-patch`): reads an `.xapk`, a folder from `adb pull`, or APK files; rewrites the three
+  router URLs in the IL2CPP metadata to `http://127.0.0.1:15030`; writes a new `unity_app_guid` so Unity
+  re-extracts the patched metadata; merges the 53 `ff_late` bundles into the APK and relabels the pack from
+  FastFollow to InstallTime in `CustomAssetPacksData.json` (keeping its bundle list) so the runtime loads
+  them from the APK instead of asking Play; strips the old signatures; aligns stored entries; signs base and split with
+  the player's key (created on first use in `~/.config/CNR/`); verifies every entry and the signature;
+  writes `deliver/patch-report-b01.txt`.
+- **Server** (`cnr-server`, standalone): router, frontend API with visitor login and an exact-type empty
+  answer for every other call, empty answers for gateway calls, 404 for missing files, a record-only
+  KBEngine listener, a status page at `/cnr/status`, one log file per start.
+- **Research tools** (`tools/research`), **tests** (52), **docs**, `scripts/build.sh`.
+
+### Results on the computer
+
+- `scripts/build.sh all`: build clean (warnings are errors), **52 of 52 tests pass** with the real game
+  (`CNR_XAPK`, `CNR_FF_LATE`, `CNR_PROTOS`); 50 pass and 2 skip without it.
+- Real game patched in about 20 s. Independent checks (Python `zipfile`, `unzip -t`, `zipalign -c -p 4`,
+  `apksigner verify`): of the base APK's 1,331 entries, 1,324 are byte-identical to the original, 3 changed as
+  intended (metadata, guid, pack config), the 4 signature files were replaced by the new signature, and 53
+  bundles were added byte-identical to the player's pack. In the metadata only the three literals' bytes and their three length fields changed.
+- Server replies parse with the game's own rebuilt schemas (router, login, fallback types).
+
+### Reviews
+
+Two independent reviews (correctness/equivalence; behaviour/risk). Fixed:
+
+- Router request fields were documented and tested with the wrong numbers (the server itself was right);
+  the conformance test now checks requests too.
+- Signing key: created under temporary names and renamed only on success (an interrupted first run used to
+  leave a lone `.pass` file that blocked every later run); files created owner-only from the start.
+- Output: signed and verified in a staging folder, then moved into `deliver/` together; this build's stale
+  outputs are removed; a warning when earlier reports name a different signing certificate.
+- Zip: names that are not UTF-8 are refused instead of silently renamed; stored directory entries aligned.
+- Patcher: verification matched to the rewrite for packs without bundles; bundletool `.apks` (`splits/`)
+  accepted; per-archive "no APKs" check; every error reported without a stack trace.
+- Server: login/payment bodies logged as shape only (values at Debug), query values redacted; no silent
+  move to another port and exclusive binding on Windows; `Expect: 100-continue`; HTTP/1.0 closes by
+  default; HEAD treated like GET; accept loops back off on errors; account objects returned as snapshots;
+  a visitor login with no name or device id keeps the same account; argument errors reported cleanly.
+- `scripts/build.sh install` installs only the current build's signed APKs; `.gitignore` covers logs,
+  saves and research outputs wherever they are written.
+- Docs: PLAYER-SETUP rewritten (warning, backup, rollback, server steps, `ff_late` copying stated as not yet
+  solved); claims about analytics, IFix and dun-163 marked "expected; to be confirmed on a device".
+
+Not changed: no directory fsync after a save rename (not available in .NET; five backups cover it).
+
+### First device run (Galaxy S22, 2026-12-05)
+
+First `logcat` from a patched build. What it showed:
+
+- Both APKs installed together; the app started, loaded native `libil2cpp`, reached Unity and the game's
+  own `clientapp:Start()`. No HTProtect/ACTk tamper-kill and no crash in the ~25 s captured — the user left
+  the app; it did not close itself.
+- The in-APK `ff_late` content was recognised (`[PAD] ... TransformFunc=True`), **but** the game still asked
+  Play to download `ff_late` on a 2/4/8 s backoff, and Play answered `onError(-15)` (app not installed by
+  Play) each time. The lobby scenes live in `ff_late`, so the game could not proceed, and never reached the
+  server.
+
+Cause, found in our own code: the patcher wrote `CustomAssetPacksData.json` as `{"Entries":[]}`. The log's
+`条目=0` (entries=0) lines are the runtime reading that empty list, concluding the bundles are not local, and
+requesting the pack from Play. Emptying the list was the wrong call.
+
+Fix (this build): keep the `ff_late` entry and all 53 bundle names, change `DeliveryType` from `2`
+(FastFollow) to `1` (InstallTime). The runtime then resolves the bundles from inside the APK and does not
+call Play. Patcher verify now rejects any pack left at a non-InstallTime delivery type. Rebuilt base APK
+sha256 `6bad1996…`; the config split is unchanged (`bf69cc3b…`). **Expected to clear the Play loop and let
+the game reach the server; to be confirmed on the next device run.** No game-integrity protection was
+touched for this; the encrypted-method protection noted in research/06 was not the blocker here.
+
+### Device checklist (Galaxy S22)
+
+The game is **not expected to reach the lobby** in b01: player state needs the KBEngine emulator (b02).
+This run is to confirm the patch and record what the game sends. All items: expected; to be confirmed on a
+device.
+
+| # | Check | How to see it | Result |
+| --- | --- | --- | --- |
+| 1 | Patched APK installs (after uninstalling the Play version) | `adb install-multiple` says Success | |
+| 2 | Game starts; no HTProtect kill or warning | the splash and loading screens appear | |
+| 3 | Router call arrives over plain HTTP | server log: `POST /router/ServerCheck` | |
+| 4 | Visitor login succeeds | server log: `account/ReqLogin`, `login idp=0 account=10000001` | |
+| 5 | KBEngine connection recorded | server log: `[kbe] connection from` and hex bytes | |
+| 6 | No asset-pack download prompt; `ff_late` content loads | no "download" dialog; `adb logcat` shows no missing-bundle errors | |
+| 7 | List of API / gateway calls made before it stops | server log: `FALLBACK` and `UNHANDLED` lines | |
+
+Logs to send: `cnr-data/logs/cnr-*.log` and the `adb logcat` capture (see DEV-LOOP).

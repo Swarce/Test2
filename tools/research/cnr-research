@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""cnr-research: derive facts about the game from the player's own copy. See tools/research/README.md."""
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cnr_research import cpp2il, disasm, extract, metadata, protos, svcmap  # noqa: E402
+
+
+def main():
+    p = argparse.ArgumentParser(prog='cnr-research', description=__doc__)
+    sub = p.add_subparsers(dest='cmd', required=True)
+    sub.add_parser('extract', help='copy libil2cpp.so + global-metadata.dat from $CNR_XAPK').set_defaults(fn=extract.run)
+    sub.add_parser('literals', help='dump string literals and identifiers').set_defaults(fn=metadata.literals)
+    sub.add_parser('types', help='dump types, fields and methods (metadata v31)').set_defaults(fn=metadata.types)
+    sub.add_parser('cpp2il', help='run Cpp2IL ($CNR_CPP2IL) to make dummy DLLs with method addresses').set_defaults(fn=cpp2il.cpp2il)
+    sub.add_parser('rva', help='method address map from the Cpp2IL output').set_defaults(fn=cpp2il.rva)
+    d = sub.add_parser('dis', help='disassemble methods by name substring or 0xRVA')
+    d.add_argument('query', nargs='+')
+    d.add_argument('--limit', type=int, default=6)
+    d.add_argument('--max-bytes', type=int, default=4000)
+    d.set_defaults(fn=disasm.run)
+    x = sub.add_parser('xref', help='find BL callers of methods matching a substring')
+    x.add_argument('query', nargs='+')
+    x.set_defaults(fn=disasm.xref)
+    sub.add_parser('protos', help='rebuild the protobuf descriptors').set_defaults(fn=protos.run)
+    pd = sub.add_parser('protodump', help='print rebuilt .proto files (by file name or package)')
+    pd.add_argument('files', nargs='*')
+    pd.set_defaults(fn=protos.dump)
+    sub.add_parser('svcmap', help='map service methods to API names').set_defaults(fn=svcmap.svcmap)
+    sub.add_parser('endpoints', help='write endpoints.json for the server').set_defaults(fn=svcmap.endpoints)
+    c = sub.add_parser('conformance', help='check a running server against the rebuilt schemas')
+    c.add_argument('--base', default='http://127.0.0.1:15030')
+    c.set_defaults(fn=lambda a: __import__('cnr_research.conformance', fromlist=['run']).run(a))
+    a = sub.add_parser('all', help='extract, literals, types, cpp2il, rva, protos, svcmap, endpoints')
+    a.set_defaults(fn=None)
+    args = p.parse_args()
+    os.makedirs(os.environ.get('CNR_RESEARCH_OUT') or os.path.join(os.path.dirname(__file__), '..', '..', 'build', 'research'), exist_ok=True)
+    if args.cmd == 'all':
+        for fn in (extract.run, metadata.literals, metadata.types, cpp2il.cpp2il, cpp2il.rva, protos.run, svcmap.svcmap, svcmap.endpoints):
+            fn(args)
+    else:
+        args.fn(args)
+
+
+if __name__ == '__main__':
+    main()

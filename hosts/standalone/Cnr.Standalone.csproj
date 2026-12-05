@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>cnr-server</AssemblyName>
+    <RootNamespace>Cnr.Standalone</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../server/Services/Cnr.Services.csproj" />
+  </ItemGroup>
+</Project>

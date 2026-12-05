@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Single entry point for building, testing, running and patching. Run "scripts/build.sh help".
+# With more than one phone attached, set ANDROID_SERIAL to pick one (adb reads it).
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+CONFIG="${CONFIG:-Release}"
+PY="${PYTHON:-python3}"
+
+usage() {
+  cat <<'USAGE'
+usage: scripts/build.sh <command>
+
+  build       build the server, patcher and tests (default)
+  test        run the tests; real-game tests run when CNR_XAPK / CNR_FF_LATE / CNR_PROTOS are set
+  server      run the standalone server on 127.0.0.1:15030 (data in ./cnr-data)
+  patch       patch your game: needs CNR_XAPK and CNR_FF_LATE; writes ./deliver
+  install     adb install-multiple ./deliver/*.apk, then forward the server ports (adb reverse)
+  reverse     only forward the server ports to a connected phone (adb reverse)
+  research    run tools/research end to end (needs CNR_XAPK, CNR_CPP2IL, Python deps)
+  content     copy build/research/endpoints.json next to the server
+  publish     self-contained cnr-server and cnr-patch for linux-x64, win-x64, osx-arm64 in build/publish
+  all         build + test
+USAGE
+}
+
+build() { dotnet build Cnr.slnx -c "$CONFIG" -nologo -v:q; }
+
+run_tests() { dotnet test --project tests/Cnr.Tests -c "$CONFIG" --no-build; }
+
+content() {
+  local src="build/research/endpoints.json"
+  [[ -f "$src" ]] || { echo "no $src: run 'scripts/build.sh research' first" >&2; exit 1; }
+  local dest="hosts/standalone/bin/$CONFIG/net10.0/content"
+  mkdir -p "$dest" cnr-data/content
+  cp "$src" "$dest/" && cp "$src" cnr-data/content/
+  echo "endpoint table copied to $dest and cnr-data/content"
+}
+
+server() {
+  build
+  dotnet "hosts/standalone/bin/$CONFIG/net10.0/cnr-server.dll" --data "${CNR_DATA:-$ROOT/cnr-data}" "$@"
+}
+
+patch() {
+  : "${CNR_XAPK:?set CNR_XAPK to your copy of the game (.xapk or a folder with base.apk + split_config.arm64_v8a.apk)}"
+  : "${CNR_FF_LATE:?set CNR_FF_LATE to the ff_late asset pack copied from your phone (folder or zip)}"
+  build
+  dotnet "patcher/bin/$CONFIG/net10.0/cnr-patch.dll" --input "$CNR_XAPK" --ff-late "$CNR_FF_LATE" --out "$ROOT/deliver" "$@"
+}
+
+reverse() {
+  adb reverse tcp:15030 tcp:15030
+  adb reverse tcp:20013 tcp:20013
+  echo "phone 127.0.0.1:15030 and :20013 now reach this computer"
+}
+
+current_build() { sed -n 's/.*const int Build = \([0-9]*\);.*/\1/p' server/Core/BuildInfo.cs; }
+
+install() {
+  shopt -s nullglob
+  local b; b=$(printf '%02d' "$(current_build)")
+  local apks=()
+  for f in deliver/cnr-b"$b"-*.apk; do [[ "$f" == *-unsigned.apk ]] || apks+=("$f"); done
+  [[ ${#apks[@]} -gt 0 ]] || { echo "no signed build $b APKs in ./deliver: run 'scripts/build.sh patch' first" >&2; exit 1; }
+  # -r replaces an install signed with the same key and keeps its data. If adb reports
+  # INSTALL_FAILED_UPDATE_INCOMPATIBLE, the key differs: restore ~/.config/CNR, do NOT uninstall.
+  adb install-multiple -r "${apks[@]}"
+  reverse
+}
+
+research() { "$PY" tools/research/cnr-research all; }
+
+publish() {
+  for rid in linux-x64 win-x64 osx-arm64; do
+    for proj in hosts/standalone/Cnr.Standalone.csproj patcher/Cnr.Patcher.csproj; do
+      dotnet publish "$proj" -c Release -r "$rid" --self-contained -p:PublishSingleFile=true \
+        -p:IncludeNativeLibrariesForSelfExtract=true -o "build/publish/$rid" -nologo -v:q
+    done
+  done
+  ls -la build/publish/*
+}
+
+cmd="${1:-build}"
+shift || true
+case "$cmd" in
+  build) build ;;
+  test) build && run_tests ;;
+  server) server "$@" ;;
+  patch) patch "$@" ;;
+  install) install ;;
+  reverse) reverse ;;
+  research) research ;;
+  content) content ;;
+  publish) publish ;;
+  all) build && run_tests ;;
+  help|-h|--help) usage ;;
+  *) usage; exit 2 ;;
+esac
