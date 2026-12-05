@@ -69,3 +69,34 @@ Decisive, cheap experiment (needs the NDK to produce one tiny arm64 `.so`): inje
 The patched client still calls `http://127.0.0.1:15030` and KBE `20013`; the embedded server binds the same
 loopback ports in-process, so no client change beyond b01's router rewrite is needed. If another app holds a
 port the game cannot be told a new one, so a bind clash is a hard error, as in the standalone host.
+
+## Device run 1 (2026-12-05): server starts in-process, then an OpenSSL abort — fixed
+
+The injected loader worked end to end on the S22 (stock): `libcnrboot.so`'s constructor spawned a thread,
+`dlopen("libcnrsrv.so")` succeeded, and **`cnr_start` returned 0** — the NativeAOT server bound its loopback
+ports inside the game process, with no PC and no `adb reverse`. HTProtect (`libNetHTProtect.so`,
+`libpglarmor.so`) loaded alongside it and did **not** tamper-kill the extra libraries.
+
+About 12 s later the process took `SIGABRT` on a `.NET TP Worker` thread, entirely inside `libcnrsrv.so`.
+Symbolicating the backtrace against the build's `.dbg` (BuildId matched) gave the cause:
+
+```
+abort
+InitializeOpenSSLShim
+CryptoNative_EnsureOpenSslInitialized
+<crypto .cctor>
+RandomNumberGenerator.GetBytes
+AccountStore.LoginOrCreate   (server/Services/Account/AccountStore.cs)
+... Account login dispatch
+```
+
+`System.Security.Cryptography`'s RNG binds to OpenSSL (`libssl`/`libcrypto`), which the `linux-bionic-arm64`
+runtime pack expects to `dlopen` — but Android/bionic does not ship it where the shim looks, so the shim
+calls `abort()` the first time the login path asks for random bytes. The standalone desktop host never hits
+this (OpenSSL is present on Linux); only the in-APK build does.
+
+Fix: `AccountStore` now mints the session token from `Guid.NewGuid()` (crypto-strong on .NET, backed by
+`getrandom` via `libSystem.Native` on every target we ship) and no longer references
+`System.Security.Cryptography`. The token is a local session id for an offline single-player server, so
+Guid-grade randomness is more than enough. Rebuilt `libcnrsrv.so`, re-injected, re-signed
+(`deliver/cnr-b01emb2-config.arm64_v8a.apk`). Expected to clear the abort; **to be confirmed on a device.**

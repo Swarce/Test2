@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Cnr.Core;
@@ -89,11 +88,19 @@ public sealed class AccountStore
             }
             acc.LastLoginTime = now;
             if (deviceId.Length > 0) acc.DeviceId = deviceId;
-            acc.Token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+            acc.Token = NewToken();
             Save();
             return acc.Snapshot(); // callers read it outside the lock
         }
     }
+
+    // A fresh session token (32 lowercase hex chars = 16 random bytes). Built from Guid.NewGuid, which is
+    // cryptographically strong on .NET and backed by getrandom on every target we ship (the Linux desktop
+    // host and the Android/bionic NativeAOT embedded build). It deliberately avoids
+    // System.Security.Cryptography: the OpenSSL-backed RNG shim is absent on Android and aborts the process
+    // on first use (device-confirmed: SIGABRT in InitializeOpenSSLShim). The token is a local session id for
+    // an offline single-player server, so Guid-grade randomness is more than sufficient.
+    private static string NewToken() => Guid.NewGuid().ToString("N"); // 32 lowercase hex chars
 
     public LocalAccount? ByToken(string token)
     {
