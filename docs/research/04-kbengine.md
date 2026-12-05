@@ -326,3 +326,40 @@ From the player's logcat (tags CNR / CNRBOOT):
 The capture ends ~2 s after login, so lobby entry, the store showing hidden items, and a purchase are **not yet
 exercised**; a longer capture that opens the store and buys is the next confirmation. (A buy would log as
 `[kbe] <- reqBuy… -> result=200 granted`.)
+
+## Device run (emb8, 2026-12-05): store patch no longer crashes; baseapp heartbeat loop found
+
+emb8 (the W^X fix: `write_stub` keeps the page `RWX` and never drops `EXEC`) ran with **no crash** — the
+SIGSEGV that killed emb7 is gone. The game reached the lobby-load screen. But the baseapp connection now loops
+every ~3 s (connect → `loginBaseapp` → disconnect → re-login), surfaced on screen as a generic network error.
+In the ~3 s window the client sends **no** `Base::onRemoteMethodCall(301)` — so the lobby's own requests never
+start; the connection dies first.
+
+Cause, from the client's own KBEngine source recovered from the dump (`KBEngine.cs::sendTick`): after login the
+client sends `Baseapp_onClientActiveTick` every `serverHeartbeatTick` and **requires the server to reply with
+`Client_onAppActiveTickCB`** (the only thing that refreshes `_lastTickCBTime`; every other refresher is a
+one-time connect callback). If no callback arrives by the next interval, `_lastTickCBTime - _lastTickTime` goes
+negative → `"Receive appTick timeout!"` → `_networkInterface.close()` → reconnect. Our server was consuming the
+tick and sending nothing (a wrong earlier assumption that this build has no callback). So the fix is to answer
+each `onClientActiveTick` with `onAppActiveTickCB`.
+
+The reader (`MessageReader.process`) looks the id up with `Message.clientMessages[msgid]` (a plain dictionary
+indexer), so an **unknown id throws and breaks the receive loop** — the callback must be sent with the exact
+baked id, never a guess.
+
+### The id is not statically recoverable here
+
+`onAppActiveTickCB` is **not** in this server's `messages_fixed_defaults.xml` (`mfd.xml`) Client section
+(which is contiguous 501–524); it is an auto-assigned id baked into the client by `KBEngine.Messages.init()`
+(RVA 0x2DE4490). That init registers all 84 messages by calling the base `Message::.ctor` (0x2DE2744) with the
+id in `w1` and the name as an il2cpp string literal in `x2`. The ids extracted from the native code (in
+registration order) are: Client block = **7–47 (auto) + 501–524 (fixed)**, Loginapp = {2,3,4,5,6,7,10,11,25,26,
+48,51,55}, Baseapp = {200,202,204,205,206,207,208,302}. So `onAppActiveTickCB`'s id is one of the 7–47 autos —
+but which one needs the name per registration, and the names resolve through metadata-v31 usage slots that are
+runtime-filled (on-disk value 0; on-disk code is HTProtect-encrypted). The string literal exists
+(`Client_onAppActiveTickCB`, literal index 7487) but its wire id is only knowable at runtime.
+
+Resolution: a one-shot Frida read of the live `KBEngine.Messages.clientMessages` map (same il2cpp-bridge path
+as the entitydef dump; `scratchpad/frida/entitydef/dump-messages.ts`), which prints id→name for every baked
+message. emb10 will send `onAppActiveTickCB` on each tick once that id is known. **Expected to hold the baseapp
+connection open and let the lobby finish loading; to be confirmed on a device.**
