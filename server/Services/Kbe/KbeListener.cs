@@ -12,7 +12,9 @@ namespace Cnr.Services.Kbe;
 /// hello and, for loginBaseapp, drive the full login-complete sequence: onCreatedProxies, onUpdatePropertys
 /// (base stats), onEntityEnterWorld, then onConnectInitSuccessNew via onRemoteMethodCall(506) which fires the
 /// client's onLoginSuccessfully. The alias ids come from AvatarDef (recovered at runtime). Heartbeat ticks are
-/// consumed.
+/// consumed. Once in the world, the client's store "buy" requests arrive as Base::onRemoteMethodCall(301); we
+/// answer each with result=200 so the client grants the item locally, letting the player spend the (effectively
+/// infinite) currency offline with no server-side inventory.
 /// Unknown messages are logged as hex and stop that connection's parse (we cannot frame an id whose length rule
 /// we do not know). See docs/research/04-kbengine.md.
 /// </summary>
@@ -115,6 +117,11 @@ public sealed class KbeListener : IAsyncDisposable
         return s.WriteAsync(bytes, 0, bytes.Length);
     }
 
+    /// <summary>Send a server-&gt;client Avatar method (onRemoteMethodCall 506) carrying a buy result, by alias id.</summary>
+    private static Task SendResult(NetworkStream s, int eid, byte aliasId, KbeWriter args)
+        => Send(s, KbeMsg.Client_onRemoteMethodCall,
+                KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, aliasId, args.ToArray()));
+
     /// <summary>Handle one framed message. Returns false to close the connection.</summary>
     private static async Task<bool> Dispatch(NetworkStream s, Conn conn, ushort id, byte[] body)
     {
@@ -188,6 +195,107 @@ public sealed class KbeListener : IAsyncDisposable
                 // Heartbeat. This engine build sends no onAppActiveTickCB in local-message mode, so just consume
                 // it; replying with a wrong id would desync the client.
                 return true;
+            case KbeMsg.Base_onRemoteMethodCall:
+            {
+                // A base entity method call from the client: int32 entityID, uint16 methodUtype, then the args.
+                // We answer the store "buy" requests so the player can spend the (effectively infinite) currency
+                // offline. Every onBuy*Result in the client treats result==200 as success and then adds the id
+                // to its own owned-collection, so we reply 200 and echo the id(s); there is no server-side
+                // inventory to keep. Arg layouts and result method aliases are in AvatarDef (recovered from the
+                // live entitydef; success code confirmed by disassembly). A call we do not model, or a short/
+                // malformed body, is logged and ignored — the connection stays up. See docs/research/04-kbengine.md.
+                try
+                {
+                    var r = new KbeReader(body, 0, body.Length);
+                    int eid = r.I32();
+                    ushort utype = r.U16();
+                    const int ok = AvatarDef.SuccessCode;
+                    switch (utype)
+                    {
+                        case AvatarDef.Req.BuySystemWeapon:
+                        {
+                            uint itemId = r.U32();              // weaponId (remaining int32,uint8,uint8 unused here)
+                            var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.I32(0);
+                            await SendResult(s, eid, AvatarDef.Res.BuySystemWeaponResult, a);
+                            Log.Info("kbe", $"<- reqBuySystemWeapon(weaponId={itemId}) -> result=200 granted");
+                            break;
+                        }
+                        case AvatarDef.Req.BuySystemSkin:
+                        {
+                            uint itemId = r.U32();
+                            var a = new KbeWriter(); a.I32(ok); a.U32(itemId);
+                            await SendResult(s, eid, AvatarDef.Res.BuySystemSkinResult, a);
+                            Log.Info("kbe", $"<- reqBuySystemSkin(skinId={itemId}) -> result=200 granted");
+                            break;
+                        }
+                        case AvatarDef.Req.BuySystemArmor:
+                        {
+                            uint itemId = r.U32();
+                            var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.Blob(Array.Empty<byte>());
+                            await SendResult(s, eid, AvatarDef.Res.BuySystemArmorResult, a);
+                            Log.Info("kbe", $"<- reqBuySystemArmor(armorId={itemId}) -> result=200 granted");
+                            break;
+                        }
+                        case AvatarDef.Req.BuySystemItemGroup:
+                        {
+                            uint[] l1 = r.U32List(), l2 = r.U32List(), l3 = r.U32List(), l4 = r.U32List();
+                            var a = new KbeWriter();
+                            a.I32(ok); a.U32List(l1); a.U32List(l2); a.U32List(l3); a.U32List(l4);
+                            a.BlobList(Array.Empty<byte[]>());
+                            await SendResult(s, eid, AvatarDef.Res.BuySystemItemGroupResult, a);
+                            Log.Info("kbe", $"<- reqBuySystemItemGroup({l1.Length},{l2.Length},{l3.Length},{l4.Length}) -> result=200 granted");
+                            break;
+                        }
+                        case AvatarDef.Req.BuySpecialStoreItem:
+                        {
+                            uint itemId = r.U32();              // itemId (trailing uint8 flag unused)
+                            var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.U8(1); // flag must be non-zero
+                            await SendResult(s, eid, AvatarDef.Res.BuySpecialStoreItemResult, a);
+                            Log.Info("kbe", $"<- reqBuySpecialStoreItem(id={itemId}) -> result=200 granted");
+                            break;
+                        }
+                        case AvatarDef.Req.BuyWeaponEffect:
+                        {
+                            uint itemId = r.U32();
+                            var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.I32(0);
+                            await SendResult(s, eid, AvatarDef.Res.BuyWeaponEffectResult, a);
+                            Log.Info("kbe", $"<- reqBuyWeaponEffect(id={itemId}) -> result=200 granted");
+                            break;
+                        }
+                        case AvatarDef.Req.BuyTexturePkg:
+                        {
+                            uint itemId = r.U32();
+                            var a = new KbeWriter(); a.I32(ok); a.U32(itemId);
+                            await SendResult(s, eid, AvatarDef.Res.BuyTexturePkgResult, a);
+                            Log.Info("kbe", $"<- reqBuyTexturePkg(id={itemId}) -> result=200 granted");
+                            break;
+                        }
+                        case AvatarDef.Req.BuyGuildItem:
+                        {
+                            uint itemId = r.U32();
+                            var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.Blob(Array.Empty<byte>());
+                            await SendResult(s, eid, AvatarDef.Res.BuyGuildItemResult, a);
+                            Log.Info("kbe", $"<- reqBuyGuildItem(id={itemId}) -> result=200 granted");
+                            break;
+                        }
+                        case AvatarDef.Req.BuyLimitedPurchase:
+                        {
+                            uint itemId = r.U32();
+                            var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.Blob(Array.Empty<byte>());
+                            await SendResult(s, eid, AvatarDef.Res.BuyLimitedPurchase, a);
+                            Log.Info("kbe", $"<- reqBuyLimitedPurchase(id={itemId}) -> result=200 granted");
+                            break;
+                        }
+                        default:
+                            // AddProps and anything else we have not modelled: log (with the body) and ignore.
+                            Log.Info("kbe", $"<- Base::onRemoteMethodCall eid={eid} utype={utype} (unhandled) " +
+                                            $"len={body.Length} hex={Convert.ToHexString(body, 0, Math.Min(body.Length, 48))}");
+                            break;
+                    }
+                }
+                catch (KbeShort) { Log.Warn("kbe", $"<- Base::onRemoteMethodCall short body len={body.Length}; ignored"); }
+                return true;
+            }
             case KbeMsg.Loginapp_importClientMessages:
             case KbeMsg.Baseapp_importClientMessages:
             case KbeMsg.Baseapp_importClientEntityDef:

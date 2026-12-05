@@ -20,6 +20,7 @@ public static class KbeMsg
     public const ushort Baseapp_onClientActiveTick = 206;
     public const ushort Baseapp_importClientMessages = 207;
     public const ushort Baseapp_importClientEntityDef = 208;
+    public const ushort Base_onRemoteMethodCall = 301;      // client -> base entity method call (reqBuy*, etc.)
 
     // server -> client (engine fixed defaults)
     public const ushort Client_onLoginSuccessfully = 502;
@@ -46,6 +47,9 @@ public static class KbeMsg
         [Baseapp_onClientActiveTick] = 0,
         [Baseapp_importClientMessages] = 0,
         [Baseapp_importClientEntityDef] = 0,
+        // Base::onRemoteMethodCall carries int32 entityID + uint16 methodID + the serialized args, so its body
+        // is variable-length (a uint16 length follows the id, like every other variable message here).
+        [Base_onRemoteMethodCall] = -1,
     };
 
     /// <summary>Client_onHelloCB(521): serverVer, scriptVer, protocolMD5, entitydefMD5, int32 componentType.</summary>

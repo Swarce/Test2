@@ -98,6 +98,88 @@ public sealed class KbeHandshakeTests
         Assert.Equal(rm.End, rm.Pos);
     }
 
+    [Fact]
+    public async Task Store_buys_are_answered_with_success_so_the_client_grants_offline()
+    {
+        await using var kbe = new KbeListener();
+        int port = kbe.Start("127.0.0.1", 0);
+        using var c = new TcpClient();
+        await c.ConnectAsync("127.0.0.1", port);
+        var s = c.GetStream();
+
+        // Get into the world, then drop the four login-complete messages.
+        await SendVar(s, KbeMsg.Baseapp_hello, b => { b.Str("1.1.10"); b.Str("0.1.0"); b.Blob(Array.Empty<byte>()); });
+        await ReadVar(s);                                   // onHelloCB
+        await SendVar(s, KbeMsg.Baseapp_loginBaseapp, b => { b.Str("Riovox"); b.Str(""); });
+        for (int i = 0; i < 4; i++) await ReadVar(s);       // proxies, propertys, enterWorld, onConnectInitSuccessNew
+        const int eid = 1;
+
+        // reqBuySystemWeapon(weaponId, int32, uint8, uint8) -> onBuySystemWeaponResult(200, weaponId, int32), alias 17.
+        await SendVar(s, KbeMsg.Base_onRemoteMethodCall, b =>
+        {
+            b.I32(eid); b.U16(AvatarDef.Req.BuySystemWeapon);
+            b.U32(10123u); b.I32(0); b.U8(0); b.U8(0);
+        });
+        var (wId, w) = await ReadVar(s);
+        Assert.Equal(KbeMsg.Client_onRemoteMethodCall, wId);
+        Assert.Equal(eid, w.I32());
+        Assert.Equal(AvatarDef.Res.BuySystemWeaponResult, w.U8());
+        Assert.Equal(AvatarDef.SuccessCode, w.I32());       // 200
+        Assert.Equal(10123u, w.U32());                      // weaponId echoed
+        w.I32();                                             // trailing int32
+        Assert.Equal(w.End, w.Pos);
+
+        // reqBuySpecialStoreItem(id, uint8) -> onBuySpecialStoreItemResult(200, id, flag!=0), alias 13.
+        await SendVar(s, KbeMsg.Base_onRemoteMethodCall, b =>
+        {
+            b.I32(eid); b.U16(AvatarDef.Req.BuySpecialStoreItem); b.U32(77u); b.U8(0);
+        });
+        var (spId, sp) = await ReadVar(s);
+        Assert.Equal(KbeMsg.Client_onRemoteMethodCall, spId);
+        Assert.Equal(eid, sp.I32());
+        Assert.Equal(AvatarDef.Res.BuySpecialStoreItemResult, sp.U8());
+        Assert.Equal(AvatarDef.SuccessCode, sp.I32());
+        Assert.Equal(77u, sp.U32());
+        Assert.NotEqual(0, sp.U8());                        // flag must be non-zero or the client skips the grant
+        Assert.Equal(sp.End, sp.Pos);
+
+        // reqBuySystemItemGroup(u32[]x4) -> onBuySystemItemGroupResult(200, same four lists, blobList), alias 15.
+        await SendVar(s, KbeMsg.Base_onRemoteMethodCall, b =>
+        {
+            b.I32(eid); b.U16(AvatarDef.Req.BuySystemItemGroup);
+            b.U32List(new uint[] { 1, 2 }); b.U32List(new uint[] { 3 });
+            b.U32List(Array.Empty<uint>()); b.U32List(new uint[] { 4, 5, 6 });
+        });
+        var (gId, g) = await ReadVar(s);
+        Assert.Equal(KbeMsg.Client_onRemoteMethodCall, gId);
+        Assert.Equal(eid, g.I32());
+        Assert.Equal(AvatarDef.Res.BuySystemItemGroupResult, g.U8());
+        Assert.Equal(AvatarDef.SuccessCode, g.I32());
+        Assert.Equal(new uint[] { 1, 2 }, g.U32List());
+        Assert.Equal(new uint[] { 3 }, g.U32List());
+        Assert.Equal(Array.Empty<uint>(), g.U32List());
+        Assert.Equal(new uint[] { 4, 5, 6 }, g.U32List());
+        Assert.Equal(0u, g.U32());                          // empty blob list (count 0)
+        Assert.Equal(g.End, g.Pos);
+
+        // An unmodelled base call (reqAddProps) is swallowed, not answered, and the connection stays usable:
+        // a following weapon buy still gets its reply.
+        await SendVar(s, KbeMsg.Base_onRemoteMethodCall, b =>
+        {
+            b.I32(eid); b.U16(AvatarDef.Req.AddProps); b.I32(1); b.I32(2); b.I32(3); b.I32(4);
+        });
+        await SendVar(s, KbeMsg.Base_onRemoteMethodCall, b =>
+        {
+            b.I32(eid); b.U16(AvatarDef.Req.BuySystemSkin); b.U32(555u);
+        });
+        var (skId, sk) = await ReadVar(s);
+        Assert.Equal(KbeMsg.Client_onRemoteMethodCall, skId);
+        sk.I32();
+        Assert.Equal(AvatarDef.Res.BuySystemSkinResult, sk.U8());
+        Assert.Equal(AvatarDef.SuccessCode, sk.I32());
+        Assert.Equal(555u, sk.U32());
+    }
+
     // ---- client-side wire helpers (mirror KBEngine Bundle/MessageReader) --------------------------
     private static async Task SendVar(NetworkStream s, ushort id, Action<KbeWriter> body)
     {

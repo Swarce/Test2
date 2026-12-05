@@ -34,15 +34,64 @@ public static class AvatarDef
     /// </summary>
     public static readonly (byte Alias, string Name, int Default)[] Int32Props =
     {
-        (3,  "coins", 0),
+        // "Infinite" currency: a huge value that still fits int32 (max 2,147,483,647) so the client never sees
+        // a negative. 2,000,000,000 reads as effectively unlimited in the HUD and survives a lot of spending.
+        (3,  "coins", 2_000_000_000),
         (4,  "exp", 0),
-        (5,  "gems", 0),
-        (6,  "giftBoxes", 0),
-        (7,  "guildCoin", 0),
+        (5,  "gems", 2_000_000_000),
+        (6,  "giftBoxes", 2_000_000_000),
+        (7,  "guildCoin", 2_000_000_000),
         (9,  "iconFrameId", 0),
         (10, "iconId", 0),
-        (12, "level", 1),
-        (15, "subscriptionExpiryTime", 0),
-        (16, "subscriptionLevel", 0),
+        // Level 100 clears most level-gated store entries; subscription set to a high tier with a far-future
+        // (still int32) expiry to light up VIP/subscription store sections. All synthetic and easily tuned.
+        (12, "level", 100),
+        (15, "subscriptionExpiryTime", 2_000_000_000), // ~2033-05 in unix seconds; int32-safe
+        (16, "subscriptionLevel", 10),
     };
+
+    /// <summary>
+    /// Every buy-result handler in the client branches on <c>result == 200</c> (confirmed by disassembling the
+    /// decrypted libil2cpp.so: each onBuy*Result begins with <c>cmp wN, #0xc8</c>). 200 is the KBEngine success
+    /// code; on it the client adds the purchased id to its local owned-collection, so an offline buy needs only
+    /// a 200 reply echoing the id(s) — no server-side ownership store. See docs/research/04-kbengine.md.
+    /// </summary>
+    public const int SuccessCode = 200;
+
+    /// <summary>
+    /// Avatar <b>base</b> method utypes the client sends in Base::onRemoteMethodCall(301). Base methods carry
+    /// no alias (all aliasID = -1), so the wire method id is the full uint16 utype. Values recovered from the
+    /// live entitydef (idbase_methods).
+    /// </summary>
+    public static class Req
+    {
+        public const ushort BuyGuildItem       = 33;  // (uint32 id)
+        public const ushort BuySystemWeapon    = 36;  // (uint32 weaponId, int32, uint8, uint8)
+        public const ushort BuySystemSkin      = 37;  // (uint32 skinId)
+        public const ushort BuySystemArmor     = 38;  // (uint32 armorId)
+        public const ushort BuySystemItemGroup = 39;  // (uint32[] a, uint32[] b, uint32[] c, uint32[] d)
+        public const ushort BuyTexturePkg      = 44;  // (uint32 id)
+        public const ushort BuyWeaponEffect    = 71;  // (uint32 id, int32)
+        public const ushort AddProps           = 77;  // (int32, int32, int32, int32) — admin/debug add
+        public const ushort BuyLimitedPurchase = 88;  // (uint32 id)
+        public const ushort BuySpecialStoreItem = 124; // (uint32 id, uint8)
+    }
+
+    /// <summary>
+    /// The matching server-&gt;client result methods, by their <b>client-method alias id</b> (idmethods), sent
+    /// back through onRemoteMethodCall(506). Recovered from the live entitydef.
+    /// </summary>
+    public static class Res
+    {
+        public const byte BuyGuildItemResult       = 11; // (int32 result, uint32 id, blob)
+        public const byte BuyLimitedPurchase       = 12; // (int32 result, uint32 id, blob)
+        public const byte BuySpecialStoreItemResult = 13; // (int32 result, uint32 id, uint8 flag)
+        public const byte BuySystemArmorResult     = 14; // (int32 result, uint32 id, blob)
+        public const byte BuySystemItemGroupResult = 15; // (int32 result, uint32[]x4, blobList)
+        public const byte BuySystemSkinResult      = 16; // (int32 result, uint32 id)
+        public const byte BuySystemWeaponResult    = 17; // (int32 result, uint32 id, int32)
+        public const byte BuyTexturePkgResult      = 18; // (int32 result, uint32 id)
+        public const byte BuyWeaponEffectResult    = 19; // (int32 result, uint32 id, int32)
+        public const byte PropsChanged             = 46; // (int32 key, int32 value)
+    }
 }

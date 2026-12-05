@@ -261,3 +261,50 @@ wire bytes (unit-tested).
 (zeroed) avatar data. **To be confirmed on a device.** Open points for the next build: populate real AvatarData
 / LoginExtraData (field layouts are in the descriptor set) so the lobby shows real values; confirm `now` units
 (seconds vs ms) and the `avatarId` the game expects; decide STRING vs UNICODE for the four string properties.
+
+## Store / buying offline (infinite currency) — implemented
+
+Goal: let the player spend currency in the shop offline and have items actually unlock. Two independent layers.
+
+### Currency (server data — done)
+
+Main currency is **KBEngine INT32 Avatar properties**, not AvatarData: `coins`(alias 3), `gems`(5),
+`giftBoxes`(6), `guildCoin`(7). The login `onUpdatePropertys(511)` now sends each at **2,000,000,000** (int32-safe,
+reads as effectively unlimited and survives heavy spending). `level`=100 and a high `subscriptionLevel`/far-future
+`subscriptionExpiryTime` are set too, to clear level- and VIP-gated store entries. All in `AvatarDef.Int32Props`,
+trivially tunable.
+
+### Buying (server protocol — done, device-pending)
+
+The client sends a store purchase as a **base** entity method via `Base::onRemoteMethodCall` (engine fixed id
+**301**; body `int32 entityID, uint16 methodUtype, <args>` — base methods carry no alias, so the id is the full
+uint16 utype). The server now frames id 301 (variable length) and dispatches by utype:
+
+| req (utype)                | args                          | reply method (client alias) | reply args                         |
+|----------------------------|-------------------------------|-----------------------------|------------------------------------|
+| reqBuySystemWeapon (36)    | u32 id, i32, u8, u8           | onBuySystemWeaponResult (17)| i32 **200**, u32 id, i32 0         |
+| reqBuySystemSkin (37)      | u32 id                        | onBuySystemSkinResult (16)  | i32 200, u32 id                    |
+| reqBuySystemArmor (38)     | u32 id                        | onBuySystemArmorResult (14) | i32 200, u32 id, blob{}            |
+| reqBuySystemItemGroup (39) | u32[]×4                       | onBuySystemItemGroupResult (15)| i32 200, same u32[]×4, blobList{}|
+| reqBuySpecialStoreItem(124)| u32 id, u8                    | onBuySpecialStoreItemResult (13)| i32 200, u32 id, u8 **1**       |
+| reqBuyWeaponEffect (71)    | u32 id, i32                   | onBuyWeaponEffectResult (19)| i32 200, u32 id, i32 0             |
+| reqBuyTexturePkg (44)      | u32 id                        | onBuyTexturePkgResult (18)  | i32 200, u32 id                    |
+| reqBuyGuildItem (33)       | u32 id                        | onBuyGuildItemResult (11)   | i32 200, u32 id, blob{}            |
+| reqBuyLimitedPurchase (88) | u32 id                        | onBuyLimitedPurchase (12)   | i32 200, u32 id, blob{}            |
+
+**Why 200 is enough:** every `onBuy*Result` in the decrypted `libil2cpp.so` begins with `cmp wN, #0xc8`
+(200 = KBEngine success); on success the handler **adds the id to the client's own owned-collection**
+(e.g. onBuySystemWeaponResult does a dictionary insert keyed by weaponId). So the grant is client-local — the
+offline server needs no inventory store, just a 200 reply echoing the id(s). `onBuySpecialStoreItemResult` also
+requires the trailing byte `!= 0` (`tst w,#0xff; b.eq skip`), so we send 1. Unmodelled base calls (e.g.
+`reqAddProps` 77) are logged and ignored; the connection stays usable. Unit-tested in
+`KbeHandshakeTests.Store_buys_are_answered_with_success_so_the_client_grants_offline`.
+**Expected to grant items and spend currency offline; to be confirmed on a device.**
+
+### Showing hidden items (client patch — not server; pending)
+
+Which items the store *displays* is decided client-side from bundled config (`ShopConfig`/`StaticPropsConfig`
+tables, `StoreItemListCtrl`, `GetAllStoreItemList`), filtered by `Game.PL.NewUserDataPrefs::IsHideWeaponInStore(uint32)`
+(and `ActivityConfigManager::IsHideInEncyclopediaWeapon/WeaponSkin`). The server cannot force-show a client-config
+item. To reveal hidden/unreleased entries, patch `IsHideWeaponInStore` (RVA 0x3401ADC) to return false — an
+IFix/native-hook change in the client-patch workstream, not the embedded server.

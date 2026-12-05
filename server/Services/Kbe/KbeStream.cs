@@ -36,6 +36,12 @@ public sealed class KbeWriter
     /// <summary>uint32 length then raw bytes, as the client's readBlob expects.</summary>
     public void Blob(byte[] v) { U32((uint)v.Length); _b.AddRange(v); }
     public void Raw(byte[] v) => _b.AddRange(v);
+
+    /// <summary>A KBEngine UINT32_LIST: uint32 count then that many uint32s (the client's ARRAY&lt;UINT32&gt; read).</summary>
+    public void U32List(IReadOnlyList<uint> xs) { U32((uint)xs.Count); foreach (var x in xs) U32(x); }
+
+    /// <summary>A KBEngine BLOB_LIST: uint32 count then that many blobs.</summary>
+    public void BlobList(IReadOnlyList<byte[]> xs) { U32((uint)xs.Count); foreach (var x in xs) Blob(x); }
 }
 
 /// <summary>Thrown when the reader needs more bytes than are buffered (a partial frame).</summary>
@@ -74,5 +80,14 @@ public struct KbeReader(byte[] data, int pos, int end)
         Array.Copy(_d, Pos, buf, 0, (int)n);
         Pos += (int)n;
         return buf;
+    }
+
+    /// <summary>A KBEngine UINT32_LIST: uint32 count then that many uint32s.</summary>
+    public uint[] U32List()
+    {
+        uint n = U32();
+        var a = new uint[n];
+        for (int i = 0; i < n; i++) a[i] = U32();
+        return a;
     }
 }
