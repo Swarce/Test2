@@ -24,7 +24,16 @@ usage: scripts/build.sh <command>
 USAGE
 }
 
-build() { dotnet build Cnr.slnx -c "$CONFIG" -nologo -v:q; }
+build() {
+  dotnet build Cnr.slnx -c "$CONFIG" -nologo -v:q
+  # Verify the native loader's arm64 stub encoding (host self-test; no NDK needed). The arm64
+  # libcnrboot.so itself is built by hosts/embedded/native/build-boot.sh with CNR_NDK set.
+  if command -v cc >/dev/null 2>&1; then
+    local t; t="$(mktemp -d)"
+    cc hosts/embedded/native/boot_selftest.c -o "$t/boot_selftest" && "$t/boot_selftest"
+    rm -rf "$t"
+  fi
+}
 
 run_tests() { dotnet test --project tests/Cnr.Tests -c "$CONFIG" --no-build; }
 

@@ -132,3 +132,27 @@ NEEDED `libdl/libm/libc`; `liblog.so` is resolved lazily by the logcat `DllImpor
 `d16eddf5…cd7030` so the build installs over the player's copy and keeps their save. None of these artifacts
 (NDK, packs, `.so`, `.apk`, key) live in the repo; `deliver/` is git-ignored and patched APKs go to the player
 privately.
+
+## Loader + client-patch engine in the repo (`hosts/embedded/native`)
+
+The loader is now source-controlled: `boot.c` (our own C, no game files), `stub.h` (pure arm64 stub
+encoder), `boot_selftest.c` (host test), `build-boot.sh` (builds `libcnrboot.so` with `CNR_NDK`; always runs
+the self-test). `scripts/build.sh build` runs the self-test so the stub encoding can never silently drift.
+
+`boot.c`'s ELF constructor spawns two threads:
+
+1. **server** — `dlopen("libcnrsrv.so")` + `cnr_start(...)` (unchanged; device-confirmed in "Device run 1").
+2. **patch** — waits (via `dl_iterate_phdr`) for `libil2cpp.so` to be mapped, settles ~8 s so HTProtect has
+   decoded the code segment, then overwrites a small table of store-visibility methods in memory with a
+   two-instruction stub (`movz w0,#v ; ret`): `IsHideWeaponInStore` → false and the `ActivityConfigManager`
+   `IsWeaponShow/IsItemShow…InStore` gates → true. Writes are `mprotect(RW)` → `memcpy` → `__clear_cache` →
+   `mprotect(RX)`. Every target is logged to logcat `CNRBOOT` with its address and the original first word.
+
+Effect: the store lists every item (including hidden/unreleased); the player buys with the effectively
+infinite currency; the embedded KBE server answers each buy with success so the item is granted. The method
+RVAs are specific to this build (18.6.0, arm64) and are addresses, not game code. `IsHideWeaponInStore` is
+itself an **IFix patch slot (7778)** — the game's own devs patch this very method to steer store visibility,
+which is strong evidence it is the right lever. **Expected to reveal and grant all store items; to be
+confirmed on a device.** The in-memory edit of `libil2cpp.so` intersects the open HTProtect-CRC question
+(research/06): if a checksum pass notices it, the device log/behaviour will show it and we neutralise that
+check next. The patch table is one array, so any gate the device run shows still hidden is a one-line add.
