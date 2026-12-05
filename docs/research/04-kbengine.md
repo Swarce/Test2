@@ -347,7 +347,7 @@ The reader (`MessageReader.process`) looks the id up with `Message.clientMessage
 indexer), so an **unknown id throws and breaks the receive loop** — the callback must be sent with the exact
 baked id, never a guess.
 
-### The id is not statically recoverable here
+### The id is auto-assigned — read it from the live map
 
 `onAppActiveTickCB` is **not** in this server's `messages_fixed_defaults.xml` (`mfd.xml`) Client section
 (which is contiguous 501–524); it is an auto-assigned id baked into the client by `KBEngine.Messages.init()`
@@ -359,23 +359,31 @@ but which one needs the name per registration, and the names resolve through met
 runtime-filled (on-disk value 0; on-disk code is HTProtect-encrypted). The string literal exists
 (`Client_onAppActiveTickCB`, literal index 7487) but its wire id is only knowable at runtime.
 
-Two ways to resolve this:
+**Resolved (device dump, 2026-12-05).** A one-shot Frida read of the live `KBEngine.Messages.clientMessages`
+map (`scratchpad/frida/entitydef/dump-messages.ts`, same il2cpp-bridge path as the entitydef dump) gave the
+whole baked client map. The answer:
 
-1. **Read the id and have the server reply.** A one-shot Frida read of the live `KBEngine.Messages.clientMessages`
-   map (same il2cpp-bridge path as the entitydef dump; `scratchpad/frida/entitydef/dump-messages.ts`) prints
-   id→name for every baked message; the server would then send `onAppActiveTickCB` with that id on each tick.
-   This needs a PC + rooted device to run frida-server, which the player does not have available right now.
+> **`Client_onAppActiveTickCB` = id 47, `msglen = 0`.**
 
-2. **Patch the client so it never self-closes (chosen for emb10).** The heartbeat timeout is enforced entirely
-   client-side, inside `sendTick()`: it is the only caller of `_networkInterface.close()` on the timeout path.
-   So instead of answering the callback, `libcnrboot.so` stubs `KBEngineApp::sendTick()` (RVA `0x2DD69BC`, a
-   `void` method) to `ret` immediately — the same in-memory patch mechanism as the store gates, needing no id
-   and nothing from the player's PC. The client then sends no ticks and never reaches the self-close, so the
-   baseapp connection stays up. This is lossless offline: in the lobby `updatePlayerToServer()` is already a
-   no-op (`spaceID == 0`, line 1954), and our server neither needs nor sends heartbeats. The prologue at
-   `0x2DD69BC` was confirmed to be a real decrypted function (`sub sp,sp,#0x50; str x30,…`) in the recon dump
-   before patching. **Expected to hold the baseapp connection open and let the lobby finish loading; to be
-   confirmed on a device.**
+`msglen = 0` is decisive for framing: on the wire this message is the **2-byte id alone** — no `uint16`
+length, no body. The client's `MessageReader` keys straight off `clientMessages[47].msglen == 0` and
+dispatches the instant it reads the id; if the server appended a length (even `0x0000`) the client would read
+those two bytes as the *next* message id (`clientMessages[0]` → `KeyNotFoundException`, fatal). The dump also
+confirmed the id is an auto (the 7–47 block is the `onUpdateData*` / `onReqAccount*CB` family, with
+`onAppActiveTickCB` last at 47), as predicted.
 
-If a later feature needs genuine server→client heartbeats (e.g. an in-match keepalive), fall back to option 1:
-read the id once with Frida and restore `sendTick` by removing its patch-table entry.
+### The fix (emb11): the server answers the heartbeat
+
+With the id known, the correct fix is server-side, and the earlier client-patch workaround is dropped:
+
+- `KbeMsg.Client_onAppActiveTickCB = 47`, and a `SendBare(id)` helper in `KbeListener` writes the 2-byte id
+  with no length/body.
+- The `Loginapp_onClientActiveTick` (10) and `Baseapp_onClientActiveTick` (206) cases now reply
+  `SendBare(Client_onAppActiveTickCB)` instead of silently consuming the tick. The same Client_ callback
+  answers both phases. Unit-tested end to end (`KbeHandshakeTests.Heartbeat_tick_is_answered_with_a_bare_
+  onAppActiveTickCB`): a bare tick in → a bare id 47 out, and the stream stays in frame for the next message.
+- The emb10 `sendTick` stub (RVA `0x2DD69BC`) is **removed** from `libcnrboot.so`, so KBEngine's heartbeat
+  works as designed (client still sends ticks; server keeps `_lastTickCBTime` fresh). The loader is back to
+  the four store-visibility patches only.
+
+**Expected to hold the baseapp connection open and let the lobby finish loading; to be confirmed on a device.**

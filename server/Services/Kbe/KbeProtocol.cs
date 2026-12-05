@@ -35,6 +35,16 @@ public static class KbeMsg
     public const ushort Client_onImportClientMessages = 518;
     public const ushort Client_onHelloCB = 521;
 
+    /// <summary>
+    /// Client_onAppActiveTickCB(47): the server's heartbeat reply. Read from the live baked message map on a
+    /// device (frida dump of KBEngine.Messages.clientMessages). It is an auto-assigned id (the engine packs the
+    /// non-fixed Client messages into 7..47), NOT an engine fixed default, so it is specific to this build. Its
+    /// msglen is 0: on the wire it is the 2-byte id ALONE — no uint16 length, no body. The client's reader keys
+    /// straight off clientMessages[47].msglen==0 and dispatches immediately; sending a length after it would be
+    /// read as the next message id and throw. See docs/research/04-kbengine.md.
+    /// </summary>
+    public const ushort Client_onAppActiveTickCB = 47;
+
     /// <summary>Body framing for each client->server id: -1 = a uint16 length precedes the body; 0 = no body.</summary>
     public static readonly Dictionary<ushort, short> IncomingLen = new()
     {

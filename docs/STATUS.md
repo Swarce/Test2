@@ -120,11 +120,17 @@ self-closing. The callback's wire id is baked into the client at runtime (auto-a
 is not resolvable statically (metadata-v31 usage slots point into the managed heap, which is absent from our
 dumps); reading it needs a runtime tool (Frida) on a PC, which the player does not have available.
 
-**emb10 (current, 2026-12-05):** the no-PC heartbeat fix. Rather than reply with the runtime-only callback id,
-`libcnrboot.so` now also stubs `KBEngineApp::sendTick()` (RVA `0x2DD69BC`, a `void` method) to return
-immediately, using the same in-memory patch mechanism as the store gates. The client then never sends ticks
-and never reaches the self-close, so the baseapp connection stays up. Lossless offline: in the lobby
-`updatePlayerToServer()` is already a no-op (`spaceID == 0`), and our server neither needs nor sends
-heartbeats. Config split re-cut and re-signed (same cert `bfa12fc0…3928`, base unchanged — installs over
-emb8); only `libcnrboot.so` changed, every other entry is byte-identical to emb8. **Expected to clear the
-lobby network error and finish loading; to be confirmed on the next device run.**
+**emb10 (2026-12-05):** a no-PC stopgap for the heartbeat loop — `libcnrboot.so` also stubbed
+`KBEngineApp::sendTick()` (RVA `0x2DD69BC`, `void`) to return immediately, so the client sent no ticks and
+never reached the self-close. Superseded by emb11 once the real callback id was known.
+
+**emb11 (current, 2026-12-05):** the proper heartbeat fix. A one-shot Frida read of the live baked message map
+on-device gave `Client_onAppActiveTickCB = id 47, msglen 0` (a bare 2-byte message: id only, no length, no
+body). The embedded server now answers each client tick (`Loginapp_onClientActiveTick` 10 /
+`Baseapp_onClientActiveTick` 206) with `SendBare(47)`, so `_lastTickCBTime` stays fresh and the client never
+self-closes — KBEngine's heartbeat works as designed. The emb10 `sendTick` stub is removed, so the loader is
+back to the four store-visibility patches (byte-identical to the emb8 loader). Unit-tested end to end
+(`KbeHandshakeTests`). Config split re-cut and re-signed (same cert `bfa12fc0…3928`, base unchanged — installs
+over emb8/emb10); `libcnrsrv.so` (heartbeat reply) and `libcnrboot.so` (stub removed) changed, every other
+entry byte-identical to emb8. **Expected to clear the lobby network error and finish loading; to be confirmed
+on the next device run.**

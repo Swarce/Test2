@@ -12,7 +12,7 @@ namespace Cnr.Services.Kbe;
 /// hello and, for loginBaseapp, drive the full login-complete sequence: onCreatedProxies, onUpdatePropertys
 /// (base stats), onEntityEnterWorld, then onConnectInitSuccessNew via onRemoteMethodCall(506) which fires the
 /// client's onLoginSuccessfully. The alias ids come from AvatarDef (recovered at runtime). Heartbeat ticks are
-/// consumed. Once in the world, the client's store "buy" requests arrive as Base::onRemoteMethodCall(301); we
+/// answered with onAppActiveTickCB(47) so the client does not time out and close itself. Once in the world, the client's store "buy" requests arrive as Base::onRemoteMethodCall(301); we
 /// answer each with result=200 so the client grants the item locally, letting the player spend the (effectively
 /// infinite) currency offline with no server-side inventory.
 /// Unknown messages are logged as hex and stop that connection's parse (we cannot frame an id whose length rule
@@ -111,9 +111,20 @@ public sealed class KbeListener : IAsyncDisposable
     {
         var w = new KbeWriter();
         w.U16(id);
-        w.U16((ushort)payload.Length); // our Client_* replies are all variable-length (msglen -1)
+        w.U16((ushort)payload.Length); // our variable-length Client_* replies (msglen -1)
         w.Raw(payload);
         var bytes = w.ToArray();
+        return s.WriteAsync(bytes, 0, bytes.Length);
+    }
+
+    /// <summary>
+    /// Send a fixed-length-0 server-&gt;client message: the 2-byte id ALONE, with no length field and no body.
+    /// Used for Client_onAppActiveTickCB (msglen 0). The client's MessageReader dispatches a msglen==0 message
+    /// the instant it reads the id, so appending anything (even a zero length) would be parsed as the next id.
+    /// </summary>
+    private static Task SendBare(NetworkStream s, ushort id)
+    {
+        var bytes = new[] { (byte)(id & 0xff), (byte)(id >> 8) };
         return s.WriteAsync(bytes, 0, bytes.Length);
     }
 
@@ -192,8 +203,11 @@ public sealed class KbeListener : IAsyncDisposable
             }
             case KbeMsg.Loginapp_onClientActiveTick:
             case KbeMsg.Baseapp_onClientActiveTick:
-                // Heartbeat. This engine build sends no onAppActiveTickCB in local-message mode, so just consume
-                // it; replying with a wrong id would desync the client.
+                // Heartbeat. The client (KBEngineApp.sendTick) closes its own connection if no onAppActiveTickCB
+                // refreshes _lastTickCBTime within the interval, so we must answer. The callback id (47) was read
+                // from the live baked message map on a device; it is a bare 2-byte message (msglen 0, no body).
+                // The same Client_ callback answers both the loginapp and baseapp tick. See docs/research/04.
+                await SendBare(s, KbeMsg.Client_onAppActiveTickCB);
                 return true;
             case KbeMsg.Base_onRemoteMethodCall:
             {

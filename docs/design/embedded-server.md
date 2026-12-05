@@ -143,13 +143,12 @@ the self-test). `scripts/build.sh build` runs the self-test so the stub encoding
 
 1. **server** — `dlopen("libcnrsrv.so")` + `cnr_start(...)` (unchanged; device-confirmed in "Device run 1").
 2. **patch** — waits (via `dl_iterate_phdr`) for `libil2cpp.so` to be mapped, settles ~8 s so HTProtect has
-   decoded the code segment, then overwrites a small table of client methods in memory with a two-instruction
-   stub (`movz w0,#v ; ret`). Two groups: **store visibility** — `IsHideWeaponInStore` → false and the
-   `ActivityConfigManager` `IsWeaponShow/IsItemShow…InStore` gates → true; and **heartbeat** —
-   `KBEngineApp::sendTick()` (a `void` method) → immediate `ret`, so the client stops self-closing the baseapp
-   connection on the missing heartbeat callback (added in emb10; see research/04 and the emb10 run below). The
-   write keeps the page executable the whole time: `mprotect(page, RWX)` → `memcpy` → `__clear_cache`, and it
-   does **not** drop and restore `EXEC` (see the emb7 crash below). Every target is logged to logcat `CNRBOOT`
+   decoded the code segment, then overwrites the four **store-visibility** methods in memory with a
+   two-instruction stub (`movz w0,#v ; ret`): `IsHideWeaponInStore` → false and the `ActivityConfigManager`
+   `IsWeaponShow/IsItemShow…InStore` gates → true. (The KBEngine heartbeat is handled server-side, not here —
+   see the emb11 run below.) The write keeps the page executable the whole time: `mprotect(page, RWX)` →
+   `memcpy` → `__clear_cache`, and it does **not** drop and restore `EXEC` (see the emb7 crash below). Every
+   target is logged to logcat `CNRBOOT`
    with its address, the original first word, and, on failure, the `mprotect` errno.
 
 Effect: the store lists every item (including hidden/unreleased); the player buys with the effectively
@@ -193,14 +192,25 @@ from the dump): after login, if no server heartbeat callback `Client_onAppActive
 offline server never sends that callback, and its wire id is baked at runtime and not statically recoverable
 (research/04) — and the player has no PC to read it with Frida.
 
-### emb10 (current, 2026-12-05): heartbeat fixed client-side, no id needed
+### emb10 (2026-12-05): no-PC stopgap — stub the client's sendTick
 
-Since the self-close lives entirely in `sendTick()`, emb10 adds one patch-table entry: stub
-`KBEngineApp::sendTick()` (RVA `0x2DD69BC`) to `ret`. The client then never sends ticks and never self-closes,
-so the baseapp connection stays up. Lossless offline (lobby `updatePlayerToServer()` is already a no-op at
-`spaceID == 0`; our server needs no heartbeats). The prologue at `0x2DD69BC` was verified as real decrypted
-code (`sub sp,sp,#0x50; str x30,…`) before patching. Config split re-cut and re-signed (same cert
-`bfa12fc0…3928`, base unchanged, installs over emb8); only `libcnrboot.so` changed — every other split entry
-is byte-identical to emb8, and the loader inside the signed split round-trips byte-for-byte to the build with
-the `sendTick` RVA baked in. **Expected to clear the lobby network error and finish loading; to be confirmed
-on a device.**
+Before the callback id was known, emb10 added one patch-table entry: stub `KBEngineApp::sendTick()` (RVA
+`0x2DD69BC`, a `void` method verified as real decrypted code, `sub sp,sp,#0x50; str x30,…`) to `ret`, so the
+client sent no ticks and never reached the self-close. Correct but heavy-handed; superseded by emb11 once the
+id was read.
+
+### emb11 (current, 2026-12-05): the server answers the heartbeat (id 47)
+
+A one-shot Frida read of the live baked message map (`scratchpad/frida/entitydef/dump-messages.ts`) gave
+`Client_onAppActiveTickCB = id 47, msglen 0` — a bare 2-byte message (id only, no length, no body). The
+embedded server now replies to each client tick (`Loginapp_onClientActiveTick` 10 / `Baseapp_onClientActiveTick`
+206) with that bare id via a new `KbeListener.SendBare` helper, so `_lastTickCBTime` stays fresh and the
+client never self-closes — KBEngine's heartbeat runs as designed. The framing is exact: a msglen-0 message
+must be the id alone, because the client dispatches it the instant it reads the id; a trailing length would be
+parsed as the next id and throw. Unit-tested end to end (`KbeHandshakeTests.Heartbeat_tick_is_answered_with_a_
+bare_onAppActiveTickCB`): bare tick in → bare id 47 out → stream still in frame. The emb10 `sendTick` stub is
+removed, so `libcnrboot.so` is back to the four store patches (and is byte-identical to the emb8 loader).
+Config split re-cut and re-signed (same cert `bfa12fc0…3928`, base unchanged, installs over emb8/emb10);
+`libcnrsrv.so` (the heartbeat reply) and `libcnrboot.so` (stub removed) changed, every other split entry is
+byte-identical to emb8. **Expected to clear the lobby network error and finish loading; to be confirmed on a
+device.**

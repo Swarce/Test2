@@ -180,7 +180,56 @@ public sealed class KbeHandshakeTests
         Assert.Equal(555u, sk.U32());
     }
 
+    [Fact]
+    public async Task Heartbeat_tick_is_answered_with_a_bare_onAppActiveTickCB()
+    {
+        await using var kbe = new KbeListener();
+        int port = kbe.Start("127.0.0.1", 0);
+        using var c = new TcpClient();
+        await c.ConnectAsync("127.0.0.1", port);
+        var s = c.GetStream();
+
+        // Loginapp-phase tick (id 10, no body) -> bare onAppActiveTickCB(47): exactly 2 bytes, no length/body.
+        await SendBare(s, KbeMsg.Loginapp_onClientActiveTick);
+        Assert.Equal(KbeMsg.Client_onAppActiveTickCB, await ReadBareId(s));
+
+        // Get into the world, then a baseapp-phase tick (id 206) -> the same bare callback.
+        await SendVar(s, KbeMsg.Baseapp_hello, b => { b.Str("1.1.10"); b.Str("0.1.0"); b.Blob(Array.Empty<byte>()); });
+        await ReadVar(s);                                   // onHelloCB
+        await SendVar(s, KbeMsg.Baseapp_loginBaseapp, b => { b.Str("Riovox"); b.Str(""); });
+        for (int i = 0; i < 4; i++) await ReadVar(s);       // login-complete burst
+        const int eid = 1;
+
+        await SendBare(s, KbeMsg.Baseapp_onClientActiveTick);
+        Assert.Equal(KbeMsg.Client_onAppActiveTickCB, await ReadBareId(s));
+
+        // The bare reply must not desync the stream: a following variable message still frames correctly.
+        await SendVar(s, KbeMsg.Base_onRemoteMethodCall, b =>
+        {
+            b.I32(eid); b.U16(AvatarDef.Req.BuySystemSkin); b.U32(555u);
+        });
+        var (skId, sk) = await ReadVar(s);
+        Assert.Equal(KbeMsg.Client_onRemoteMethodCall, skId);
+        sk.I32();
+        Assert.Equal(AvatarDef.Res.BuySystemSkinResult, sk.U8());
+        Assert.Equal(AvatarDef.SuccessCode, sk.I32());
+        Assert.Equal(555u, sk.U32());
+    }
+
     // ---- client-side wire helpers (mirror KBEngine Bundle/MessageReader) --------------------------
+    private static async Task SendBare(NetworkStream s, ushort id)
+    {
+        // A msglen-0 message is the 2-byte id alone (no length field), both directions.
+        var bytes = new[] { (byte)(id & 0xff), (byte)(id >> 8) };
+        await s.WriteAsync(bytes);
+    }
+
+    private static async Task<ushort> ReadBareId(NetworkStream s)
+    {
+        var head = await ReadN(s, 2);
+        return (ushort)(head[0] | head[1] << 8);
+    }
+
     private static async Task SendVar(NetworkStream s, ushort id, Action<KbeWriter> body)
     {
         var bw = new KbeWriter(); body(bw); var payload = bw.ToArray();

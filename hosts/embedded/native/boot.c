@@ -7,20 +7,16 @@
 //   1. the server thread: dlopen("libcnrsrv.so") and call cnr_start() — the NativeAOT in-APK server
 //      (device-confirmed in docs/design/embedded-server.md, "Device run 1").
 //   2. the patch thread: once libil2cpp.so is mapped (and HTProtect has decoded its code segment),
-//      overwrite a small set of client methods, for offline single-player. Each target is a managed method
-//      whose il2cpp-compiled body we replace in memory with a two-instruction stub that returns a constant
-//      (false for an "IsHide…" gate, true for an "IsShow…" gate; a void method ignores the value and just
-//      returns). Two groups:
-//        - store visibility: the store shows every item, including hidden/unreleased ones. The game then
-//          lists and lets the player buy everything; the embedded KBE server answers each buy with success
-//          (see server/Services/Kbe), so the (effectively infinite) currency is spendable.
-//        - heartbeat: KBEngine's client sendTick() closes the connection itself when no server heartbeat
-//          callback (Client_onAppActiveTickCB) has been seen within the interval. That callback's wire id is
-//          baked at runtime and not knowable statically, and the player cannot run a tool to read it, so
-//          instead we stub sendTick() to return immediately: the client then never sends ticks and never
-//          hits the self-close, so the baseapp connection stays up and the lobby finishes loading. Offline
-//          this loses nothing — in the lobby updatePlayerToServer() is already a no-op (spaceID == 0), and
-//          our server neither needs nor sends heartbeats.
+//      overwrite a small set of store-visibility methods so the store shows every item, including
+//      hidden/unreleased ones, for offline single-player. Each target is a managed method whose il2cpp-compiled
+//      body we replace in memory with a two-instruction stub that returns a constant (false for an "IsHide…"
+//      gate, true for an "IsShow…" gate). The game then lists and lets the player buy everything; the embedded
+//      KBE server answers each buy with success (see server/Services/Kbe), so the (effectively infinite)
+//      currency is spendable.
+//
+// The KBEngine heartbeat (which would otherwise make the client close its own connection at the lobby) is
+// handled server-side, not here: the embedded server answers each client tick with onAppActiveTickCB(47). See
+// server/Services/Kbe/KbeListener.cs and docs/research/04-kbengine.md.
 //
 // This is applied only to the player's own copy, offline, single-player — never shipped as a patched binary
 // and never used against multiplayer (out of scope). See docs/research/06-integrity.md for the HTProtect CRC
@@ -62,28 +58,20 @@ static void *server_thread(void *_unused) {
     return 0;
 }
 
-// ---- client patches ----------------------------------------------------------------------------
+// ---- client patch: force store-visibility gates so every item (incl. hidden) shows -------------
 //
 // The stub is two instructions: `movz w0, #ret_val; ret`.
-//   ret_val 0 => the method returns false (for "IsHide…InStore" gates: nothing is hidden), and is also
-//                what we use for a void method (the value is ignored; the point is the immediate `ret`).
+//   ret_val 0 => the method returns false (for "IsHide…InStore" gates: nothing is hidden).
 //   ret_val 1 => the method returns true  (for "IsShow…InStore" gates: everything is on the shelf).
 typedef struct { const char *name; uint64_t rva; int ret_val; } cnr_patch_t;
 
 static const cnr_patch_t PATCHES[] = {
-    // --- store visibility: show every item, including hidden/unreleased ones ---
     // Per-weapon store hide flag — the direct "hidden weapons" control. false => show every weapon.
     { "NewUserDataPrefs::IsHideWeaponInStore", 0x3401ADCULL, 0 },
     // Activity/event gating of what appears on the shelf. true => show event/limited items too.
     { "ActivityConfigManager::IsWeaponShowInStore",              0x30C1410ULL, 1 },
     { "ActivityConfigManager::IsItemShowInStore(str,Props,u32)", 0x30C1198ULL, 1 },
     { "ActivityConfigManager::IsItemShowInStore(str)",           0x30C1278ULL, 1 },
-
-    // --- heartbeat: keep the baseapp connection up without the runtime-only onAppActiveTickCB id ---
-    // KBEngineApp::sendTick() is void and self-closes the socket on heartbeat-callback timeout. Stub it to
-    // `ret` so the client never sends ticks and never self-closes. See the header comment for why this is
-    // used instead of the server answering the callback, and why it is lossless offline.
-    { "KBEngineApp::sendTick (void)", 0x2DD69BCULL, 0 },
 };
 #define N_PATCHES ((int)(sizeof(PATCHES) / sizeof(PATCHES[0])))
 
@@ -127,7 +115,7 @@ static void *patch_thread(void *_unused) {
         if (g_il2cpp_base) break;
         usleep(500 * 1000); // 0.5s
     }
-    if (g_il2cpp_base == 0) { LOGE("patch: libil2cpp.so not found; client patches skipped"); return 0; }
+    if (g_il2cpp_base == 0) { LOGE("patch: libil2cpp.so not found; store patch skipped"); return 0; }
     LOGI("patch: libil2cpp.so base=%p; settling before applying %d patches", (void *)g_il2cpp_base, N_PATCHES);
     sleep(8); // let HTProtect finish decoding the code segment
 
@@ -143,7 +131,7 @@ static void *patch_thread(void *_unused) {
             LOGW("patch: %s @%p FAILED (mprotect errno=%d)", PATCHES[i].name, (void *)addr, -rc);
         }
     }
-    LOGI("patch: applied %d/%d client patches", ok, N_PATCHES);
+    LOGI("patch: applied %d/%d store-visibility patches", ok, N_PATCHES);
     return 0;
 }
 
