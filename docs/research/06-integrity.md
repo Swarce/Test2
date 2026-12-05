@@ -48,9 +48,40 @@ ACTk (managed, in `ACTk.Runtime`) can include an Injection/Signature detector an
 its method bodies are HTProtect-encrypted, so its exact configuration is only observable at runtime. b01's
 survival suggests any signature detector is not killing early, but this is unconfirmed.
 
+## Injection probe (2026-12-05): an injected library is tolerated
+
+A diagnostic build added a 5 KB do-nothing native library (`libcnrprobe.so`, a constructor that logs one
+line) and injected it with `patchelf --add-needed` into `libmain.so` in the arm64 split, re-signed with the
+dev key. On the S22 (stock, not rooted):
+
+- `CNRPROBE: cnr probe library loaded; pid=… tid=…` appears **before** Unity starts — our code runs early,
+  in-process.
+- The game then behaved exactly like the clean b01 build (reached `clientapp:Start()`, same ff_late loop),
+  and the log has **no** tamper/HTProtect/signature/abort/fatal line anywhere. No reaction.
+
+So the injection mechanism (a `DT_NEEDED` into `libmain.so`) works and HTProtect does not object to an extra
+loaded library. This greenlights carrying the embedded server and the ff_late hook in an injected library.
+
+## Why HTProtect cannot simply be removed
+
+The ff_late resolution methods (`PlayAssetDeliveryRuntimeData::ArePackBundlesReady`,
+`RegisterExistingCustomPackPaths`, `ResolveBundleFilePath`) are in `AddressablesExtends.Runtime`, one of the
+HTProtect-**encrypted** assemblies; `ACTk.Runtime` and `Assembly-CSharp-firstpass` are encrypted too, while
+most of `Assembly-CSharp` is cleartext. Their bodies are decrypted at runtime by `libhtp2cppdecode.so`. So
+HTProtect's decryptor is load-bearing: remove it and the game's own code (including the code we need to
+change) will not run. "Removing the integrity check" therefore means neutralising its **detection /
+enforcement** while leaving decryption intact — not deleting HTProtect.
+
+The achievable, root-free way to do that is from our own injected library, which runs first (proven above):
+intercept the enforcement primitives in-process (anti-debug `ptrace`, the process-kill/abort path, and the
+`/proc/self/maps` read) and disable ACTk's managed detectors. A precise, surgical removal inside
+`libNetHTProtect.so` would instead want dynamic analysis (Frida) on a rooted device; the S22 is stock, so
+the in-process guard in our library is the plan. `NetEase.HTProtectConfig` (in cleartext `Assembly-CSharp`)
+exposes the init/config surface and is a managed lever worth mapping.
+
 ## Confidence
 
-- High: HTProtect decodes IL2CPP methods at runtime; the protection stack and its watch surface
-  (maps/dlopen/ptrace/CRC) are as above.
-- Medium: re-sign and metadata edit do not trigger an early kill (two short device runs).
-- Open: reaction to an injected library; ACTk detector configuration. Needs a device experiment / Frida.
+- High: HTProtect decodes IL2CPP methods at runtime (load-bearing); its watch surface is
+  maps/dlopen/ptrace/CRC; an injected library is tolerated (device-confirmed).
+- Open: whether a check fires later in gameplay or when our server is active; ACTk detector configuration.
+  Both are only observable with more play time or a rooted/Frida run.
