@@ -19,6 +19,9 @@ public static class Log
 
     public static LogLevel MinLevel { get; set; } = LogLevel.Info;
     public static bool Console { get; set; } = true;
+
+    /// <summary>Optional extra sink for each formatted line (e.g. Android logcat). Must never throw.</summary>
+    public static Action<LogLevel, string, string>? Sink { get; set; }
     public static string? CurrentFile { get; private set; }
 
     /// <summary>Open a new log file for this start. Keeps the newest <paramref name="keep"/> files.</summary>
@@ -76,6 +79,7 @@ public static class Log
             }
             catch { /* logging must never break the server */ }
         }
+        try { Sink?.Invoke(level, tag, msg); } catch { /* a sink must never break the server */ }
     }
 
     /// <summary>The most recent log lines, oldest first (for crash reports).</summary>

@@ -40,3 +40,30 @@ the device log and the data structures, not from reading those method bodies.
 
 Medium until seen on a device. The InstallTime relabel is expected to stop the Play download and let the
 bundles load from the APK; to be confirmed on the next device run.
+
+## Device finding (2026-12-05): ff_late is gated by explicit game code, not the catalog
+
+All 171 Addressables bundles — including the 53 ff_late bundles — are physically in the base APK at
+`assets/aa/Android/*.bundle`, all with local InternalIds (`{Addressables.RuntimePath}/Android/...`), zero
+remote, zero missing (verified from `catalog.json`). The other 118 load locally and run fine. So ff_late's
+content is fully on-device; nothing needs downloading.
+
+`onError(-15)` is Play Core `AssetPackErrorCode.APP_NOT_OWNED`: a *sideloaded* app isn't "owned" by a Play
+account, so the Store refuses to serve the pack. The game asks anyway and loops.
+
+Two experiments pin the cause:
+- **emb2** (PAD runtime intact): reached the login page; `[PAD]` logs show `GetAssetPackPath("ff_late")`
+  empty -> "not on device" -> `startDownload` -> `-15`.
+- **b02 no-PAD** (removed the `PlayAssetDeliveryInitialization` extra-init from `settings.json` so the
+  Addressables transform never mounts): the `[PAD]` logs vanished, **but `startDownload([ff_late])` ->
+  `-15` still fired**, and the app took a native crash (`npth`/`xcrash`/`crashpad`) ~18 s in and restarted.
+
+Conclusion: the ff_late fetch is an **explicit call in the game's own lobby/login code** (it calls Play Core
+directly and checks `UnityEngine.Android.AndroidAssetPacks::GetAssetPackPath`), independent of the
+Addressables transform. Removing the transform does not reach it and destabilises the game. So the fix must
+be in-process (make `GetAssetPackPath("ff_late")` return a real local path, or neutralise the gate), not a
+catalog/data edit. `GetAssetPackPath` lives in the cleartext `UnityEngine.AndroidJNIModule`
+(RVA 0x6C7B6EC in libil2cpp); the surrounding gate (`ArePackBundlesReady`, `ResolveBundleFilePath`,
+`ProbePackBundleFiles`, `TryRegisterPackPathFromDevice`) is in the HTProtect-encrypted
+`AddressablesExtends.Runtime`. Candidate fixes: an in-process hook on `GetAssetPackPath`, or an IFix
+hot-patch served by our server (works with the protection). To be chosen with server-side logs.

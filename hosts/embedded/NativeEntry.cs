@@ -36,6 +36,7 @@ public static class NativeEntry
             lock (Gate)
             {
                 if (_server is not null) return 0;
+                InstallLogcatSink();
 
                 var settings = new ServerSettings
                 {
@@ -47,8 +48,12 @@ public static class NativeEntry
                 if (kbePort > 0) settings.KbePort = kbePort;
 
                 Directory.CreateDirectory(settings.DataDir);
-                Log.Open(settings.LogDir);
+                var mirror = PickExternalLogDir(dataDir);
+                Log.Open(settings.LogDir, mirror);
                 Log.Info("embedded", $"in-APK server starting; data={settings.DataDir}");
+                Log.Info("embedded", mirror is null
+                    ? "no external log mirror (sandboxed); logs in logcat tag CNR and app files dir"
+                    : $"log mirror for the player: {mirror}");
 
                 var server = new GameServer(settings);
                 server.Start();
@@ -84,4 +89,62 @@ public static class NativeEntry
 
     /// <summary>Managed test hook (not exported): the bound HTTP port, or -1 if not running.</summary>
     internal static int HttpPortForTest { get { lock (Gate) return _server?.HttpPort ?? -1; } }
+
+    // ---- player-reachable log mirror ----------------------------------------
+    // The player has no PC/adb, so mirror the full server log to a folder they can open in a file
+    // manager. The app-specific external dir needs no permission; public Download is tried too in case
+    // a file manager hides Android/data. Returns the first writable candidate, or null if none.
+    private static string? PickExternalLogDir(string? internalDataDir)
+    {
+        string pkg = "com.joydo.minestrikenew";
+        try
+        {
+            // internalDataDir is like /data/data/<pkg>/files or /data/user/0/<pkg>/files
+            var parent = Path.GetDirectoryName(internalDataDir);           // /data/data/<pkg>
+            var name = parent is null ? null : Path.GetFileName(parent);   // <pkg>
+            if (!string.IsNullOrEmpty(name) && name.Contains('.')) pkg = name!;
+        }
+        catch { /* keep default pkg */ }
+
+        string[] candidates =
+        {
+            $"/storage/emulated/0/Android/data/{pkg}/files/cnr-logs",
+            $"/sdcard/Android/data/{pkg}/files/cnr-logs",
+            "/storage/emulated/0/Download/cnr-logs",
+            "/sdcard/Download/cnr-logs",
+        };
+        foreach (var dir in candidates)
+        {
+            try
+            {
+                Directory.CreateDirectory(dir);
+                var probe = Path.Combine(dir, ".cnr-write-test");
+                File.WriteAllText(probe, "ok");
+                File.Delete(probe);
+                return dir;
+            }
+            catch { /* not writable here; try the next */ }
+        }
+        return null;
+    }
+
+    // ---- Android logcat sink -------------------------------------------------
+    // Route the server's log to logcat (tag "CNR") so a device capture shows what the in-APK server
+    // sees: the listen line, every request, login, errors. The player has no PC/adb to pull the log file,
+    // so logcat is our only window. Harmless off Android: the first failed call disables the sink.
+    [System.Runtime.InteropServices.DllImport("liblog.so", EntryPoint = "__android_log_write", CharSet = System.Runtime.InteropServices.CharSet.Ansi)]
+    private static extern int AndroidLogWrite(int prio, string tag, string text);
+
+    private static bool _logcatOff;
+
+    private static void InstallLogcatSink()
+    {
+        Log.Sink = static (level, tag, msg) =>
+        {
+            if (_logcatOff) return;
+            int prio = level switch { LogLevel.Debug => 3, LogLevel.Warn => 5, LogLevel.Error => 6, _ => 4 };
+            try { AndroidLogWrite(prio, "CNR", $"[{tag}] {msg}"); }
+            catch { _logcatOff = true; } // not Android (e.g. tests), or liblog unavailable: stop trying
+        };
+    }
 }
