@@ -25,8 +25,12 @@ public static class KbeMsg
     public const ushort Client_onLoginSuccessfully = 502;
     public const ushort Client_onLoginFailed = 503;
     public const ushort Client_onCreatedProxies = 504;
+    public const ushort Client_onRemoteMethodCall = 506;
     public const ushort Client_onEntityEnterWorld = 507;
+    public const ushort Client_onEntityLeaveWorld = 508;
+    public const ushort Client_onEntityEnterSpace = 509;
     public const ushort Client_onUpdatePropertys = 511;
+    public const ushort Client_onEntityDestroyed = 512;
     public const ushort Client_onImportClientMessages = 518;
     public const ushort Client_onHelloCB = 521;
 
@@ -81,12 +85,59 @@ public static class KbeMsg
         return w.ToArray();
     }
 
-    /// <summary>Client_onEntityEnterWorld(507): int32 entityID, uint32 spaceID.</summary>
-    public static byte[] EntityEnterWorld(int entityId, uint spaceId)
+    /// <summary>
+    /// Client_onEntityEnterWorld(507): int32 entityID, then the entity's module id (uint8 while the client has
+    /// &lt;=255 entity modules; this build has 9), then an optional int8 isOnGround. There is NO spaceID here
+    /// (space is a separate onEntityEnterSpace(509)/initSpaceData message). The client dereferences
+    /// idmoduledefs[moduleId] before it checks whether the entity already exists, so moduleId must be a valid
+    /// module id or the read throws; the resolved name is only used when the entity is new (ours already exists
+    /// from onCreatedProxies). The Avatar's real module id is baked into the HTProtect-encrypted entitydef and
+    /// is not statically known, so <paramref name="moduleId"/> defaults to 1 (always a valid id: module utypes
+    /// start at 1) which is enough for our pre-created proxy. See docs/research/04-kbengine.md.
+    /// </summary>
+    public static byte[] EntityEnterWorld(int entityId, byte moduleId = 1, sbyte isOnGround = 1)
     {
         var w = new KbeWriter();
         w.I32(entityId);
-        w.U32(spaceId);
+        w.U8(moduleId);
+        w.I8(isOnGround);
+        return w.ToArray();
+    }
+
+    /// <summary>
+    /// Client_onUpdatePropertys(511): int32 entityID, then a sequence of (propertyId, value) pairs until the
+    /// message ends. propertyId is a uint8 when the module sets usePropertyDescrAlias (a module with &lt;=255
+    /// client properties — the Avatar), otherwise a uint16; the value is the property's datatype serialized by
+    /// its own writer. The client looks propertyId up in idpropertys and throws if it is absent, so this is only
+    /// safe with real baked ids. Sending an empty <paramref name="props"/> is a valid no-op: the client's loop
+    /// does not run and the entity keeps its defaults.
+    /// </summary>
+    public static byte[] UpdatePropertys(int entityId, bool useAlias, IReadOnlyList<(ushort id, byte[] value)> props)
+    {
+        var w = new KbeWriter();
+        w.I32(entityId);
+        foreach (var (id, value) in props)
+        {
+            if (useAlias) w.U8((byte)id); else w.U16(id);
+            w.Raw(value);
+        }
+        return w.ToArray();
+    }
+
+    /// <summary>
+    /// Client_onRemoteMethodCall(506): int32 entityID, then the method id (uint8 when the module sets
+    /// useMethodDescrAlias — a module with &lt;=255 client methods, as the Avatar is — otherwise uint16), then
+    /// each argument serialized by its datatype. The client looks the method id up in idmethods and throws if it
+    /// is absent, so this needs the real baked id. This is the shape the game's login-complete callback
+    /// (onLoginSuccessfully(rndUUID, eid, Avatar, now)) is delivered through; the method's baked alias is not
+    /// statically known (see docs/research/04-kbengine.md).
+    /// </summary>
+    public static byte[] RemoteMethodCall(int entityId, bool useAlias, ushort methodId, byte[] args)
+    {
+        var w = new KbeWriter();
+        w.I32(entityId);
+        if (useAlias) w.U8((byte)methodId); else w.U16(methodId);
+        w.Raw(args);
         return w.ToArray();
     }
 }

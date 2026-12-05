@@ -21,6 +21,15 @@ public sealed class KbeWriter
     public void I32(int v) => U32((uint)v);
     public void U64(ulong v) { for (int i = 0; i < 8; i++) _b.Add((byte)(v >> i * 8 & 0xff)); }
 
+    public void Float(float v) => Raw(BitConverter.GetBytes(v));   // 4 bytes LE, as readFloat expects
+    public void Double(double v) => Raw(BitConverter.GetBytes(v)); // 8 bytes LE, as readDouble expects
+    public void Vector2(float x, float y) { Float(x); Float(y); }
+    public void Vector3(float x, float y, float z) { Float(x); Float(y); Float(z); }
+    public void Vector4(float x, float y, float z, float w) { Float(x); Float(y); Float(z); Float(w); }
+
+    /// <summary>A KBEngine UNICODE value: uint32 byte-length then UTF-8 bytes, as the client's readUnicode expects.</summary>
+    public void Unicode(string v) => Blob(Encoding.UTF8.GetBytes(v));
+
     /// <summary>ASCII string with a trailing NUL, as the client's readString expects.</summary>
     public void Str(string v) { _b.AddRange(Encoding.ASCII.GetBytes(v)); _b.Add(0); }
 
@@ -46,6 +55,8 @@ public struct KbeReader(byte[] data, int pos, int end)
     public short I16() => (short)U16();
     public uint U32() { Need(4); uint v = (uint)(_d[Pos] | _d[Pos + 1] << 8 | _d[Pos + 2] << 16 | _d[Pos + 3] << 24); Pos += 4; return v; }
     public int I32() => (int)U32();
+    public float Float() { Need(4); float v = BitConverter.ToSingle(_d, Pos); Pos += 4; return v; }
+    public double Double() { Need(8); double v = BitConverter.ToDouble(_d, Pos); Pos += 8; return v; }
     public ulong U64() { Need(8); ulong v = 0; for (int i = 0; i < 8; i++) v |= (ulong)_d[Pos + i] << i * 8; Pos += 8; return v; }
 
     public string Str()

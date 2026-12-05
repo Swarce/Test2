@@ -62,7 +62,7 @@ public sealed class KbeHandshakeTests
         var (hid, _) = await ReadVar(s);
         Assert.Equal(KbeMsg.Client_onHelloCB, hid);
 
-        // loginBaseapp(202) -> onCreatedProxies(504, "Avatar") then onEntityEnterWorld(507).
+        // loginBaseapp(202) -> onCreatedProxies(504, "Avatar") then onEntityEnterWorld(507): eid, moduleId, isOnGround.
         await SendVar(s, KbeMsg.Baseapp_loginBaseapp, b => { b.Str("Riovox"); b.Str(""); });
 
         var (proxId, prox) = await ReadVar(s);
@@ -74,7 +74,9 @@ public sealed class KbeHandshakeTests
         var (ewId, ew) = await ReadVar(s);
         Assert.Equal(KbeMsg.Client_onEntityEnterWorld, ewId);
         Assert.Equal(eid, ew.I32());               // same entity id
-        ew.U32();                                   // spaceID
+        Assert.True(ew.U8() >= 1);                 // module id (uint8; a valid id, read before the exists check)
+        Assert.Equal(1, ew.I8());                  // isOnGround; no spaceID follows (space is a separate message)
+        Assert.Equal(ew.End, ew.Pos);              // and nothing else
     }
 
     // ---- client-side wire helpers (mirror KBEngine Bundle/MessageReader) --------------------------

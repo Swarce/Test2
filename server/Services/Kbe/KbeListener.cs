@@ -9,8 +9,9 @@ namespace Cnr.Services.Kbe;
 /// onLoginSuccessfully) it reconnects to baseapp on the same port. We tell the two apart by the hello message
 /// id (loginapp=4, baseapp=200). This client bakes its message map locally and never imports, so loginapp is
 /// just hello -> onHelloCB and login -> onLoginSuccessfully (engine fixed-default ids). On baseapp we answer
-/// hello and, for loginBaseapp, put the Avatar into the world (onCreatedProxies + onEntityEnterWorld); entity
-/// properties (onUpdatePropertys) need the EntityDef and are the next build. Heartbeat ticks are consumed.
+/// hello and, for loginBaseapp, put the Avatar into the world (onCreatedProxies + onEntityEnterWorld).
+/// onUpdatePropertys and the login-complete remote method need baked entitydef alias ids we cannot read
+/// statically, so they are not sent (KbeMsg carries the ready builders). Heartbeat ticks are consumed.
 /// Unknown messages are logged as hex and stop that connection's parse (we cannot frame an id whose length rule
 /// we do not know). See docs/research/04-kbengine.md.
 /// </summary>
@@ -142,16 +143,19 @@ public sealed class KbeListener : IAsyncDisposable
             }
             case KbeMsg.Baseapp_loginBaseapp:
             {
-                // Fresh baseapp connection: the client logs in with (account, password). Put its Avatar into the
-                // world. Properties (onUpdatePropertys) need the EntityDef datatypes and are the next build; the
-                // Avatar enters with defaults for now. Entity ids are server-assigned, so any stable nonzero
-                // values work. (Speculative beyond login — to be confirmed on a device.)
+                // Fresh baseapp connection: the client logs in with (account, password). We create its Avatar
+                // proxy (onCreatedProxies) and enter it into the world (onEntityEnterWorld). Entity ids are
+                // server-assigned, so any stable nonzero values work. We deliberately send NO onUpdatePropertys
+                // and NO login-complete remote method here: both need the Avatar's baked property/method alias
+                // ids, which live in HTProtect-encrypted code and are not statically known (KbeMsg has the ready
+                // builders). Device-confirmed good up to here; the lobby gate past this point is open. See
+                // docs/research/04-kbengine.md.
                 var r = new KbeReader(body, 0, body.Length);
                 string account = r.Str();
-                const ulong uuid = 0x1000_0001UL; const int eid = 1; const uint space = 1;
-                Log.Info("kbe", $"<- baseapp loginBaseapp account={account} -> onCreatedProxies(Avatar) + onEntityEnterWorld eid={eid} space={space}");
+                const ulong uuid = 0x1000_0001UL; const int eid = 1;
+                Log.Info("kbe", $"<- baseapp loginBaseapp account={account} -> onCreatedProxies(Avatar) + onEntityEnterWorld eid={eid}");
                 await Send(s, KbeMsg.Client_onCreatedProxies, KbeMsg.CreatedProxies(uuid, eid, "Avatar"));
-                await Send(s, KbeMsg.Client_onEntityEnterWorld, KbeMsg.EntityEnterWorld(eid, space));
+                await Send(s, KbeMsg.Client_onEntityEnterWorld, KbeMsg.EntityEnterWorld(eid));
                 return true;
             }
             case KbeMsg.Loginapp_onClientActiveTick:

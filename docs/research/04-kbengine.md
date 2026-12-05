@@ -151,3 +151,60 @@ restarts the whole login (HTTP + KBE) in a loop.
 utypes/aliasIDs and datatypes — read from the client's baked entity classes in the dump (`KBEngine/Avatar*`,
 the generated `Message_*`/`EntityDef`), since the client never imports the entitydef either. That is the step
 that should get the game past login into the lobby.
+
+## Task #12 reality check (2026-12-05): the lobby gate needs baked alias ids we cannot read statically
+
+Investigating #12 against the client source (fetched KBEngine 1.x plugin) and the dump changed the picture.
+
+**What the client actually does after enter-world.** `clientapp` (a `KBEMain`) exposes a *game-custom*
+completion callback `onLoginSuccessfully(ulong rndUUID, int eid, Avatar accountEntity, ulong now)`. The engine's
+own enter-world carries no `now` and no account entity, so this 4-arg callback is not fired by enter-world — it
+is delivered by a **server → client base remote method on the Avatar** (`Client_onRemoteMethodCall`, engine id
+**506**). `AvatarBase` has exactly such a method, `onConnectInitSuccessNew(ulong avatarId, ulong now, byte[]
+datas, byte[] extra)`, whose args match (avatarId, server time, state blobs). Until that method arrives the
+game's "account loaded" gate never passes, and after ~31 s it re-runs the whole HTTP+KBE login — the loop we see.
+
+**So properties were the wrong lever; the gate is a remote method.** And `onUpdatePropertys(511)` turns out not
+to be the cause of the loop: sending an empty property set is a valid no-op (the client's read loop never runs),
+so a property-less Avatar does not by itself crash or stall — it is the missing completion call that stalls it.
+
+**Why we still cannot finish it blind.** Both the completion remote method and any real property update need the
+Avatar's **baked alias ids**:
+
+- `onUpdatePropertys(511)` = `int32 eid`, then per property `(uint8 aliasID | uint16 utype)` + datatype value.
+  The client indexes `idpropertys[id]` and **throws `KeyNotFoundException` on an unknown id**.
+- `onRemoteMethodCall(506)` = `int32 eid`, then `(uint8 aliasID | uint16 utype)` method id, then the args. Same
+  `idmethods[id]` throw on an unknown id.
+
+Those alias ids (and the Avatar's module id used by `onEntityEnterWorld`) are assigned by the KBEngine server
+from its `entities.xml`/`*.def` files and compiled into the client's generated `EntityDef.initScriptModules()`.
+That code lives in `Assembly-CSharp-firstpass`, which is **HTProtect-encrypted** — its method bodies are garbage
+at rest (`libil2cpp.so`'s first `DT_NEEDED` is `libhtp2cppdecode.so`; see 06-integrity.md). The Cpp2IL dump
+gives field/method *signatures* only (and lists methods alphabetically, destroying def order), so the ids are
+not recoverable from the dump, and they are not shipped as a readable asset. Guessing them would hand the client
+ids that throw — strictly worse than sending nothing. So we do **not** guess.
+
+**Unlock paths (either one makes #12 finishable):**
+1. A device read of the client's KBEngine `Dbg` output — but this build's KBEngine logging is stripped, so this
+   likely yields nothing.
+2. Runtime extraction of `EntityDef.moduledefs["Avatar"]` (module id, `usePropertyDescrAlias`/`useMethodDescrAlias`,
+   `idpropertys`, `idmethods`) once the bodies are decoded in memory — i.e. a Frida/rooted run, which 06 already
+   records we do not have on the stock S22. This is the same wall as the `ff_late` resolution methods.
+3. The original KBEngine server `entities.xml` + `Avatar.def` (not public for this commercial build).
+
+**What this build does, then.** The listener sends the device-confirmed-good chain only:
+`onHelloCB → onLoginSuccessfully(502) → onCreatedProxies(Avatar) → onEntityEnterWorld(507)` and **nothing
+speculative past it**. Two corrections/additions landed:
+
+- `onEntityEnterWorld(507)` now sends the correct shape `int32 eid, uint8 moduleId, int8 isOnGround` (was
+  `int32 eid, uint32 spaceID`, which is not the engine layout — there is no spaceID here). It worked before only
+  because the low byte of `spaceID=1` happens to be a valid module id and the proxy already exists from
+  `onCreatedProxies`, so the client takes the "entity exists" branch; the fixed shape no longer relies on that.
+- `KbeMsg.UpdatePropertys(511)` and `KbeMsg.RemoteMethodCall(506)` builders + the datatype serializers
+  (`Float`/`Double`/`Vector2-4`/`Unicode`) are implemented and unit-tested against the known wire format. They
+  take the alias id as an argument, so the moment an id is recovered the completion call can be sent with a
+  one-line wiring change — no protocol work left. The wire format is a known fact; only the ids are missing.
+
+**Expected effect of this build on a device:** unchanged from emb6 (still loops at the login-completion gate) —
+the value here is the correctness fix and the ready, tested machinery, not a new device outcome. To be confirmed
+on a device.
