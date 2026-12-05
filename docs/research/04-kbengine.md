@@ -126,3 +126,28 @@ ticks consumed. emb6 serves loginapp (`login → onLoginSuccessfully 502`, no ud
 `loginBaseapp(202) → onCreatedProxies(Avatar) + onEntityEnterWorld`. The Avatar enters with default properties;
 `onUpdatePropertys(511)` needs the EntityDef datatypes and is the next build (task #12). **Expected:** the
 client accepts login, reconnects to baseapp, and the Avatar enters the world — **to be confirmed on a device.**
+
+## Device log (2026-12-05, emb6): login works end to end; retry loop at enter-world (needs properties)
+
+The id fixes landed. Device mirror showed the full chain succeed:
+
+```
+loginapp hello ver=1.1.10 -> login user=Riovox -> onLoginSuccessfully(502)
+client disconnected (loginapp)            <- accepted the redirect
+baseapp hello -> loginBaseapp account=Riovox -> onCreatedProxies(Avatar) + onEntityEnterWorld eid=1 space=1
+... baseapp held ~31 s, then the GAME re-ran account/ReqLogin and repeated the whole cycle
+```
+
+So **onLoginSuccessfully=502 (no udp) and the baseapp reconnect are confirmed working on a device**, and the
+client accepts `onCreatedProxies(Avatar)` + `onEntityEnterWorld` without crashing (same pid throughout; no
+SIGABRT). The game reaches `clientapp:Start()` / `GameUILogic:Start()` and the PAD local init completes
+(`[PAD] 本地初始化完成，映射条目=53`). The client's own KBEngine logging is stripped, so nothing is logged
+during the KBE exchange, but the behaviour is unambiguous: the Avatar enters the world with **no properties**,
+the game's "account data loaded" gate never passes, and after a ~31 s login-completion timeout the game
+restarts the whole login (HTTP + KBE) in a loop.
+
+**Next (task #12):** send `onUpdatePropertys(511)` for the Avatar right after `onCreatedProxies`, before
+`onEntityEnterWorld`, populated from the save/synthetic defaults. This needs the Avatar EntityDef — property
+utypes/aliasIDs and datatypes — read from the client's baked entity classes in the dump (`KBEngine/Avatar*`,
+the generated `Message_*`/`EntityDef`), since the client never imports the entitydef either. That is the step
+that should get the game past login into the lobby.
