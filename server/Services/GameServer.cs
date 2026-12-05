@@ -7,6 +7,7 @@ using Cnr.Core.Wire;
 using Cnr.Services.Account;
 using Cnr.Services.Frontend;
 using Cnr.Services.Kbe;
+using Cnr.Services.Patch;
 using Cnr.Services.Router;
 
 namespace Cnr.Services;
@@ -38,6 +39,7 @@ public sealed class GameServer : IAsyncDisposable
     public RouterService Router { get; }
     public FrontendService Api { get; } = new();
     public AccountStore Accounts { get; }
+    public PatchService Patch { get; }
     public int HttpPort => _http.Port;
     public int KbePort => _kbe.Port;
 
@@ -48,6 +50,7 @@ public sealed class GameServer : IAsyncDisposable
         Directory.CreateDirectory(settings.SaveDir);
         Router = new RouterService(settings);
         Accounts = new AccountStore(settings.SaveDir, Clock);
+        Patch = new PatchService(settings.PatchDir);
         AccountHandlers.Register(Api, Accounts);
         LoadEndpointTable(Path.Combine(settings.DataDir, "content", "endpoints.json"));
         LoadEndpointTable(Path.Combine(AppContext.BaseDirectory, "content", "endpoints.json"));
@@ -97,6 +100,7 @@ public sealed class GameServer : IAsyncDisposable
         if (req.Path.Equals("/router/ServerCheck", StringComparison.OrdinalIgnoreCase)) resp = Router.ServerCheck(req);
         else if (req.Path.StartsWith("/api/", StringComparison.Ordinal)) resp = Api.Handle(req);
         else if (req.Method == "GET" && (req.Path == "/" || req.Path == "/cnr" || req.Path == "/cnr/status")) resp = StatusPage();
+        else if (PatchService.CanHandle(req)) resp = Patch.Handle(req);
         else resp = Fallback(req);
         return Task.FromResult(resp);
     }

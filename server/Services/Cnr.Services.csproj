@@ -6,4 +6,7 @@
   <ItemGroup>
     <ProjectReference Include="../Core/Cnr.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Cnr.Tests" />
+  </ItemGroup>
 </Project>

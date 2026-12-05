@@ -8,9 +8,13 @@
   with empty successes, so reports should go nowhere (expected; to be confirmed on a device).
 - Whether HTProtect reacts locally to a re-signed APK (kill or warning) is **unknown**. It is the first thing
   the device test checks. If it does, b02 neutralises the init call or the library.
-- **IFix** hot patches: `CodePatch/Android/v18.6.0/Assembly-CSharp.patch.bytes` is downloaded from RESOURCE
-  (`storage-proxy/patches/prod`). The server answers 404; the game should then keep whatever patch it
-  already has (none on a fresh install) and run the shipped code (expected; to be confirmed on a device).
+- **IFix** hot patches: the framework is **Tencent InjectFix** (`IFix.Core`, `PatchManager`, `VirtualMachine`
+  in the dump). `Riovox.Client.Game.Tool.CodeUpdate` fetches a version/config file and then, per that config,
+  `CodePatch/Android/v18.6.0/Assembly-CSharp.patch.bytes` from RESOURCE (`storage-proxy/patches/prod`),
+  `ReplaceLocalRes` caches it, and `LoadPatch` feeds it to `PatchManager.VirtualMachine`. The base server
+  answers these GETs with 404, so the game keeps whatever patch it has (none on a fresh install) and runs the
+  shipped code (expected; to be confirmed on a device). See the IFix section below for what is and is not
+  buildable.
 - **ACTk** (CodeStage Anti-Cheat Toolkit) is in the game, including its code-hash ("genuine") checks in the
   example classes. Whether the game itself uses hashing or detectors, and what they do on a re-signed APK,
   is to survey in b02 with the device log.
@@ -85,3 +89,31 @@ exposes the init/config surface and is a managed lever worth mapping.
   maps/dlopen/ptrace/CRC; an injected library is tolerated (device-confirmed).
 - Open: whether a check fires later in gameplay or when our server is active; ACTk detector configuration.
   Both are only observable with more play time or a rooted/Frida run.
+
+## IFix hot patch: transport built, authoring blocked (2026-12-05)
+
+The game's patch channel is Tencent **InjectFix**. An InjectFix `.patch.bytes` is produced by the InjectFix
+editor toolchain post-processing the build's real `Assembly-CSharp.dll`; it encodes the methods it replaces as
+indices/tokens into **that** assembly, and the `VirtualMachine` interprets the replacement bodies at runtime.
+
+What this means for us:
+
+- **Transport is built and tested** (`server/Services/Patch/PatchService.cs`). When the client GETs a
+  `CodePatch/...` / `*.patch.bytes` / `.../patches/...` URL, the server serves the matching file from
+  `<DataDir>/patches/` (path-anchored on the `CodePatch/`/`patches/` segment, traversal-rejected) and otherwise
+  returns 404 exactly as before — so behaviour is unchanged until a real patch file is dropped in. This is how
+  a patch would reach the player with no PC. It never invents a patch or a manifest.
+- **Authoring the actual patch is blocked** on one of: (a) the InjectFix toolchain run against the game's own
+  `Assembly-CSharp.dll` at this exact version — which we do not have as a buildable assembly; or (b)
+  runtime-decoded method bodies — the methods most worth patching (the `ff_late` PAD resolution) are in
+  HTProtect-**encrypted** `AddressablesExtends.Runtime`, unreadable at rest. Hand-authoring a patch against a
+  stripped IL2CPP dump would be guesswork, so we do not ship one.
+- The exact `CodeUpdate` version/config **manifest format** (what makes the game ask for the patch) is not yet
+  known; method bodies are empty in the dump. The in-APK server logs every such GET, so the next device run
+  reveals the real request path and response shape, which is what a correct manifest handler needs.
+
+**Recommendation for `ff_late`:** the native in-process hook carried by our already-injected library (hook the
+Play Core JNI / PAD methods so the pack reports ready and resolves to the in-APK bundle path) is the more
+tractable lever — it needs neither the InjectFix toolchain nor decoded bodies, and runs first in-process
+(injection is device-confirmed above). IFix remains the "work *with* the game" alternative, kept ready by the
+transport above, for when a patch can be authored.

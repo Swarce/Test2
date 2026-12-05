@@ -29,4 +29,7 @@ public sealed class ServerSettings
 
     public string LogDir => Path.Combine(DataDir, "logs");
     public string SaveDir => Path.Combine(DataDir, "saves");
+
+    /// <summary>Root for IFix hot-patch files the game fetches (CodePatch/...). Empty until a patch is dropped in.</summary>
+    public string PatchDir => Path.Combine(DataDir, "patches");
 }
