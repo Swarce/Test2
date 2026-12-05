@@ -308,3 +308,21 @@ tables, `StoreItemListCtrl`, `GetAllStoreItemList`), filtered by `Game.PL.NewUse
 (and `ActivityConfigManager::IsHideInEncyclopediaWeapon/WeaponSkin`). The server cannot force-show a client-config
 item. To reveal hidden/unreleased entries, patch `IsHideWeaponInStore` (RVA 0x3401ADC) to return false — an
 IFix/native-hook change in the client-patch workstream, not the embedded server.
+
+## Device run (emb7, 2026-12-05): login-complete sequence accepted
+
+First on-device run of the embedded build with the login-complete sequence + the native store patch.
+From the player's logcat (tags CNR / CNRBOOT):
+
+- Loader injected, `cnr_start` returned 0 (server bound 127.0.0.1:15030/20013 in-process).
+- `libil2cpp.so` base found; **all 4 store-visibility patches applied to real decoded code** — the bytes read
+  before patching were genuine prologues (`IsHideWeaponInStore` = `str x30,[sp,#-0x30]!` = `f81d0ffe`), proving
+  HTProtect had decoded the segment and the RVA→runtime mapping is exact. No tamper-kill in the window.
+- Full login: router `ServerCheck` 200 → `account/ReqLogin` 200 → KBE loginapp `onLoginSuccessfully` → baseapp
+  `loginBaseapp` → Avatar eid=1, props=10, **`onConnectInitSuccessNew(avatarId=10000001)`**.
+- **`loginBaseapp` fired exactly once — no re-login loop** (the long-standing ~31 s symptom is gone), and the
+  process stayed alive and rendering afterwards.
+
+The capture ends ~2 s after login, so lobby entry, the store showing hidden items, and a purchase are **not yet
+exercised**; a longer capture that opens the store and buys is the next confirmation. (A buy would log as
+`[kbe] <- reqBuy… -> result=200 granted`.)
