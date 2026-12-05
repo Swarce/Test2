@@ -32,6 +32,7 @@ public sealed class ApkPatcher(PatchOptions options, Action<string> log)
     }
 
     private readonly StringBuilder report = new();
+    private bool packConfigRewritten;
 
     private void Note(string line)
     {
@@ -71,28 +72,63 @@ public sealed class ApkPatcher(PatchOptions options, Action<string> log)
             unsigned.Add((apk, dest));
         }
 
+        // Sign and verify everything in a staging folder inside the output folder, then move the finished set
+        // into place, so a failure never leaves a mix of new and old files behind.
         Directory.CreateDirectory(options.OutDir);
-        var outputs = new List<string>();
-        foreach (var (apk, path) in unsigned)
+        var staging = Path.Combine(options.OutDir, $".staging-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(staging);
+        try
         {
-            var final = Path.Combine(options.OutDir, $"cnr-b{BuildInfo.Build:00}-{apk.Name}{(signer is null ? "-unsigned" : "")}.apk");
-            if (signer is null) File.Copy(path, final, overwrite: true);
-            else
+            var staged = new List<(string Staged, string Final)>();
+            string? certificate = null;
+            foreach (var (apk, path) in unsigned)
             {
-                signer.Sign(path, final);
-                Note($"signed {Path.GetFileName(final)}: certificate sha256={signer.Verify(final)}");
+                var name = $"cnr-b{BuildInfo.Build:00}-{apk.Name}{(signer is null ? "-unsigned" : "")}.apk";
+                var tmp = Path.Combine(staging, name);
+                if (signer is null) File.Copy(path, tmp);
+                else
+                {
+                    signer.Sign(path, tmp);
+                    certificate = signer.Verify(tmp);
+                    Note($"signed {name}: certificate sha256={certificate}");
+                }
+                Note($"output {name}: {new FileInfo(tmp).Length} bytes sha256={Sha256(tmp)}");
+                staged.Add((tmp, Path.Combine(options.OutDir, name)));
             }
-            Note($"output {Path.GetFileName(final)}: {new FileInfo(final).Length} bytes sha256={Sha256(final)}");
-            outputs.Add(final);
-        }
+            if (certificate is not null) WarnIfKeyChanged(certificate);
 
-        Note("");
-        Note("Install (USB debugging on, original game uninstalled first):");
-        Note("  adb install-multiple " + string.Join(' ', outputs.Select(o => "\"" + o + "\"")));
-        var reportPath = Path.Combine(options.OutDir, $"patch-report-b{BuildInfo.Build:00}.txt");
-        File.WriteAllText(reportPath, report.ToString());
-        log($"report written to {reportPath}");
-        return outputs;
+            Note("");
+            Note("Install (USB debugging on; the first time, the Play version must be uninstalled first):");
+            Note("  adb install-multiple " + string.Join(' ', staged.Select(o => "\"" + o.Final + "\"")));
+            var reportName = $"patch-report-b{BuildInfo.Build:00}.txt";
+            File.WriteAllText(Path.Combine(staging, reportName), report.ToString());
+
+            // Remove this build's earlier outputs (an old split that is no longer produced must not be installed).
+            foreach (var old in Directory.EnumerateFiles(options.OutDir, $"cnr-b{BuildInfo.Build:00}-*.apk")) File.Delete(old);
+            foreach (var (tmp, final) in staged) File.Move(tmp, final, overwrite: true);
+            File.Move(Path.Combine(staging, reportName), Path.Combine(options.OutDir, reportName), overwrite: true);
+            log($"report written to {Path.Combine(options.OutDir, reportName)}");
+            return staged.Select(x => x.Final).ToList();
+        }
+        finally
+        {
+            try { Directory.Delete(staging, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>Warns loudly when earlier reports in the output folder name a different signing certificate.</summary>
+    private void WarnIfKeyChanged(string certificate)
+    {
+        foreach (var report in Directory.EnumerateFiles(options.OutDir, "patch-report-b*.txt"))
+        {
+            var line = File.ReadLines(report).FirstOrDefault(l => l.Contains("certificate sha256=", StringComparison.Ordinal));
+            var previous = line?.Split("certificate sha256=", 2)[1].Trim();
+            if (previous is null || previous == certificate) continue;
+            Note($"WARNING: {Path.GetFileName(report)} was signed with a different key ({previous[..16]}…).");
+            Note("WARNING: this build will NOT install over that one. Do not uninstall the game to get around it (that");
+            Note("WARNING: deletes its data). Restore your original key folder (see --key-dir) and patch again.");
+            return;
+        }
     }
 
     private void PatchBase(string input, string output)
@@ -165,6 +201,7 @@ public sealed class ApkPatcher(PatchOptions options, Action<string> log)
                 var extra = found.Keys.Except(packs.SelectMany(p => p.Bundles)).ToList();
                 if (extra.Count > 0) Note($"asset packs: ignoring {extra.Count} bundle(s) not listed in the pack config: {FastFollowMerger.Describe(extra)}");
                 replacements[FastFollowMerger.PackConfigPath] = FastFollowMerger.WriteConfig(keep);
+                packConfigRewritten = true;
             }
         }
 
@@ -217,7 +254,7 @@ public sealed class ApkPatcher(PatchOptions options, Action<string> log)
                 if (text.Contains(u, StringComparison.Ordinal)) throw new PatchFailedException($"verify: {u} is still present");
             if (r.Find(AppGuidPath) is { } g && Encoding.ASCII.GetString(r.ReadAll(g)) != AppGuidFor(meta))
                 throw new PatchFailedException("verify: unity_app_guid does not match the patched metadata");
-            if (r.Find(FastFollowMerger.PackConfigPath) is { } pc && options.FastFollowSource is not null && !options.SkipAssetPacks)
+            if (packConfigRewritten && r.Find(FastFollowMerger.PackConfigPath) is { } pc)
             {
                 var packs = FastFollowMerger.ReadConfig(r.ReadAll(pc));
                 if (packs.Count != 0) throw new PatchFailedException("verify: pack config still lists packs");

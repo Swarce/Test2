@@ -35,4 +35,6 @@ answers every such call with an empty `200`, which parses as an all-defaults mes
 ## Everything else
 
 - GET of a file the server does not have: `404` (the game keeps its cache).
-- Analytics, ads, crash reports: accepted and dropped (never blocking).
+- Analytics, ads, crash reports that reach the server: accepted and dropped. Third-party SDKs (AppLovin,
+  Pangle, APM Insight) use their own hosts, which the patch does not redirect; offline those calls fail.
+  That none of them blocks the game is expected; to be confirmed on a device.

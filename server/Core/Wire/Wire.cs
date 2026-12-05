@@ -58,6 +58,14 @@ public sealed class WireMessage
     public IEnumerable<WireField> All(int number) => Fields.Where(f => f.Number == number);
 
     /// <summary>Compact one-line rendering for logs: field numbers with values, nested messages guessed.</summary>
+    /// <summary>Field numbers, wire types and sizes only, without values: safe to log for sensitive messages.</summary>
+    public static string Outline(byte[] data)
+    {
+        if (!TryParse(data, out var m)) return $"<{data.Length} bytes, not protobuf>";
+        var parts = m.Fields.Select(f => f.Type == WireFormat.WireType.LengthDelimited ? $"{f.Number}:len{f.Bytes?.Length ?? 0}" : $"{f.Number}:{f.Type.ToString().ToLowerInvariant()}");
+        return "{ " + string.Join(' ', parts) + " }";
+    }
+
     public static string Describe(byte[] data, int maxLen = 600, int depth = 0)
     {
         if (data.Length == 0) return "{}";

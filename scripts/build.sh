@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Single entry point for building, testing, running and patching. Run "scripts/build.sh help".
+# With more than one phone attached, set ANDROID_SERIAL to pick one (adb reads it).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -54,10 +55,16 @@ reverse() {
   echo "phone 127.0.0.1:15030 and :20013 now reach this computer"
 }
 
+current_build() { sed -n 's/.*const int Build = \([0-9]*\);.*/\1/p' server/Core/BuildInfo.cs; }
+
 install() {
   shopt -s nullglob
-  local apks=(deliver/cnr-b*-*.apk)
-  [[ ${#apks[@]} -gt 0 ]] || { echo "no APKs in ./deliver: run 'scripts/build.sh patch' first" >&2; exit 1; }
+  local b; b=$(printf '%02d' "$(current_build)")
+  local apks=()
+  for f in deliver/cnr-b"$b"-*.apk; do [[ "$f" == *-unsigned.apk ]] || apks+=("$f"); done
+  [[ ${#apks[@]} -gt 0 ]] || { echo "no signed build $b APKs in ./deliver: run 'scripts/build.sh patch' first" >&2; exit 1; }
+  # -r replaces an install signed with the same key and keeps its data. If adb reports
+  # INSTALL_FAILED_UPDATE_INCOMPATIBLE, the key differs: restore ~/.config/CNR, do NOT uninstall.
   adb install-multiple -r "${apks[@]}"
   reverse
 }

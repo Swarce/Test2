@@ -6,8 +6,9 @@ The first call the game makes. `GetFrontServiceUrl` picks one of three compiled-
 
 ## Request: `riovox.protocol.serverrouter.client.GetServerAddrRequest`
 
-The fields the server reads: `platform` (1, string, e.g. `GooglePlay`), `gameVersion` (2, e.g. `v18.6.0`),
-`lastAgreementVersion` (4). Others are logged.
+`languageCode` (1, enum), `platform` (2, string, e.g. `GooglePlay`), `gameVersion` (3, e.g. `v18.6.0`),
+`lastAgreementVersion` (4), `channel` (5), `hash` (6). The server logs them, warns when the version is not
+18.6.0, and echoes the agreement version.
 
 ## Response: `GetServerAddrResponse`
 

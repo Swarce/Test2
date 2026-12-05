@@ -32,4 +32,20 @@ libil2cpp*
 ff_late*/
 assetpacks/
 *.fds
-content/endpoints.json
+**/content/endpoints.json
+
+# Logs (server and phone captures can contain device identifiers)
+*.log
+logs/
+saves/
+accounts.json*
+
+# Game-derived research outputs, wherever CNR_RESEARCH_OUT points
+literals.json
+idents.txt
+types.txt
+rva.tsv
+svcmap.txt
+endpoints.json
+cpp2il_dll/
+ff_late*

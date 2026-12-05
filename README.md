@@ -46,4 +46,6 @@ Players: see [docs/PLAYER-SETUP.md](docs/PLAYER-SETUP.md).
 
 No game files are in this repository or its releases: no APK, libraries, assemblies, decompiled code, data,
 textures, audio or keys. The patcher only works on a copy the player already has. There is no payment and no
-tracking: analytics, ads and crash-report endpoints are accepted and dropped.
+tracking: calls that reach the server for analytics, ads or crash reports are accepted and dropped. Third-party
+SDKs that use their own hosts are not redirected; offline they simply fail (that none of them blocks the game
+is expected; to be confirmed on a device).

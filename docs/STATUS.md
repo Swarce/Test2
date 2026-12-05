@@ -13,17 +13,41 @@
 - **Server** (`cnr-server`, standalone): router, frontend API with visitor login and an exact-type empty
   answer for every other call, empty answers for gateway calls, 404 for missing files, a record-only
   KBEngine listener, a status page at `/cnr/status`, one log file per start.
-- **Research tools** (`tools/research`), **tests** (38), **docs**, `scripts/build.sh`.
+- **Research tools** (`tools/research`), **tests** (52), **docs**, `scripts/build.sh`.
 
 ### Results on the computer
 
-- `scripts/build.sh all`: build clean (warnings are errors), **38 of 38 tests pass** with the real game
-  (`CNR_XAPK`, `CNR_FF_LATE`, `CNR_PROTOS`); 36 pass and 2 skip without it.
+- `scripts/build.sh all`: build clean (warnings are errors), **52 of 52 tests pass** with the real game
+  (`CNR_XAPK`, `CNR_FF_LATE`, `CNR_PROTOS`); 50 pass and 2 skip without it.
 - Real game patched in about 20 s. Independent checks (Python `zipfile`, `unzip -t`, `zipalign -c -p 4`,
   `apksigner verify`): of the base APK's 1,331 entries, 1,324 are byte-identical to the original, 3 changed as
   intended (metadata, guid, pack config), the 4 signature files were replaced by the new signature, and 53
   bundles were added byte-identical to the player's pack. In the metadata only the three literals' bytes and their three length fields changed.
 - Server replies parse with the game's own rebuilt schemas (router, login, fallback types).
+
+### Reviews
+
+Two independent reviews (correctness/equivalence; behaviour/risk). Fixed:
+
+- Router request fields were documented and tested with the wrong numbers (the server itself was right);
+  the conformance test now checks requests too.
+- Signing key: created under temporary names and renamed only on success (an interrupted first run used to
+  leave a lone `.pass` file that blocked every later run); files created owner-only from the start.
+- Output: signed and verified in a staging folder, then moved into `deliver/` together; this build's stale
+  outputs are removed; a warning when earlier reports name a different signing certificate.
+- Zip: names that are not UTF-8 are refused instead of silently renamed; stored directory entries aligned.
+- Patcher: verification matched to the rewrite for packs without bundles; bundletool `.apks` (`splits/`)
+  accepted; per-archive "no APKs" check; every error reported without a stack trace.
+- Server: login/payment bodies logged as shape only (values at Debug), query values redacted; no silent
+  move to another port and exclusive binding on Windows; `Expect: 100-continue`; HTTP/1.0 closes by
+  default; HEAD treated like GET; accept loops back off on errors; account objects returned as snapshots;
+  a visitor login with no name or device id keeps the same account; argument errors reported cleanly.
+- `scripts/build.sh install` installs only the current build's signed APKs; `.gitignore` covers logs,
+  saves and research outputs wherever they are written.
+- Docs: PLAYER-SETUP rewritten (warning, backup, rollback, server steps, `ff_late` copying stated as not yet
+  solved); claims about analytics, IFix and dun-163 marked "expected; to be confirmed on a device".
+
+Not changed: no directory fsync after a save rename (not available in .NET; five backups cover it).
 
 ### Device checklist (Galaxy S22)
 

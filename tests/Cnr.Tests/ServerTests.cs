@@ -120,7 +120,7 @@ public class GameServerTests
     public async Task Router_points_every_service_at_the_local_server()
     {
         await using var f = new ServerFixture();
-        var req = new WireWriter().String(1, "GooglePlay").String(2, "v18.6.0").String(4, "v1.2.3").ToArray();
+        var req = new WireWriter().Enum(1, 1).String(2, "GooglePlay").String(3, "v18.6.0").String(4, "v1.2.3").String(5, "GooglePlay").ToArray();
         var resp = f.Post("/router/ServerCheck", req);
         Assert.Equal(200, resp.Status);
         var m = WireMessage.Parse(resp.Body);

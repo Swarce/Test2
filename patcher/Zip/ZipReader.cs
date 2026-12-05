@@ -11,6 +11,7 @@ namespace Cnr.Patcher.Zip;
 public sealed class ZipReader : IDisposable
 {
     private const uint EocdSig = 0x06054b50, CdSig = 0x02014b50, LocalSig = 0x04034b50, Zip64LocatorSig = 0x07064b50;
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private readonly Stream stream;
     private readonly bool ownsStream;
 
@@ -77,7 +78,9 @@ public sealed class ZipReader : IDisposable
             var localOff = BinaryPrimitives.ReadUInt32LittleEndian(s[42..]);
             if (p + 46 + nameLen + extraLen + commentLen > cd.Length)
                 throw new ZipFormatException($"{Source}: truncated central directory entry #{i}");
-            var name = Encoding.UTF8.GetString(s.Slice(46, nameLen));
+            string name;
+            try { name = StrictUtf8.GetString(s.Slice(46, nameLen)); }
+            catch (DecoderFallbackException) { throw new ZipFormatException($"{Source}: entry #{i} has a name that is not UTF-8; refusing to rename it"); }
             if ((flags & 1) != 0) throw new ZipFormatException($"{Source}: encrypted entry {name}");
             if (csize == 0xFFFFFFFF || usize == 0xFFFFFFFF || localOff == 0xFFFFFFFF)
                 throw new ZipFormatException($"{Source}: zip64 entry {name} is not supported");

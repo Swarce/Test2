@@ -7,7 +7,7 @@ namespace Cnr.Services.Kbe;
 /// <summary>
 /// KBEngine (KBE) TCP endpoint. After HTTP login the client connects here (loginapp, then baseapp).
 /// Build 01 only records what the client sends (first bytes as hex) so Build 02 can implement the
-/// handshake against real traffic. See docs/research/02-protocol.md, section KBE.
+/// handshake against real traffic. See docs/protocol/kbe.md and docs/research/04-kbengine.md.
 /// </summary>
 public sealed class KbeListener : IAsyncDisposable
 {
@@ -20,7 +20,8 @@ public sealed class KbeListener : IAsyncDisposable
     public int Start(string bindAddress, int port)
     {
         _listener = new TcpListener(IPAddress.Parse(bindAddress), port);
-        _listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+        if (OperatingSystem.IsWindows()) _listener.ExclusiveAddressUse = true;
+        else _listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
         _listener.Start(16);
         Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
         Log.Info("kbe", $"listening on tcp://{bindAddress}:{Port} (record-only in this build)");
@@ -36,7 +37,7 @@ public sealed class KbeListener : IAsyncDisposable
             try { c = await _listener!.AcceptTcpClientAsync(_cts.Token); }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
-            catch (Exception e) { Log.Warn("kbe", $"accept failed: {e.Message}"); continue; }
+            catch (Exception e) { Log.Warn("kbe", $"accept failed: {e.Message}"); await Task.Delay(200); continue; }
             _ = Task.Run(() => Record(c));
         }
     }

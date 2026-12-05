@@ -19,13 +19,16 @@ scripts/build.sh test
 
 ```bash
 scripts/build.sh patch      # writes deliver/cnr-b01-*.apk and the report
-adb uninstall com.joydo.minestrikenew   # first time only: the Play version has a different signature
+adb uninstall com.joydo.minestrikenew   # FIRST TIME ONLY, replacing the Play version (deletes its data)
 scripts/build.sh install    # adb install-multiple + adb reverse for ports 15030 and 20013
 scripts/build.sh server     # keep it running, then start the game on the phone
 ```
 
 `adb reverse` lasts until the cable is unplugged or adb restarts; run `scripts/build.sh reverse` again
-after that.
+after that. With several devices attached, set `ANDROID_SERIAL`.
+
+Never uninstall to fix a failed install. `INSTALL_FAILED_UPDATE_INCOMPATIBLE` means the APK was signed with
+another key: restore `~/.config/CNR/` (or point `--key-dir` at it) and patch again.
 
 ## Logs
 
@@ -33,7 +36,7 @@ after that.
 - Phone:
 
 ```bash
-adb logcat -c && adb logcat -v time > phone.log
+adb logcat -c && adb logcat -v time > cnr-data/logs/phone.log
 ```
 
 Stop with Ctrl+C after the game stops progressing. Unity lines are tagged `Unity`; crashes `AndroidRuntime`

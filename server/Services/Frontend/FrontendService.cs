@@ -18,6 +18,9 @@ public sealed class FrontendService
 
     public ResponseNames Names { get; } = new();
 
+    /// <summary>Services whose request bodies are logged as field numbers and sizes only (values at Debug level).</summary>
+    public static readonly HashSet<string> SensitiveServices = new(StringComparer.Ordinal) { "account", "third-party", "pay", "dun-163" };
+
     public void Register(IApiHandler h) => _handlers[$"{h.Service}/{h.Method}"] = h;
 
     public IReadOnlyCollection<string> Registered => _handlers.Keys;
@@ -43,7 +46,13 @@ public sealed class FrontendService
         }
 
         var call = new ApiCall(service, method, token, reqType, reqBytes);
-        Log.Info("api", $"{service}/{method} {reqType} {WireMessage.Describe(reqBytes, 300)}");
+        if (SensitiveServices.Contains(service))
+        {
+            // Login and payment bodies can hold passwords, third-party tokens and device ids: log their shape only.
+            Log.Info("api", $"{service}/{method} {reqType} {WireMessage.Outline(reqBytes)}");
+            Log.Debug("api", $"{service}/{method} body {WireMessage.Describe(reqBytes, 300)}");
+        }
+        else Log.Info("api", $"{service}/{method} {reqType} {WireMessage.Describe(reqBytes, 300)}");
         Stats.Inc("api.call");
         return Reply(Dispatch(call));
     }

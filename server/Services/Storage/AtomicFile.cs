@@ -4,7 +4,9 @@ namespace Cnr.Services.Storage;
 
 /// <summary>
 /// Crash-safe file writes: write to a temp file, flush to disk, keep rotating backups, then rename
-/// over the target. Never overwrites a file it could not read back.
+/// over the target. Never overwrites a file it could not read back. The rename is not followed by a
+/// directory fsync (not exposed by .NET), so after a power cut the previous version may be the one found;
+/// the backups cover that.
 /// </summary>
 public static class AtomicFile
 {
@@ -14,14 +16,21 @@ public static class AtomicFile
     {
         var dir = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(dir);
-        var tmp = path + ".tmp";
+        var tmp = $"{path}.{Environment.ProcessId}-{Guid.NewGuid():N}.tmp"; // unique: two writers never share a temp file
         using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
         {
             fs.Write(data);
             fs.Flush(flushToDisk: true);
         }
-        if (File.Exists(path)) Rotate(path);
-        File.Move(tmp, path, overwrite: true);
+        try
+        {
+            if (File.Exists(path)) Rotate(path);
+            File.Move(tmp, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
     }
 
     private static void Rotate(string path)
@@ -50,7 +59,10 @@ public static class AtomicFile
                 }
                 Log.Warn("storage", $"{Path.GetFileName(candidate)} failed validation");
             }
-            catch (IOException e) { Log.Warn("storage", $"cannot read {candidate}: {e.Message}"); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Log.Warn("storage", $"cannot read {candidate}: {e.Message}");
+            }
         }
         return null;
     }

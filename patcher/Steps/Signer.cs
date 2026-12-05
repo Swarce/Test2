@@ -44,18 +44,42 @@ public sealed class Signer
         if (!File.Exists(keyStore))
         {
             var keytool = Tools.Find("keytool") ?? throw new SigningException("keytool not found. Install a JDK (17 or newer) and put it on PATH.");
-            Directory.CreateDirectory(keyDir);
-            var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
-            File.WriteAllText(passFile, password + "\n");
-            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(passFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            Tools.Run(keytool, ["-genkeypair", "-noprompt", "-keystore", keyStore, "-storetype", "PKCS12",
-                "-storepass:file", passFile, "-keypass:file", passFile, "-alias", Alias, "-keyalg", "RSA", "-keysize", "3072",
-                "-validity", "36500", "-dname", "CN=CNR offline preservation (player key)"]);
-            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(keyStore, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            CreateKey(keytool, keyDir, keyStore, passFile);
             log($"created a new signing key: {keyStore}");
-            log("BACK UP this key and its .pass file. Every future build must be signed with it to install over this one.");
+            log("BACK UP this folder. Every future build must be signed with this key to install over this one.");
         }
         return new Signer(keyStore, passFile, apksigner, log);
+    }
+
+    /// <summary>
+    /// Creates the key under temporary names and renames both files only when keytool succeeded, so an
+    /// interrupted first run leaves nothing behind that would later look like a half-lost key.
+    /// </summary>
+    private static void CreateKey(string keytool, string keyDir, string keyStore, string passFile)
+    {
+        if (OperatingSystem.IsWindows()) Directory.CreateDirectory(keyDir);
+        else Directory.CreateDirectory(keyDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var suffix = $".new-{Environment.ProcessId}";
+        var tmpStore = keyStore + suffix;
+        var tmpPass = passFile + suffix;
+        try
+        {
+            var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            using (var w = new StreamWriter(tmpPass, options)) w.Write(password + "\n");
+            Tools.Run(keytool, ["-genkeypair", "-noprompt", "-keystore", tmpStore, "-storetype", "PKCS12",
+                "-storepass:file", tmpPass, "-keypass:file", tmpPass, "-alias", Alias, "-keyalg", "RSA", "-keysize", "3072",
+                "-validity", "36500", "-dname", "CN=CNR offline preservation (player key)"]);
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(tmpStore, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            File.Move(tmpPass, passFile);
+            File.Move(tmpStore, keyStore);
+        }
+        finally
+        {
+            File.Delete(tmpPass);
+            File.Delete(tmpStore);
+        }
     }
 
     public void Sign(string input, string output)

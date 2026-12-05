@@ -8,6 +8,8 @@ public sealed class HttpRequest
     /// <summary>Path without the query string, e.g. "/api/account/ReqLogin".</summary>
     public required string Path { get; init; }
     public string Query { get; init; } = "";
+    /// <summary>"HTTP/1.1" or "HTTP/1.0".</summary>
+    public string Version { get; init; } = "HTTP/1.1";
     public required Dictionary<string, string> Headers { get; init; }
     public byte[] Body { get; init; } = [];
 

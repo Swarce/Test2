@@ -17,6 +17,8 @@ public sealed class LocalAccount
     public int CountryCode { get; set; }
     public ulong CreateTime { get; set; }
     public ulong LastLoginTime { get; set; }
+
+    public LocalAccount Snapshot() => (LocalAccount)MemberwiseClone();
 }
 
 public sealed class AccountFile
@@ -65,6 +67,10 @@ public sealed class AccountStore
         {
             var acc = _file.Accounts.FirstOrDefault(a => accountName.Length > 0 && a.AccountName == accountName)
                    ?? _file.Accounts.FirstOrDefault(a => deviceId.Length > 0 && a.DeviceId == deviceId);
+            // A visitor login with neither a name nor a device id: this is a single-player server, so keep using
+            // the most recent account instead of starting over on every login.
+            if (acc == null && accountName.Length == 0 && deviceId.Length == 0)
+                acc = _file.Accounts.OrderByDescending(a => a.LastLoginTime).FirstOrDefault();
             var now = _clock.UnixSeconds();
             if (acc == null)
             {
@@ -85,13 +91,13 @@ public sealed class AccountStore
             if (deviceId.Length > 0) acc.DeviceId = deviceId;
             acc.Token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
             Save();
-            return acc;
+            return acc.Snapshot(); // callers read it outside the lock
         }
     }
 
     public LocalAccount? ByToken(string token)
     {
-        lock (_gate) return _file.Accounts.FirstOrDefault(a => a.Token.Length > 0 && a.Token == token);
+        lock (_gate) return _file.Accounts.FirstOrDefault(a => a.Token.Length > 0 && a.Token == token)?.Snapshot();
     }
 
     private void Save() => AtomicFile.Write(_path, JsonSerializer.SerializeToUtf8Bytes(_file, AccountJson.Default.AccountFile));

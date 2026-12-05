@@ -1,43 +1,84 @@
 # Player setup
 
-> Build 01 is a developer test: the game does not reach the lobby yet. This guide grows with each build.
+> **Not ready for your main install yet.** Build 01 is a developer test: the game starts and logs in to the
+> local server, but does not reach the lobby (expected; to be confirmed on a device). Following these steps
+> replaces the Play version on your phone. Only do it if you are testing, or after you have done the backup
+> and read the rollback section.
 
 ## What you need
 
-- Your phone with Cops N Robbers 18.6.0 installed from Google Play, and USB debugging enabled.
-- A computer with `adb` (Android platform-tools), a JDK 17+ (for `keytool`) and Android build-tools
-  (`apksigner`), and .NET 10 to build the tools (later releases ship ready-made tools).
+- Your phone with Cops N Robbers 18.6.0 from Google Play, and USB debugging on.
+- A computer with `adb` (Android platform-tools), a JDK 17+ (`keytool`), Android build-tools (`apksigner`)
+  and .NET 10 to build the tools from this repository (`scripts/build.sh build`). Later releases will ship
+  ready-made tools.
 
-## 1. Copy your game from the phone
+## 1. Before you change anything
+
+- If you still play online before 16 January 2027 and your account is a guest account, link it to Google or
+  Facebook in the game first. Uninstalling the Play version deletes the app's local data, and a guest login
+  may not come back.
+- Keep the files from steps 2 and 3 safe: they are your copy of the game and your way back.
+
+## 2. Copy your game from the phone
 
 ```bash
 mkdir game && cd game
 for p in $(adb shell pm path com.joydo.minestrikenew | sed 's/package://'); do adb pull "$p"; done
+cd ..
 ```
 
 You get `base.apk` and `split_config.arm64_v8a.apk` (maybe more `split_config.*.apk`; keep them all).
 
-## 2. Copy the extra content pack (`ff_late`)
+## 3. Copy the extra content pack (`ff_late`)
 
-Google Play downloads part of the game after install (an "asset pack" named `ff_late`). It is stored with
-the app's files in `assetpacks/ff_late/1362/1362/`. Copy that whole `ff_late` folder to the computer with
-a backup tool or file manager that can reach it. Open the game once on Wi-Fi first, so the download is
-complete.
+Google Play downloads part of the game after install: an asset pack named `ff_late` (53 files, about
+93 MB), stored with the app's private files under `assetpacks/ff_late/1362/1362/`. Open the game once on
+Wi-Fi first so the download is complete.
 
-## 3. Patch
+**This step has no tested, documented method yet.** The folder is in app-private storage, which normal file
+managers and `adb backup` cannot read on current Android versions; tools with root or elevated access can.
+A patched (re-signed) app will never get this pack from Google Play again, so a copy is needed. Until a
+tested method is written here, `--skip-asset-packs` patches without it (the affected content will be
+missing).
 
-```bash
-cnr-patch --input game --ff-late ff_late
-```
-
-The first run creates your signing key in `~/.config/CNR/`. **Back up that folder**: every future build must
-be signed with the same key to install over the current one and keep your progress.
-
-## 4. Install
-
-Uninstall the Play version first (the patched app is signed with your key, so Android will not install it
-over the Play one). This deletes the app's local data.
+## 4. Patch
 
 ```bash
-adb install-multiple deliver/cnr-b01-*.apk
+CNR_XAPK=game CNR_FF_LATE=path/to/ff_late scripts/build.sh patch
 ```
+
+The first run creates your signing key in `~/.config/CNR/`. **Back up that folder.** Every future build must
+be signed with the same key to install over the current one and keep your progress. If an install ever fails
+with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, the key is different: restore the folder and patch again. **Do not
+uninstall to get around it**; that deletes the game's data.
+
+## 5. Install (first time)
+
+The patched app is signed with your key, so Android will not install it over the Play version. Uninstall the
+Play version once (this deletes its local data), then install:
+
+```bash
+adb uninstall com.joydo.minestrikenew
+scripts/build.sh install
+```
+
+## 6. Run (build 01: server on the computer)
+
+```bash
+scripts/build.sh server     # leave it running
+scripts/build.sh reverse    # lets the phone reach it over USB; again after replugging
+```
+
+Then start the game on the phone. See [DEV-LOOP.md](DEV-LOOP.md) for the logs to collect.
+
+## Going back to the original
+
+Uninstall the patched app, then reinstall your copy from step 2:
+
+```bash
+adb uninstall com.joydo.minestrikenew
+adb install-multiple game/*.apk
+```
+
+The original then needs Google Play to deliver `ff_late` again, which works only while the game is still
+listed.

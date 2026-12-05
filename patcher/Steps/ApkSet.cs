@@ -26,14 +26,19 @@ public static class ApkSet
                 // .xapk / .apks / .zip: a zip that contains APKs.
                 var dir = Path.Combine(workDir, "input", Path.GetFileNameWithoutExtension(input));
                 Directory.CreateDirectory(dir);
+                // APKs at the top level (.xapk, SAI .apks) or under splits/ (bundletool .apks; its standalones/ are skipped).
                 using var zip = ZipFile.OpenRead(input);
-                foreach (var e in zip.Entries.Where(e => e.FullName.EndsWith(".apk", StringComparison.OrdinalIgnoreCase) && !e.FullName.Contains('/')))
+                var found = 0;
+                foreach (var e in zip.Entries.Where(e => e.FullName.EndsWith(".apk", StringComparison.OrdinalIgnoreCase)
+                                                         && (!e.FullName.Contains('/') || e.FullName.StartsWith("splits/", StringComparison.Ordinal))))
                 {
                     var dest = Path.Combine(dir, e.Name);
-                    e.ExtractToFile(dest, overwrite: true);
+                    if (File.Exists(dest)) throw new InvalidDataException($"{input} holds two APKs named {e.Name}");
+                    e.ExtractToFile(dest);
                     apks.Add(dest);
+                    found++;
                 }
-                if (apks.Count == 0) throw new InvalidDataException($"{input} contains no APK files");
+                if (found == 0) throw new InvalidDataException($"{input} contains no APK files");
             }
         }
 

@@ -73,8 +73,7 @@ public sealed class GameServer : IAsyncDisposable
         Router.HttpPort = port;
         if (port != _settings.HttpPort)
             Log.Warn("server", $"primary port {_settings.HttpPort} was taken; the patched client only knows {_settings.HttpPort}, so it will not reach this server");
-        try { _kbe.Start(_settings.BindAddress, _settings.KbePort); }
-        catch (Exception e) { Log.Error("server", $"KBE port {_settings.KbePort} unavailable", e); }
+        _kbe.Start(_settings.BindAddress, _settings.KbePort); // throws if taken: a server the game cannot reach is worse than none
         _statusLoop = Task.Run(StatusLoop);
         Log.Info("server", $"ready: http={port} kbe={_kbe.Port} data={_settings.DataDir} handlers={Api.Registered.Count}");
     }
@@ -110,14 +109,18 @@ public sealed class GameServer : IAsyncDisposable
     private HttpResponse Fallback(HttpRequest req)
     {
         Stats.Inc("http.fallback");
-        if (req.Method == "GET")
+        if (req.Method is "GET" or "HEAD")
         {
-            Log.Warn("http", $"UNHANDLED GET {req.Path}{(req.Query.Length > 0 ? "?" + req.Query : "")} -> 404");
+            Log.Warn("http", $"UNHANDLED {req.Method} {req.Path}{RedactQuery(req.Query)} -> 404");
             return HttpResponse.NotFound();
         }
         Log.Warn("http", $"UNHANDLED {req.Method} {req.Path} auth={(req.Header("authorization") != null ? "yes" : "no")} body={WireMessage.Describe(req.Body, 300)} -> empty 200");
         return HttpResponse.Empty();
     }
+
+    /// <summary>Query strings can carry tokens: keep the parameter names, drop the values.</summary>
+    public static string RedactQuery(string query) =>
+        query.Length == 0 ? "" : "?" + string.Join('&', query.Split('&').Select(p => p.Split('=', 2)[0] + (p.Contains('=') ? "=…" : "")));
 
     private HttpResponse StatusPage()
     {

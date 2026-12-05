@@ -57,7 +57,7 @@ public sealed class ZipWriter : IDisposable
         if (offset > uint.MaxValue - (1L << 20)) throw new ZipFormatException("output would need zip64, which is not supported");
         var name = Encoding.UTF8.GetBytes(e.Name);
         var extraLen = 0;
-        if (e.Method == (ushort)ZipMethod.Stored && !e.IsDirectory)
+        if (e.Method == (ushort)ZipMethod.Stored) // zipalign checks directory entries too
         {
             var align = e.Name.EndsWith(".so", StringComparison.Ordinal) ? SharedLibAlign : StoredAlign;
             var dataStart = offset + 30 + name.Length;

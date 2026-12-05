@@ -57,7 +57,9 @@ public class RealGameTests
         var schema = new Schema(File.ReadAllBytes(Env("CNR_PROTOS")));
         await using var f = new ServerFixture();
 
-        var router = f.Post("/router/ServerCheck", new WireWriter().String(1, "GooglePlay").String(2, "v18.6.0").ToArray());
+        var routerReq = new WireWriter().String(2, "GooglePlay").String(3, "v18.6.0").ToArray();
+        schema.Check(routerReq, "riovox.protocol.serverrouter.client.GetServerAddrRequest");
+        var router = f.Post("/router/ServerCheck", routerReq);
         schema.Check(router.Body, "riovox.protocol.serverrouter.client.GetServerAddrResponse");
 
         var login = new WireWriter().String(2, "v").String(7, "d").Enum(8, 2).ToArray();

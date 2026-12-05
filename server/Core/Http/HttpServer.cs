@@ -35,7 +35,9 @@ public sealed class HttpServer : IAsyncDisposable
             try
             {
                 var l = new TcpListener(ip, port);
-                l.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                // Windows lets a second process share a port with SO_REUSEADDR; ask for exclusive use there instead.
+                if (OperatingSystem.IsWindows()) l.ExclusiveAddressUse = true;
+                else l.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
                 l.Start(64);
                 _listener = l;
                 Port = ((IPEndPoint)l.LocalEndpoint).Port;
@@ -61,7 +63,13 @@ public sealed class HttpServer : IAsyncDisposable
             try { client = await _listener!.AcceptTcpClientAsync(_cts.Token); }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
-            catch (Exception e) { Log.Warn("http", $"accept failed: {e.Message}"); continue; }
+            catch (Exception e)
+            {
+                // e.g. out of file handles: back off instead of spinning
+                Log.Warn("http", $"accept failed: {e.Message}");
+                try { await Task.Delay(200, _cts.Token); } catch (OperationCanceledException) { break; }
+                continue;
+            }
             _ = Task.Run(() => Serve(client));
         }
     }
@@ -79,7 +87,7 @@ public sealed class HttpServer : IAsyncDisposable
                 using var idle = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
                 idle.CancelAfter(IdleTimeout);
                 HttpRequest? req;
-                try { req = await ReadRequest(reader, idle.Token); }
+                try { req = await ReadRequest(reader, idle.Token, stream); }
                 catch (HttpParseException e)
                 {
                     Log.Warn("http", $"bad request: {e.Message}");
@@ -97,8 +105,11 @@ public sealed class HttpServer : IAsyncDisposable
                     Stats.Inc("http.error");
                     resp = HttpResponse.Text("internal error", 500);
                 }
-                var keepAlive = !string.Equals(req.Header("Connection"), "close", StringComparison.OrdinalIgnoreCase);
-                await WriteResponse(stream, resp, keepAlive);
+                var connection = req.Header("Connection") ?? "";
+                var keepAlive = req.Version == "HTTP/1.0"
+                    ? connection.Contains("keep-alive", StringComparison.OrdinalIgnoreCase)
+                    : !connection.Contains("close", StringComparison.OrdinalIgnoreCase);
+                await WriteResponse(stream, resp, keepAlive, headOnly: req.Method == "HEAD");
                 Stats.Inc("http.req");
                 Log.Info("req", $"{req.Method} {req.Path} in={req.Body.Length} -> {resp.Status} out={resp.Body.Length} {sw.ElapsedMilliseconds}ms");
                 if (!keepAlive) return;
@@ -109,7 +120,7 @@ public sealed class HttpServer : IAsyncDisposable
         catch (Exception e) { Log.Warn("http", $"connection error: {e.Message}"); }
     }
 
-    internal static async Task<HttpRequest?> ReadRequest(BufferedReader r, CancellationToken ct)
+    internal static async Task<HttpRequest?> ReadRequest(BufferedReader r, CancellationToken ct, Stream? interim = null)
     {
         var requestLine = await r.ReadLine(MaxHeaderBytes, ct);
         if (requestLine == null) return null;
@@ -137,6 +148,17 @@ public sealed class HttpServer : IAsyncDisposable
             headers[name] = headers.TryGetValue(name, out var prev) ? prev + ", " + value : value;
         }
 
+        // Clients such as libcurl send "Expect: 100-continue" and wait for this before sending a body.
+        var chunked = headers.TryGetValue("Transfer-Encoding", out var teValue) && teValue.Contains("chunked", StringComparison.OrdinalIgnoreCase);
+        if (headers.TryGetValue("Content-Length", out var clValue) && long.TryParse(clValue, out var clLen) && clLen > MaxBodyBytes)
+            throw new HttpParseException(413, "body too large");
+        if (interim != null && headers.TryGetValue("Expect", out var expect) && expect.Contains("100-continue", StringComparison.OrdinalIgnoreCase)
+            && (chunked || (long.TryParse(clValue, out var expected) && expected > 0)))
+        {
+            await interim.WriteAsync("HTTP/1.1 100 Continue\r\n\r\n"u8.ToArray(), ct);
+            await interim.FlushAsync(ct);
+        }
+
         byte[] body = [];
         if (headers.TryGetValue("Transfer-Encoding", out var te) && te.Contains("chunked", StringComparison.OrdinalIgnoreCase))
         {
@@ -154,6 +176,7 @@ public sealed class HttpServer : IAsyncDisposable
         return new HttpRequest
         {
             Method = parts[0].ToUpperInvariant(),
+            Version = parts[2],
             Path = Uri.UnescapeDataString(q >= 0 ? target[..q] : target),
             Query = q >= 0 ? target[(q + 1)..] : "",
             Headers = headers,
@@ -183,7 +206,7 @@ public sealed class HttpServer : IAsyncDisposable
         }
     }
 
-    internal static async Task WriteResponse(Stream s, HttpResponse resp, bool keepAlive)
+    internal static async Task WriteResponse(Stream s, HttpResponse resp, bool keepAlive, bool headOnly = false)
     {
         var sb = new StringBuilder();
         sb.Append("HTTP/1.1 ").Append(resp.Status).Append(' ').Append(HttpResponse.Reason(resp.Status)).Append("\r\n");
@@ -193,7 +216,7 @@ public sealed class HttpServer : IAsyncDisposable
         foreach (var (k, v) in resp.Headers) sb.Append(k).Append(": ").Append(v).Append("\r\n");
         sb.Append("\r\n");
         await s.WriteAsync(Encoding.ASCII.GetBytes(sb.ToString()));
-        if (resp.Body.Length > 0) await s.WriteAsync(resp.Body);
+        if (resp.Body.Length > 0 && !headOnly) await s.WriteAsync(resp.Body);
         await s.FlushAsync();
     }
 

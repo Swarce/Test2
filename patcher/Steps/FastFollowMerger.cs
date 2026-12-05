@@ -25,6 +25,15 @@ public static class FastFollowMerger
 
     public static List<PackEntry> ReadConfig(byte[] json)
     {
+        try { return ParseConfig(json); }
+        catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+        {
+            throw new AssetPackException($"{PackConfigPath} is not in the expected format ({e.Message})");
+        }
+    }
+
+    private static List<PackEntry> ParseConfig(byte[] json)
+    {
         using var doc = JsonDocument.Parse(json);
         var list = new List<PackEntry>();
         if (!doc.RootElement.TryGetProperty("Entries", out var entries) || entries.ValueKind != JsonValueKind.Array)

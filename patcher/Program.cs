@@ -62,10 +62,17 @@ public static class Program
             return 0;
         }
         catch (Exception ex) when (ex is PatchFailedException or SigningException or Zip.ZipFormatException
-                                       or AssetPackException or InvalidDataException or FileNotFoundException or IOException)
+                                       or AssetPackException or InvalidDataException or FileNotFoundException or IOException
+                                       or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
             Console.Error.WriteLine($"error: {ex.Message}");
-            Console.Error.WriteLine("Nothing was written to the output folder unless listed above.");
+            Console.Error.WriteLine("Nothing was written to the output folder.");
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"error: unexpected {ex.GetType().Name}: {ex.Message}");
+            Console.Error.WriteLine("Nothing was written to the output folder. Please report this with the message above.");
             return 1;
         }
     }

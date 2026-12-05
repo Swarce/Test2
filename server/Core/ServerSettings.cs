@@ -9,8 +9,8 @@ public sealed class ServerSettings
     /// <summary>Primary HTTP port. Must match the port the patcher wrote into the client's router URL.</summary>
     public int HttpPort { get; set; } = 15030;
 
-    /// <summary>Fallback ports tried in order when the primary is taken.</summary>
-    public int[] HttpFallbackPorts { get; set; } = [15031, 15032];
+    /// <summary>Fallback ports tried in order when the primary is taken. None by default: the patched game only knows the primary port.</summary>
+    public int[] HttpFallbackPorts { get; set; } = [];
 
     /// <summary>Port for the KBEngine (KBE) TCP listener; handed to the client by the router.</summary>
     public int KbePort { get; set; } = 20013;
