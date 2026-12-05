@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- The in-APK server, built as a native shared library (libcnrsrv.so) with NativeAOT.
+         It builds as a normal managed library on any host; the Android .so is produced with
+         `dotnet publish -r linux-bionic-arm64 -p:PublishAot=true` once the NDK + NativeAOT runtime
+         pack are present (see docs/design/embedded-server.md). -->
+    <OutputType>Library</OutputType>
+    <RootNamespace>Cnr.Embedded</RootNamespace>
+    <AssemblyName>Cnr.Embedded</AssemblyName>
+    <IsAotCompatible>true</IsAotCompatible>
+    <!-- Native library name when published with NativeAOT. -->
+    <NativeLib>Shared</NativeLib>
+    <NativeBinaryName>cnrsrv</NativeBinaryName>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <StackTraceSupport>false</StackTraceSupport>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../server/Core/Cnr.Core.csproj" />
+    <ProjectReference Include="../../server/Services/Cnr.Services.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Cnr.Tests" />
+  </ItemGroup>
+</Project>

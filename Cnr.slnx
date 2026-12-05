@@ -3,6 +3,9 @@
   <Folder Name="/hosts/standalone/">
     <Project Path="hosts/standalone/Cnr.Standalone.csproj" />
   </Folder>
+  <Folder Name="/hosts/embedded/">
+    <Project Path="hosts/embedded/Cnr.Embedded.csproj" />
+  </Folder>
   <Folder Name="/patcher/">
     <Project Path="patcher/Cnr.Patcher.csproj" />
   </Folder>

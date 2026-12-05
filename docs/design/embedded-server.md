@@ -1,0 +1,71 @@
+# Design: embedded server (milestone M2)
+
+Goal: the server runs **inside the app**, so a patched phone needs no PC and no `adb reverse`. The player
+patches once, installs, and plays offline.
+
+Status: groundwork. The server library code shape exists (`hosts/embedded`) and builds; the native `.so`
+build and the on-device loader are not done, and both depend on the integrity question (research/06).
+
+## Pieces
+
+1. **The server as a native library — `libcnrsrv.so` (arm64).**
+   `hosts/embedded` compiles the existing server Core/Services into a shared library with NativeAOT. It
+   exports `cnr_start(const char* dataDir, int httpPort, int kbePort)` and `cnr_stop()`
+   (`hosts/embedded/NativeEntry.cs`). `cnr_start` binds loopback exactly like the standalone host and
+   returns once the listeners are up; the server runs on background threads. It is idempotent.
+   - Build (once the toolchain is present):
+     `dotnet publish hosts/embedded -c Release -r linux-bionic-arm64 -p:PublishAot=true`.
+   - Needs: the **Android NDK** and the **NativeAOT ILCompiler + `linux-bionic-arm64` runtime pack**. Neither
+     is in the current environment (`clang`/`lld`/`llvm-objcopy` are). Setting these up is the first task of
+     the build that implements M2.
+   - Data dir: the loader passes the app's writable files dir (`/data/data/<pkg>/files`), so saves and logs
+     land somewhere the app may write. The player can pull logs with `adb` (the app is debuggable in a dev
+     build) or we mirror them to external files.
+
+2. **The loader — getting `libcnrsrv.so` loaded and `cnr_start` called at app start.**
+   Nothing in the game calls our code, so the patcher must arrange both the load and the first call.
+   - **Load.** Add `libcnrsrv.so` to the arm64 split (where the other `.so` live) and add a `DT_NEEDED`
+     entry for it to an early-loaded library so the dynamic linker brings it in. Candidate target:
+     `libmain.so` (6.7 KB, the standard Unity entry, loaded first; least likely to be self-checked).
+     `libil2cpp.so` already carries a `DT_NEEDED` for `libhtp2cppdecode.so`, which proves the mechanism, but
+     it is the protected binary and the riskier target.
+   - **First call.** A `.so` pulled in by `DT_NEEDED` does not run managed code on load. So `libcnrsrv.so`
+     (or a tiny C shim linked into it) uses an ELF init/constructor (`DT_INIT_ARRAY`) that spawns a thread
+     which calls `cnr_start` with the app files dir. NativeAOT lets us link a small C object carrying
+     `__attribute__((constructor))` into the library, keeping it to one file.
+   - The patcher gains an ELF step to (a) add the library to the split and (b) inject the `DT_NEEDED`
+     string + entry. This is pure byte editing (no NDK) and will be built with unit tests against a copy of
+     the real `libmain.so`. **Not started**, because the target library depends on the integrity answer.
+
+3. **The ff_late hook (task #11), carried by the same library.**
+   The game's custom Play-Asset-Delivery runtime gates `ff_late` on Play Core `GetAssetPackPath`, which is
+   empty when sideloaded, so it loops on `startDownload` (research/05). The bundles are in the APK but go
+   unused. The fix is to make the runtime resolve those bundles locally. Options, to decide with the device:
+   - a native hook (installed by `libcnrsrv.so`) on the handful of PAD methods, or on the Play Core JNI
+     calls, so the pack reports ready and resolves to the in-APK path; or
+   - the game's own **IFix** hot-patch mechanism (it already loads `Assembly-CSharp.patch.bytes`), authored
+     to override the PAD check — this works *with* the game rather than against its protection.
+   Both need the methods' runtime behaviour, which is only observable once HTProtect has decoded them.
+
+## The dependency that gates M2: integrity (research/06, task #3)
+
+HTProtect watches `/proc/self/maps`, monitors `dlopen`/`dlsym`, uses `ptrace` anti-debug, and runs CRC
+integrity checks. An injected library and a `DT_NEEDED` edit are exactly the kind of change those checks can
+notice. What we know: two b01 runs (edited metadata + re-signed APK) started and were **not** tamper-killed
+in ~20 s, so the signature/metadata are not hard-gated early. What we do not know: whether an **extra loaded
+library** is detected.
+
+Decisive, cheap experiment (needs the NDK to produce one tiny arm64 `.so`): inject a do-nothing library via
+`DT_NEEDED` into `libmain.so`, install, and see whether the game still starts. Outcomes:
+
+- **Survives** → the injection path is viable; build `libcnrsrv.so`, the loader, and the ff_late hook on it.
+- **Tamper-killed** → characterise and neutralise the specific check first (best done with a Frida/rooted
+  run on the S22), then re-try. The user has authorised neutralising client-side checks for this offline,
+  single-player, own-copy preservation; we do it only where it blocks the game, never to touch multiplayer
+  (out of scope) and never shipped as a patched binary — the patcher applies it to the player's own copy.
+
+## Why loopback and ports are unchanged
+
+The patched client still calls `http://127.0.0.1:15030` and KBE `20013`; the embedded server binds the same
+loopback ports in-process, so no client change beyond b01's router rewrite is needed. If another app holds a
+port the game cannot be told a new one, so a bind clash is a hard error, as in the standalone host.
