@@ -62,7 +62,7 @@ public sealed class KbeHandshakeTests
         var (hid, _) = await ReadVar(s);
         Assert.Equal(KbeMsg.Client_onHelloCB, hid);
 
-        // loginBaseapp(202) -> onCreatedProxies(504, "Avatar") then onEntityEnterWorld(507): eid, moduleId, isOnGround.
+        // loginBaseapp(202) -> onCreatedProxies(504) + onUpdatePropertys(511) + onEntityEnterWorld(507) + onRemoteMethodCall(506).
         await SendVar(s, KbeMsg.Baseapp_loginBaseapp, b => { b.Str("Riovox"); b.Str(""); });
 
         var (proxId, prox) = await ReadVar(s);
@@ -71,12 +71,31 @@ public sealed class KbeHandshakeTests
         int eid = prox.I32();
         Assert.Equal("Avatar", prox.Str());        // proxy script type
 
+        // base stat properties: int32 eid, then (uint8 alias, int32 value) pairs
+        var (upId, up) = await ReadVar(s);
+        Assert.Equal(KbeMsg.Client_onUpdatePropertys, upId);
+        Assert.Equal(eid, up.I32());
+        int pairs = 0;
+        while (up.Pos < up.End) { up.U8(); up.I32(); pairs++; }
+        Assert.Equal(AvatarDef.Int32Props.Length, pairs);
+
         var (ewId, ew) = await ReadVar(s);
         Assert.Equal(KbeMsg.Client_onEntityEnterWorld, ewId);
         Assert.Equal(eid, ew.I32());               // same entity id
-        Assert.True(ew.U8() >= 1);                 // module id (uint8; a valid id, read before the exists check)
-        Assert.Equal(1, ew.I8());                  // isOnGround; no spaceID follows (space is a separate message)
-        Assert.Equal(ew.End, ew.Pos);              // and nothing else
+        Assert.Equal(AvatarDef.ModuleId, ew.U8()); // module id 1 (uint8; read before the exists check)
+        Assert.Equal(1, ew.I8());                  // isOnGround; no spaceID follows
+        Assert.Equal(ew.End, ew.Pos);
+
+        // login-complete: onConnectInitSuccessNew(avatarId, now, datas, extra) via onRemoteMethodCall(506)
+        var (rmId, rm) = await ReadVar(s);
+        Assert.Equal(KbeMsg.Client_onRemoteMethodCall, rmId);
+        Assert.Equal(eid, rm.I32());
+        Assert.Equal(AvatarDef.Method_onConnectInitSuccessNew, rm.U8()); // uint8 method alias 23
+        rm.U64();                                  // avatarId
+        rm.U64();                                  // now
+        Assert.Empty(rm.Blob());                   // datas (empty AvatarData)
+        Assert.Empty(rm.Blob());                   // extra (empty LoginExtraData)
+        Assert.Equal(rm.End, rm.Pos);
     }
 
     // ---- client-side wire helpers (mirror KBEngine Bundle/MessageReader) --------------------------

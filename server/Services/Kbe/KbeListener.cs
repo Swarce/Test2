@@ -9,9 +9,10 @@ namespace Cnr.Services.Kbe;
 /// onLoginSuccessfully) it reconnects to baseapp on the same port. We tell the two apart by the hello message
 /// id (loginapp=4, baseapp=200). This client bakes its message map locally and never imports, so loginapp is
 /// just hello -> onHelloCB and login -> onLoginSuccessfully (engine fixed-default ids). On baseapp we answer
-/// hello and, for loginBaseapp, put the Avatar into the world (onCreatedProxies + onEntityEnterWorld).
-/// onUpdatePropertys and the login-complete remote method need baked entitydef alias ids we cannot read
-/// statically, so they are not sent (KbeMsg carries the ready builders). Heartbeat ticks are consumed.
+/// hello and, for loginBaseapp, drive the full login-complete sequence: onCreatedProxies, onUpdatePropertys
+/// (base stats), onEntityEnterWorld, then onConnectInitSuccessNew via onRemoteMethodCall(506) which fires the
+/// client's onLoginSuccessfully. The alias ids come from AvatarDef (recovered at runtime). Heartbeat ticks are
+/// consumed.
 /// Unknown messages are logged as hex and stop that connection's parse (we cannot frame an id whose length rule
 /// we do not know). See docs/research/04-kbengine.md.
 /// </summary>
@@ -143,19 +144,43 @@ public sealed class KbeListener : IAsyncDisposable
             }
             case KbeMsg.Baseapp_loginBaseapp:
             {
-                // Fresh baseapp connection: the client logs in with (account, password). We create its Avatar
-                // proxy (onCreatedProxies) and enter it into the world (onEntityEnterWorld). Entity ids are
-                // server-assigned, so any stable nonzero values work. We deliberately send NO onUpdatePropertys
-                // and NO login-complete remote method here: both need the Avatar's baked property/method alias
-                // ids, which live in HTProtect-encrypted code and are not statically known (KbeMsg has the ready
-                // builders). Device-confirmed good up to here; the lobby gate past this point is open. See
-                // docs/research/04-kbengine.md.
+                // Fresh baseapp connection: the client logs in with (account, password). We now drive the full
+                // login-complete sequence, using the Avatar entitydef ids recovered at runtime (AvatarDef) and
+                // the login-complete method body recovered by disassembling the decrypted libil2cpp.so:
+                //   1. onCreatedProxies    — create the Avatar proxy (eid).
+                //   2. onUpdatePropertys   — base INT32 stat properties (coins/level/...), uint8 alias ids.
+                //   3. onEntityEnterWorld  — module id 1.
+                //   4. onConnectInitSuccessNew(avatarId, now, datas, extra) via onRemoteMethodCall(506), alias 23.
+                //      Its handler parses datas/extra as AvatarData/LoginExtraData protobufs (empty = valid
+                //      defaults, no exception), stores them, inits the friend/guild controllers, and fires
+                //      KBEngine onLoginSuccessfully — the event that leaves the login screen. See
+                //      docs/research/04-kbengine.md. (Expected to pass login; to be confirmed on a device.)
                 var r = new KbeReader(body, 0, body.Length);
                 string account = r.Str();
                 const ulong uuid = 0x1000_0001UL; const int eid = 1;
-                Log.Info("kbe", $"<- baseapp loginBaseapp account={account} -> onCreatedProxies(Avatar) + onEntityEnterWorld eid={eid}");
+                const ulong avatarId = 10_000_001UL;
+                var now = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
                 await Send(s, KbeMsg.Client_onCreatedProxies, KbeMsg.CreatedProxies(uuid, eid, "Avatar"));
-                await Send(s, KbeMsg.Client_onEntityEnterWorld, KbeMsg.EntityEnterWorld(eid));
+
+                var props = new List<(ushort, byte[])>(AvatarDef.Int32Props.Length);
+                foreach (var (alias, _, def) in AvatarDef.Int32Props)
+                {
+                    var vw = new KbeWriter(); vw.I32(def); props.Add((alias, vw.ToArray()));
+                }
+                await Send(s, KbeMsg.Client_onUpdatePropertys, KbeMsg.UpdatePropertys(eid, AvatarDef.UsePropertyAlias, props));
+
+                await Send(s, KbeMsg.Client_onEntityEnterWorld, KbeMsg.EntityEnterWorld(eid, AvatarDef.ModuleId));
+
+                var a = new KbeWriter();
+                a.U64(avatarId);                 // avatarId -> MineAvatarId
+                a.U64(now);                      // now (server time, unix seconds) -> TimeFixer
+                a.Blob(Array.Empty<byte>());     // datas:  AvatarData protobuf (empty = defaults)
+                a.Blob(Array.Empty<byte>());     // extra:  LoginExtraData protobuf (empty = defaults)
+                await Send(s, KbeMsg.Client_onRemoteMethodCall,
+                    KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, AvatarDef.Method_onConnectInitSuccessNew, a.ToArray()));
+
+                Log.Info("kbe", $"<- baseapp loginBaseapp account={account} -> Avatar eid={eid} props={props.Count} onConnectInitSuccessNew(avatarId={avatarId},now={now})");
                 return true;
             }
             case KbeMsg.Loginapp_onClientActiveTick:

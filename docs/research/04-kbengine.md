@@ -208,3 +208,56 @@ speculative past it**. Two corrections/additions landed:
 **Expected effect of this build on a device:** unchanged from emb6 (still loops at the login-completion gate) —
 the value here is the correctness fix and the ready, tested machinery, not a new device outcome. To be confirmed
 on a device.
+
+## Runtime extraction + decrypted-body analysis (2026-12-05): the lobby gate is solved on paper
+
+A rooted-device Frida run (frida-il2cpp-bridge reading live `KBEngine.EntityDef`) recovered the baked Avatar
+ids, and a memory dump of the HTProtect-decrypted `libil2cpp.so` let us disassemble the login-complete method.
+Both sets of artifacts are kept out of the repo (device data); see the local extraction notes.
+
+### Avatar EntityDef (from the live managed objects)
+
+- `moduleId` = **1** (the uint8 `onEntityEnterWorld` carries — our default was already correct).
+- `usePropertyDescrAlias` = `useMethodDescrAlias` = **true** → properties and methods go on the wire as a
+  **uint8 alias id**, and the client throws on any id it does not know, so only recovered ids are safe.
+- Client properties (alias id → name, properUtype, flags): 0 position(40000,cell), 1 direction(40001,cell),
+  2 spaceID(40002,ownclient), then the **base-and-client** stats (flag 32): 3 coins(9), 4 exp(13), 5 gems(10),
+  6 giftBoxes(11), 7 guildCoin(12), 8 icon(4,str), 9 iconFrameId(5), 10 iconId(3), 11 introduction(18,str),
+  12 level(2), 13 name(1,str), 14 secret(6,str), 15 subscriptionExpiryTime(15), 16 subscriptionLevel(16).
+  The four string props are omitted from our update until STRING-vs-UNICODE is confirmed (this build's
+  `Property` carries no datatype field to read); the ten INT32 stats are sent.
+- Login-complete method: **`onConnectInitSuccessNew`**, alias **23**, methodUtype 146,
+  args **(UINT64 avatarId, UINT64 now, BLOB datas, BLOB extra)**.
+
+### What `onConnectInitSuccessNew` actually does (disassembled from the decrypted segment)
+
+Reconstructed a decrypted `libil2cpp.so` by overlaying the in-RAM segments onto the on-disk image at their file
+offsets (the single 10 MB exec segment at file off 0x2cc2000 is the only HTProtect-encrypted region; 99.96% of
+it differs from disk). Disassembling `KBEngine.Avatar::onConnectInitSuccessNew` (RVA 0x3D649F0) shows:
+
+```
+datas -> Google.Protobuf MessageParser.ParseFrom(byte[])  -> this.avatarData  (field 0xC8)
+extra -> Google.Protobuf MessageParser.ParseFrom(byte[])  -> this.extraData   (field 0xD0)
+MineAvatarId = ObscuredULong(avatarId)
+Game.PL.NewUserDataPrefs.SetCurAvatar(this) / SetAvatarData(avatarData) / SetExtraData(extraData)
+Game.Ctrl.FriendCtrl.Init();  Game.Ctrl.GuildCtrl.Init();  (+ singletons)
+KBEngine.Event.fireOut("onLoginSuccessfully", [...])   <-- leaves the login screen
+```
+
+So `datas` is a **`Riovox.Protocol.Common.Client.AvatarData`** protobuf and `extra` a **`LoginExtraData`**
+protobuf (both present in the rebuilt descriptor set). Google.Protobuf `ParseFrom(empty)` returns a valid
+default message with **no exception**, so calling `onConnectInitSuccessNew(avatarId, now, "", "")` runs the
+whole body and fires `onLoginSuccessfully`. There are no required-field or non-empty checks on the parse path.
+
+### What the server now sends (implemented)
+
+On `loginBaseapp` the listener drives: `onCreatedProxies(Avatar, eid=1)` → `onUpdatePropertys(511)` with the ten
+INT32 base stats (uint8 alias ids 3..16) → `onEntityEnterWorld(507, moduleId=1)` → `onRemoteMethodCall(506)`
+calling `onConnectInitSuccessNew` (alias 23) with `avatarId`, `now` (unix seconds), and **empty** AvatarData /
+LoginExtraData blobs. `AvatarDef` holds the recovered ids; `KbeMsg.UpdatePropertys`/`RemoteMethodCall` build the
+wire bytes (unit-tested).
+
+**Expected:** the client parses the two default protobufs, completes login, and reaches the lobby with default
+(zeroed) avatar data. **To be confirmed on a device.** Open points for the next build: populate real AvatarData
+/ LoginExtraData (field layouts are in the descriptor set) so the lobby shows real values; confirm `now` units
+(seconds vs ms) and the `avatarId` the game expects; decide STRING vs UNICODE for the four string properties.
