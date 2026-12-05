@@ -143,12 +143,14 @@ the self-test). `scripts/build.sh build` runs the self-test so the stub encoding
 
 1. **server** — `dlopen("libcnrsrv.so")` + `cnr_start(...)` (unchanged; device-confirmed in "Device run 1").
 2. **patch** — waits (via `dl_iterate_phdr`) for `libil2cpp.so` to be mapped, settles ~8 s so HTProtect has
-   decoded the code segment, then overwrites a small table of store-visibility methods in memory with a
-   two-instruction stub (`movz w0,#v ; ret`): `IsHideWeaponInStore` → false and the `ActivityConfigManager`
-   `IsWeaponShow/IsItemShow…InStore` gates → true. The write keeps the page executable the whole time:
-   `mprotect(page, RWX)` → `memcpy` → `__clear_cache`, and it does **not** drop and restore `EXEC` (see the
-   emb7 crash below). Every target is logged to logcat `CNRBOOT` with its address, the original first word,
-   and, on failure, the `mprotect` errno.
+   decoded the code segment, then overwrites a small table of client methods in memory with a two-instruction
+   stub (`movz w0,#v ; ret`). Two groups: **store visibility** — `IsHideWeaponInStore` → false and the
+   `ActivityConfigManager` `IsWeaponShow/IsItemShow…InStore` gates → true; and **heartbeat** —
+   `KBEngineApp::sendTick()` (a `void` method) → immediate `ret`, so the client stops self-closing the baseapp
+   connection on the missing heartbeat callback (added in emb10; see research/04 and the emb10 run below). The
+   write keeps the page executable the whole time: `mprotect(page, RWX)` → `memcpy` → `__clear_cache`, and it
+   does **not** drop and restore `EXEC` (see the emb7 crash below). Every target is logged to logcat `CNRBOOT`
+   with its address, the original first word, and, on failure, the `mprotect` errno.
 
 Effect: the store lists every item (including hidden/unreleased); the player buys with the effectively
 infinite currency; the embedded KBE server answers each buy with success so the item is granted. The method
@@ -181,3 +183,24 @@ already permits write+execute here; the single RWX request is expected to succee
 `write_stub` writes nothing (no half-patch) and logs the errno, so the worst case is "store stays filtered",
 never a crash. Confirmed in the shipped loader by disassembly (`mov w2, #0x7` immediately before the lone
 `bl <mprotect@plt>`). **Expected to reveal all store items without crashing; to be confirmed on a device.**
+
+### Device run (emb8, 2026-12-05): no crash, reached lobby — then a client-side heartbeat self-close
+
+emb8 was device-confirmed: no `SIGSEGV`, all patches applied, and the game reached the lobby load. It then
+showed a "generic network error" and looped. Cause (from the client's own `KBEngine.cs::sendTick`, recovered
+from the dump): after login, if no server heartbeat callback `Client_onAppActiveTickCB` refreshes
+`_lastTickCBTime` within `serverHeartbeatTick`, `sendTick()` itself calls `_networkInterface.close()`. Our
+offline server never sends that callback, and its wire id is baked at runtime and not statically recoverable
+(research/04) — and the player has no PC to read it with Frida.
+
+### emb10 (current, 2026-12-05): heartbeat fixed client-side, no id needed
+
+Since the self-close lives entirely in `sendTick()`, emb10 adds one patch-table entry: stub
+`KBEngineApp::sendTick()` (RVA `0x2DD69BC`) to `ret`. The client then never sends ticks and never self-closes,
+so the baseapp connection stays up. Lossless offline (lobby `updatePlayerToServer()` is already a no-op at
+`spaceID == 0`; our server needs no heartbeats). The prologue at `0x2DD69BC` was verified as real decrypted
+code (`sub sp,sp,#0x50; str x30,…`) before patching. Config split re-cut and re-signed (same cert
+`bfa12fc0…3928`, base unchanged, installs over emb8); only `libcnrboot.so` changed — every other split entry
+is byte-identical to emb8, and the loader inside the signed split round-trips byte-for-byte to the build with
+the `sendTick` RVA baked in. **Expected to clear the lobby network error and finish loading; to be confirmed
+on a device.**

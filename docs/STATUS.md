@@ -108,10 +108,23 @@ gone). Offline features added for the player's own single-player copy:
 
 Device-run log and the per-iteration history live in `docs/design/embedded-server.md`.
 
-**emb8 (current, 2026-12-05):** fixes the emb7 store-patch crash. emb7 reached login and applied all four
+**emb8 (2026-12-05):** fixes the emb7 store-patch crash. emb7 reached login and applied all four
 patches, but the native store patch left a code page non-executable (W^X: a page made writable can't regain
 `EXEC` on Android), so the game `SIGSEGV`'d (`SEGV_ACCERR`) when it later executed that page. emb8's
 `write_stub` keeps the page executable throughout (single `mprotect` RWX, never drops `EXEC`); confirmed in
-the shipped loader bytes. Config split re-cut and re-signed (same cert `bfa12fc0…3928`, installs over emb7
-with no uninstall); base APK unchanged. **Expected to show all store items and let buying spend currency
-without crashing; to be confirmed on the next device run.**
+the shipped loader bytes. **Device-confirmed:** no crash; the game applies all patches and reaches the lobby
+load. But it then showed a "generic network error" and looped: KBEngine's client `sendTick()` closes its own
+baseapp connection when no server heartbeat callback (`Client_onAppActiveTickCB`) has refreshed
+`_lastTickCBTime` within the interval. The server must either send that callback or the client must stop
+self-closing. The callback's wire id is baked into the client at runtime (auto-assigned, id 7–47 range) and
+is not resolvable statically (metadata-v31 usage slots point into the managed heap, which is absent from our
+dumps); reading it needs a runtime tool (Frida) on a PC, which the player does not have available.
+
+**emb10 (current, 2026-12-05):** the no-PC heartbeat fix. Rather than reply with the runtime-only callback id,
+`libcnrboot.so` now also stubs `KBEngineApp::sendTick()` (RVA `0x2DD69BC`, a `void` method) to return
+immediately, using the same in-memory patch mechanism as the store gates. The client then never sends ticks
+and never reaches the self-close, so the baseapp connection stays up. Lossless offline: in the lobby
+`updatePlayerToServer()` is already a no-op (`spaceID == 0`), and our server neither needs nor sends
+heartbeats. Config split re-cut and re-signed (same cert `bfa12fc0…3928`, base unchanged — installs over
+emb8); only `libcnrboot.so` changed, every other entry is byte-identical to emb8. **Expected to clear the
+lobby network error and finish loading; to be confirmed on the next device run.**

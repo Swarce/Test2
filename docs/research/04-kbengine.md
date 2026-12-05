@@ -359,7 +359,23 @@ but which one needs the name per registration, and the names resolve through met
 runtime-filled (on-disk value 0; on-disk code is HTProtect-encrypted). The string literal exists
 (`Client_onAppActiveTickCB`, literal index 7487) but its wire id is only knowable at runtime.
 
-Resolution: a one-shot Frida read of the live `KBEngine.Messages.clientMessages` map (same il2cpp-bridge path
-as the entitydef dump; `scratchpad/frida/entitydef/dump-messages.ts`), which prints id→name for every baked
-message. emb10 will send `onAppActiveTickCB` on each tick once that id is known. **Expected to hold the baseapp
-connection open and let the lobby finish loading; to be confirmed on a device.**
+Two ways to resolve this:
+
+1. **Read the id and have the server reply.** A one-shot Frida read of the live `KBEngine.Messages.clientMessages`
+   map (same il2cpp-bridge path as the entitydef dump; `scratchpad/frida/entitydef/dump-messages.ts`) prints
+   id→name for every baked message; the server would then send `onAppActiveTickCB` with that id on each tick.
+   This needs a PC + rooted device to run frida-server, which the player does not have available right now.
+
+2. **Patch the client so it never self-closes (chosen for emb10).** The heartbeat timeout is enforced entirely
+   client-side, inside `sendTick()`: it is the only caller of `_networkInterface.close()` on the timeout path.
+   So instead of answering the callback, `libcnrboot.so` stubs `KBEngineApp::sendTick()` (RVA `0x2DD69BC`, a
+   `void` method) to `ret` immediately — the same in-memory patch mechanism as the store gates, needing no id
+   and nothing from the player's PC. The client then sends no ticks and never reaches the self-close, so the
+   baseapp connection stays up. This is lossless offline: in the lobby `updatePlayerToServer()` is already a
+   no-op (`spaceID == 0`, line 1954), and our server neither needs nor sends heartbeats. The prologue at
+   `0x2DD69BC` was confirmed to be a real decrypted function (`sub sp,sp,#0x50; str x30,…`) in the recon dump
+   before patching. **Expected to hold the baseapp connection open and let the lobby finish loading; to be
+   confirmed on a device.**
+
+If a later feature needs genuine server→client heartbeats (e.g. an in-match keepalive), fall back to option 1:
+read the id once with Frida and restore `sendTick` by removing its patch-table entry.
