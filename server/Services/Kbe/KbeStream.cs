@@ -36,9 +36,9 @@ public struct KbeReader(byte[] data, int pos, int end)
 {
     private readonly byte[] _d = data;
     public int Pos = pos;
-    private readonly int _end = end;
+    public readonly int End = end;
 
-    private void Need(int n) { if (Pos + n > _end) throw new KbeShort(); }
+    private void Need(int n) { if (Pos + n > End) throw new KbeShort(); }
 
     public byte U8() { Need(1); return _d[Pos++]; }
     public sbyte I8() => (sbyte)U8();

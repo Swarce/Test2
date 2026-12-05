@@ -92,3 +92,37 @@ the client completes loginapp login and reaches the baseapp hello; **to be confi
 from the EntityDef, so this build record-logs the baseapp import request and stops there. If the ~11–20 s
 native crash timing changes with the handshake answered, that points at the KBE stall rather than an integrity
 timer (the open question in research/06).
+
+## Device log (2026-12-05, emb5): login reaches KBE; ids corrected to engine fixed-defaults
+
+First device run with the KBE server answering. The mirror log showed the whole chain working up to the login
+reply: `ServerCheck 200`, `account/ReqLogin 200 account=10000001`, then on the KBE socket
+`loginapp hello ver=1.1.10 script=0.1.0` and immediately `loginapp login ctype=7 user=Riovox`. Key findings:
+
+- **The client uses a baked local message map; it does NOT import.** It went straight `hello → login` with no
+  `importClientMessages` and no `importServerErrorsDescr`. The dump confirms it: one generated class per
+  message (`KBEngine/Message_Client_onLoginSuccessfully.cs`, …). So the server must use the engine's canonical
+  **fixed-default ids** (`kbe/res/server/messages_fixed_defaults.xml`), not ids it invents; the whole
+  import/onImportClientMessages path is dead for this client and was removed.
+- **`onHelloCB` (521) was accepted** — the client sent `login` from inside its `Client_onHelloCB` handler, so
+  the `ver, scriptVer, protocolMD5, entitydefMD5, int32 ctype` layout is right.
+- **`onLoginSuccessfully` must be id 502** (engine default), not the 10 we first used. Our 10 was wrong, and in
+  this client **id 10 is the loginapp heartbeat tick** (seen as `0A00` ~16 s later) — so the client never
+  recognised our login reply, sat for its ~16 s login timeout, ticked, and we closed it. `Loginapp_login` did
+  arrive as **id 3**, matching the xml, which is what told us the client is on fixed defaults.
+- **No udp port.** `KBEngineApp` in the dump has `baseappIP` + `baseappPort` and **no `baseappUDPPort` field**,
+  so `onLoginSuccessfully` is `account, ip, uint16 port, blob` — the newer plugin's extra `udpPort` must not be
+  written or it misaligns the blob.
+- **The proxy entity type is `Avatar`** (`clientapp.onLoginSuccessfully(ulong, int, Avatar, ulong)`), and the
+  entity fields are `entity_uuid (u64), entity_id (i32), entity_type (string), spaceID (u32)` — the args for
+  `onCreatedProxies(504)` and `onEntityEnterWorld(507)`.
+- **The ~16–20 s "crash" is the KBE login timeout, not an integrity timer** — the server survived; the client
+  gave up waiting for a valid login reply. This resolves the open question from research/06.
+
+Fixed ids now served (all engine fixed-defaults): `Client_onHelloCB=521`, `onLoginSuccessfully=502`,
+`onLoginFailed=503`, `onCreatedProxies=504`, `onEntityEnterWorld=507`, `onUpdatePropertys=511`;
+`Baseapp_loginBaseapp=202`, `Baseapp_onClientActiveTick=206`; `Loginapp_onClientActiveTick=10` (this build),
+ticks consumed. emb6 serves loginapp (`login → onLoginSuccessfully 502`, no udp) and, on the baseapp reconnect,
+`loginBaseapp(202) → onCreatedProxies(Avatar) + onEntityEnterWorld`. The Avatar enters with default properties;
+`onUpdatePropertys(511)` needs the EntityDef datatypes and is the next build (task #12). **Expected:** the
+client accepts login, reconnects to baseapp, and the Avatar enters the world — **to be confirmed on a device.**

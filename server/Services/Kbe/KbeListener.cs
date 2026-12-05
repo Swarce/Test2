@@ -7,10 +7,12 @@ namespace Cnr.Services.Kbe;
 /// <summary>
 /// KBEngine (KBE) TCP endpoint. After HTTP login the client connects here: first as loginapp, then (after
 /// onLoginSuccessfully) it reconnects to baseapp on the same port. We tell the two apart by the hello message
-/// id (loginapp=4, baseapp=200). This build implements the full loginapp handshake (hello, importClientMessages,
-/// importServerErrorsDescr, login -> onLoginSuccessfully) and answers baseapp hello; the baseapp protocol import,
-/// entitydef and entity-enter-world are the next build. Unknown messages are logged as hex and stop that
-/// connection's parse (we cannot frame an id whose length rule we do not know). See docs/research/04-kbengine.md.
+/// id (loginapp=4, baseapp=200). This client bakes its message map locally and never imports, so loginapp is
+/// just hello -> onHelloCB and login -> onLoginSuccessfully (engine fixed-default ids). On baseapp we answer
+/// hello and, for loginBaseapp, put the Avatar into the world (onCreatedProxies + onEntityEnterWorld); entity
+/// properties (onUpdatePropertys) need the EntityDef and are the next build. Heartbeat ticks are consumed.
+/// Unknown messages are logged as hex and stop that connection's parse (we cannot frame an id whose length rule
+/// we do not know). See docs/research/04-kbengine.md.
 /// </summary>
 public sealed class KbeListener : IAsyncDisposable
 {
@@ -111,13 +113,6 @@ public sealed class KbeListener : IAsyncDisposable
         return s.WriteAsync(bytes, 0, bytes.Length);
     }
 
-    private static Task SendNoBody(NetworkStream s, ushort id)
-    {
-        var w = new KbeWriter(); w.U16(id);
-        var bytes = w.ToArray();
-        return s.WriteAsync(bytes, 0, bytes.Length);
-    }
-
     /// <summary>Handle one framed message. Returns false to close the connection.</summary>
     private static async Task<bool> Dispatch(NetworkStream s, Conn conn, ushort id, byte[] body)
     {
@@ -133,14 +128,6 @@ public sealed class KbeListener : IAsyncDisposable
                 await Send(s, KbeMsg.Client_onHelloCB, KbeMsg.HelloCb(ver, script, conn.App == "loginapp" ? 3 : 5));
                 return true;
             }
-            case KbeMsg.Loginapp_importClientMessages:
-                Log.Info("kbe", "<- loginapp importClientMessages");
-                await Send(s, KbeMsg.Client_onImportClientMessages, KbeMsg.LoginappImportBlob());
-                return true;
-            case KbeMsg.Loginapp_importServerErrorsDescr:
-                Log.Info("kbe", "<- loginapp importServerErrorsDescr");
-                await Send(s, KbeMsg.Client_onImportServerErrorsDescr, KbeMsg.ServerErrorsDescr());
-                return true;
             case KbeMsg.Loginapp_login:
             {
                 var r = new KbeReader(body, 0, body.Length);
@@ -153,16 +140,31 @@ public sealed class KbeListener : IAsyncDisposable
                 await Send(s, KbeMsg.Client_onLoginSuccessfully, KbeMsg.LoginSuccess(account, "127.0.0.1", Ports.Kbe));
                 return true;
             }
+            case KbeMsg.Baseapp_loginBaseapp:
+            {
+                // Fresh baseapp connection: the client logs in with (account, password). Put its Avatar into the
+                // world. Properties (onUpdatePropertys) need the EntityDef datatypes and are the next build; the
+                // Avatar enters with defaults for now. Entity ids are server-assigned, so any stable nonzero
+                // values work. (Speculative beyond login — to be confirmed on a device.)
+                var r = new KbeReader(body, 0, body.Length);
+                string account = r.Str();
+                const ulong uuid = 0x1000_0001UL; const int eid = 1; const uint space = 1;
+                Log.Info("kbe", $"<- baseapp loginBaseapp account={account} -> onCreatedProxies(Avatar) + onEntityEnterWorld eid={eid} space={space}");
+                await Send(s, KbeMsg.Client_onCreatedProxies, KbeMsg.CreatedProxies(uuid, eid, "Avatar"));
+                await Send(s, KbeMsg.Client_onEntityEnterWorld, KbeMsg.EntityEnterWorld(eid, space));
+                return true;
+            }
             case KbeMsg.Loginapp_onClientActiveTick:
             case KbeMsg.Baseapp_onClientActiveTick:
-                await SendNoBody(s, KbeMsg.Client_onAppActiveTickCB);
+                // Heartbeat. This engine build sends no onAppActiveTickCB in local-message mode, so just consume
+                // it; replying with a wrong id would desync the client.
                 return true;
+            case KbeMsg.Loginapp_importClientMessages:
             case KbeMsg.Baseapp_importClientMessages:
             case KbeMsg.Baseapp_importClientEntityDef:
-            case KbeMsg.Baseapp_loginBaseapp:
-                // Baseapp protocol + entitydef + enter-world is the next build. Record the request and keep the
-                // connection open (the client waits); the device/server log shows we reached this point.
-                Log.Info("kbe", $"<- baseapp msg id={id} len={body.Length} (baseapp phase not yet implemented)");
+                // This client bakes its message/entity map locally and does not import; if a build ever does,
+                // record it so the next step can serve it. Keeping the connection open is safe (0-length body).
+                Log.Info("kbe", $"<- import request id={id} (client uses local messages; ignored)");
                 return true;
             default:
                 Log.Warn("kbe", $"<- unknown id={id} len={body.Length} hex={Convert.ToHexString(body, 0, Math.Min(body.Length, 64))}; closing");
