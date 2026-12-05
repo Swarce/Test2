@@ -10,16 +10,24 @@ public sealed class AssetPackException(string message) : Exception(message);
 public sealed record PackBundle(string Name, string Origin, Func<byte[]> Load);
 
 /// <summary>
-/// Moves the fast-follow asset pack ("ff_late") into the APK. Addressables already looks for every bundle at
-/// <c>{RuntimePath}/Android/&lt;name&gt;.bundle</c>; the game only redirects the bundles listed in
-/// <c>assets/CustomAssetPacksData.json</c> to the Play asset pack. With the bundles inside the APK and the pack
-/// removed from that list, the normal path is used. Expected; to be confirmed on a device.
+/// Moves the fast-follow asset pack ("ff_late") into the APK. Addressables looks for every bundle at
+/// <c>{RuntimePath}/Android/&lt;name&gt;.bundle</c>; <c>assets/CustomAssetPacksData.json</c> tells the runtime
+/// which bundles belong to a Play pack and how it is delivered. We keep the entry and all its bundle names but
+/// relabel the pack InstallTime, so the runtime resolves the bundles from inside the APK and never asks Play.
+/// Emptying the list instead (an earlier attempt) made the runtime treat the bundles as absent and request the
+/// pack from Play, which answers -15 off-store (device log 2026-12-05). Expected; to be confirmed on a device.
 /// </summary>
 public static class FastFollowMerger
 {
     public const string PackConfigPath = "assets/CustomAssetPacksData.json";
     public const string BundleDir = "assets/aa/Android/";
     public static readonly byte[] UnityFsMagic = "UnityFS\0"u8.ToArray();
+
+    // AddressablesPlayAssetDelivery.DeliveryType. The game ships ff_late as FastFollow (Play delivers it
+    // after install); once the bundles are inside the APK we relabel the pack InstallTime so the runtime
+    // treats them as already present and never calls Play (which answers -15 off-store). See research/05.
+    public const int DeliveryInstallTime = 1;
+    public const int DeliveryFastFollow = 2;
 
     public sealed record PackEntry(string PackName, int DeliveryType, IReadOnlyList<string> Bundles);
 

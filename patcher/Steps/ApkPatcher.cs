@@ -196,7 +196,10 @@ public sealed class ApkPatcher(PatchOptions options, Action<string> log)
                             throw new PatchFailedException($"asset packs: {b}.bundle is already inside the APK; is this APK already patched?");
                         additions.Add(found[b]);
                     }
-                    Note($"asset packs: merging '{p.PackName}' ({p.Bundles.Count} bundles) into {FastFollowMerger.BundleDir}");
+                    keep.Add(p with { DeliveryType = FastFollowMerger.DeliveryInstallTime });
+                    var was = p.DeliveryType == FastFollowMerger.DeliveryFastFollow ? "FastFollow" : $"type {p.DeliveryType}";
+                    Note($"asset packs: merging '{p.PackName}' ({p.Bundles.Count} bundles) into {FastFollowMerger.BundleDir}, " +
+                         $"delivery {was} -> InstallTime");
                 }
                 var extra = found.Keys.Except(packs.SelectMany(p => p.Bundles)).ToList();
                 if (extra.Count > 0) Note($"asset packs: ignoring {extra.Count} bundle(s) not listed in the pack config: {FastFollowMerger.Describe(extra)}");
@@ -257,7 +260,11 @@ public sealed class ApkPatcher(PatchOptions options, Action<string> log)
             if (packConfigRewritten && r.Find(FastFollowMerger.PackConfigPath) is { } pc)
             {
                 var packs = FastFollowMerger.ReadConfig(r.ReadAll(pc));
-                if (packs.Count != 0) throw new PatchFailedException("verify: pack config still lists packs");
+                var notLocal = packs.Where(p => p.DeliveryType != FastFollowMerger.DeliveryInstallTime).ToList();
+                if (notLocal.Count != 0)
+                    throw new PatchFailedException(
+                        $"verify: pack config still has non-InstallTime packs ({string.Join(", ", notLocal.Select(p => $"{p.PackName}=type {p.DeliveryType}"))}); " +
+                        "the game would try to download them from Play");
             }
         }
         Note($"verified {apk.Name}: {r.Entries.Count} entries, all CRCs match");

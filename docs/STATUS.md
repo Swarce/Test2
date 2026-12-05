@@ -6,8 +6,9 @@
 
 - **Patcher** (`cnr-patch`): reads an `.xapk`, a folder from `adb pull`, or APK files; rewrites the three
   router URLs in the IL2CPP metadata to `http://127.0.0.1:15030`; writes a new `unity_app_guid` so Unity
-  re-extracts the patched metadata; merges the 53 `ff_late` bundles into the APK and removes the pack from
-  `CustomAssetPacksData.json`; strips the old signatures; aligns stored entries; signs base and split with
+  re-extracts the patched metadata; merges the 53 `ff_late` bundles into the APK and relabels the pack from
+  FastFollow to InstallTime in `CustomAssetPacksData.json` (keeping its bundle list) so the runtime loads
+  them from the APK instead of asking Play; strips the old signatures; aligns stored entries; signs base and split with
   the player's key (created on first use in `~/.config/CNR/`); verifies every entry and the signature;
   writes `deliver/patch-report-b01.txt`.
 - **Server** (`cnr-server`, standalone): router, frontend API with visitor login and an exact-type empty
@@ -48,6 +49,29 @@ Two independent reviews (correctness/equivalence; behaviour/risk). Fixed:
   solved); claims about analytics, IFix and dun-163 marked "expected; to be confirmed on a device".
 
 Not changed: no directory fsync after a save rename (not available in .NET; five backups cover it).
+
+### First device run (Galaxy S22, 2026-12-05)
+
+First `logcat` from a patched build. What it showed:
+
+- Both APKs installed together; the app started, loaded native `libil2cpp`, reached Unity and the game's
+  own `clientapp:Start()`. No HTProtect/ACTk tamper-kill and no crash in the ~25 s captured — the user left
+  the app; it did not close itself.
+- The in-APK `ff_late` content was recognised (`[PAD] ... TransformFunc=True`), **but** the game still asked
+  Play to download `ff_late` on a 2/4/8 s backoff, and Play answered `onError(-15)` (app not installed by
+  Play) each time. The lobby scenes live in `ff_late`, so the game could not proceed, and never reached the
+  server.
+
+Cause, found in our own code: the patcher wrote `CustomAssetPacksData.json` as `{"Entries":[]}`. The log's
+`条目=0` (entries=0) lines are the runtime reading that empty list, concluding the bundles are not local, and
+requesting the pack from Play. Emptying the list was the wrong call.
+
+Fix (this build): keep the `ff_late` entry and all 53 bundle names, change `DeliveryType` from `2`
+(FastFollow) to `1` (InstallTime). The runtime then resolves the bundles from inside the APK and does not
+call Play. Patcher verify now rejects any pack left at a non-InstallTime delivery type. Rebuilt base APK
+sha256 `6bad1996…`; the config split is unchanged (`bf69cc3b…`). **Expected to clear the Play loop and let
+the game reach the server; to be confirmed on the next device run.** No game-integrity protection was
+touched for this; the encrypted-method protection noted in research/06 was not the blocker here.
 
 ### Device checklist (Galaxy S22)
 
