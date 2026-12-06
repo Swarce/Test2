@@ -286,3 +286,11 @@ changed. Logs `antikill: arming seccomp now (delayed...)`. Expected: file-check 
 to be confirmed. If it dies shortly after the arm (~15 s), HTProtect re-detects seccomp by another path and
 the next step is defeating the ff_late give-up at its source (make ff_late resolve from the APK) instead.
 
+**emb22 device result (2026-12-06): STABLE.** The process lived **367 s** and ended only on `onPause`
+(user backgrounded it) — no kill. seccomp armed at 5.5 s (delayed past HTProtect init, so no file-check
+wedge), the prctl-hide held, and the ~20 s raw-syscall kill that trails the ff_late give-up was silently
+neutralised (`RET_ERRNO`, no handler log). Store visibility patches applied 4/4. ff_late kept retrying
+(2,5,10,18,34,…366 s) without taking the app down. **Anti-tamper is solved** for this build. Remaining:
+(1) make the `ff_late` pack's assets resolve from the APK so gated items/content load; (2) shop — give
+display-only items a price + buy path and confirm nothing is missing.
+
