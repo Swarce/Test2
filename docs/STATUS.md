@@ -658,3 +658,29 @@ root-causing statically via workflow w26496e9x (InitWeaponDataList build order +
 try/catch + free/EquippedData dependency). Fix will be server-side (e.g. populate EquippedData/defaults) or a
 libcnrboot byte-patch (NOP/guard the throwing custom-weapon read). AvatarData grade/level + persistence remain
 correct and are not the issue.
+
+**embINV5 (2026-12-06): empty-warehouse ROOT CAUSE found + show-all workaround.** Workflow w26496e9x (4
+tracers, high confidence, converging) definitively root-caused the empty warehouse and REFUTED the earlier
+hypotheses (catalog build / custom-file throw / swallowed exception — all ruled out by disasm):
+IWeaponIOAccess::GetWarehouseWeaponNameListWithType (0x347E2C4) builds the full 615-weapon catalog correctly
+(system loop adds all BEFORE the custom-weapon disk read, which is File.Exists-guarded and skipped when empty,
+so it never throws), then filters each WeaponDatas by get_IsEnabled (0x388A128) at the branch
+`tbz w0,#0,#0x347E728` @0x347E78C. For a system weapon get_IsEnabled == (GetWeaponLevel(id)!=0) ==
+(id present in AvatarData.systemWeapons via GetWeaponExtraData TryGetValue on NewUserDataPrefs[+0xb8][+0x30][+0x10]).
+Offline that owned-map is EMPTY at display time, so EVERY weapon (incl. free/starter — get_isFree @0x42587B4
+has 0 callers, no ownership bypass) is filtered out -> completely empty. Shop works because it lists not-owned
+weapons with a BUY button and does NOT call this filter; an in-session buy self-writes level>=1 into the map,
+which is why OWNED flips. EquippedData is a SEPARATE loadout panel (not the warehouse dependency).
+Workaround shipped: WORD_PATCH NOP of the filter branch (0x347E78C, decoded tbz 0x3607FCE0 -> D503201F) so the
+warehouse lists the whole catalog. Warehouse-scoped (no shop regression). Method is HTProtect-encrypted at rest
+but the kept decoder decodes it; applies at the same +8s window as the working shop patches; expect-checked.
+Trade-off: unowned weapons also appear (equip of a not-yet-owned weapon unverified).
+OPEN (the real fix): WHY the server's onConnectInitSuccessNew(datas) AvatarData (sent with w=17, 187B, encoding
+verified byte-exact vs the client descriptor; KBE readBlob = U32-LE-len+bytes = KbeWriter.Blob; datas=param3 ->
+ParseFrom -> Avatar->0xc8 -> SetAvatarData -> the exact singleton the warehouse reads) does NOT populate the map
+at display time. Static keeps saying it should work; a login-time replay of onBuySystemWeaponResult (which self-
+writes the map) also did not surface them. This now needs RUNTIME truth (Frida probe tools/frida/
+cnr_inventory_probe.js, or a logcat captured while opening the warehouse) — deferred until the user can run it.
+Persistence/grade/ItemGroup server work remains correct; it is the datas-delivery-into-the-live-map that is the
+unresolved wall. Gamemodes restored (embINV4). anti-tamper physically removed + workarounds dropped (htC, canary
+re-added as the real ff_late lever).
