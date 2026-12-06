@@ -124,21 +124,25 @@ static const cnr_word_patch_t WORD_PATCHES[] = {
     // reqBuySystemWeapon/reqExchangeSystemWeapon, which the server grants. Weapon-scoped by design (other tabs
     // have their own InitStore_* hasPrice site; extend the same way if they also hide buy). Game.PL region.
     { "InitStore_Weapon force hasPrice (show buy)", 0x37D83A0ULL, 0x2A0003F6u, 0x52800036u },
-    // Warehouse/backpack show-all. Root cause of the empty warehouse (workflow w26496e9x, 4 tracers, high
-    // confidence): IWeaponIOAccess::GetWarehouseWeaponNameListWithType (0x347E2C4) builds the full 615-weapon
-    // catalog correctly, then filters each by WeaponDatas::get_IsEnabled (@0x388A128) via
-    // `tbz w0,#0,#0x347E728` at 0x347E78C — skipping every weapon whose get_IsEnabled is false. For a system
-    // weapon get_IsEnabled == (GetWeaponLevel(id) != 0) == (id present in AvatarData.systemWeapons). Offline the
-    // owned-map is empty at display time (the server's onConnectInitSuccessNew(datas) payload is not landing in
-    // the map — the shop only shows OWNED after an in-session buy, which self-writes the map), so EVERY weapon —
-    // including free/starter — is filtered out and the warehouse is completely empty. NOP the filter branch so
-    // the warehouse lists the whole catalog. Warehouse-scoped: it does NOT touch the shop's buy/own logic
-    // (that path doesn't call this method), so no emb27-style regression. The method is HTProtect-ENCRYPTED at
-    // rest but the decoder (libhtp2cppdecode/libhtpseek, kept) decodes the segment early — the shop's encrypted
-    // show-all patches already apply at the same +8s window on-device, so the expect word matches here too.
-    // Trade-off: unowned weapons also appear; a real "owned only" warehouse needs the systemWeapons map seeded
-    // at login (separate, pending the datas-delivery fix). Expect = decoded tbz 0x3607FCE0 -> NOP.
-    { "Warehouse show-all (NOP get_IsEnabled owned-filter)", 0x347E78CULL, 0x3607FCE0u, 0xD503201Fu },
+    // Warehouse/backpack empty-fix: REDIRECT the warehouse's weapon-name-list source. REVISED root cause
+    // (device embINV6 + workflow wnjidbfbq, 5 agents, high confidence) — the earlier "owned map empty" was a
+    // diagnostic misread; the owned systemWeapons MapField actually holds all 18 owned weapons on-device, and
+    // get_IsEnabled passes for them, so the single get_IsEnabled NOP at 0x347E78C was never the real gate. The
+    // true cause: WarehouseWeaponListCtrl::DisplayWeapons (0x3FE25CC) sources its name list from
+    // WeaponConfigManager::GetWarehouseWeaponNameListByType (0x30FF384) -> IWeaponIOAccess::
+    // GetWarehouseWeaponNameListWithType (0x347E2C4), whose per-type grouping + type-keyed final-select
+    // (0x5768854) returns an EMPTY list for the displayed tab (more gating than the one owned-filter), so the
+    // per-item loop runs 0 times and the grid renders 0 cells. The WORKING store sources from
+    // GetSystemWeaponNameListByType (0x30FE784) -> GetStoreWeaponNameListWithType (0x347E1C0), a config-only
+    // path with no ownership gating (verified: store DisplayWeapons calls 0x30FE784 at 0x3FC94C8). Both are
+    // (WeaponType)->List<string> with identical ABI, and DisplayWeapons does its own per-name GetItemInfoByName
+    // lookup, so retargeting the call is a drop-in. Patch the `bl 0x30FF384` at 0x3FE2858 to `bl 0x30FE784`:
+    // the warehouse then lists the same per-type catalog the store already shows (owned weapons included).
+    // Encoding (hand-verified + decoded back to 0x30FE784): decoded bl->0x30FF384 = 0x97C472CB ->
+    // bl->0x30FE784 = 0x97C46FCB. HTProtect-ENCRYPTED at rest (raw 0xAA1F03E1) but decoded early on-device, same
+    // as the shop's show-all patches, so expect matches the decoded word. Trade-off (unchanged): unowned
+    // weapons also appear; an owned-only warehouse would need the 0x347E2C4 builder's remaining gates fixed.
+    { "Warehouse name-list -> store config source (bl 0x30FF384 -> 0x30FE784)", 0x3FE2858ULL, 0x97C472CBu, 0x97C46FCBu },
 };
 #define N_WORD_PATCHES ((int)(sizeof(WORD_PATCHES) / sizeof(WORD_PATCHES[0])))
 

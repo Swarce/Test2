@@ -706,3 +706,17 @@ is in the WarehouseWeaponListCtrl display path (or its name-list source), NOT in
 Store/shop show-all is unaffected (different class, StoreWeaponListCtrl). Investigation workflow
 wf_25c94038-df9 running: IFix-on-warehouse-methods, DisplayWeapons drop-everything, caller/args + data source,
 GetWarehouseWeaponNameListByType builder, and get_IsEnabled/GetWeaponLevel reality (+ NOP polarity).
+
+**embINV7 (2026-12-06): warehouse empty — FIX (name-list source redirect).** Root cause (5-agent workflow
+wnjidbfbq, high confidence, cross-checked by hand): WarehouseWeaponListCtrl::DisplayWeapons (0x3FE25CC) renders
+faithfully and get_IsEnabled passes for the 18 owned, but its name-list source
+WeaponConfigManager::GetWarehouseWeaponNameListByType (0x30FF384) -> IWeaponIOAccess::
+GetWarehouseWeaponNameListWithType (0x347E2C4) returns an EMPTY list (per-type grouping + type-keyed final
+select 0x5768854, more gates than the single owned-filter the earlier NOP removed), so the item loop runs 0
+times. IFix ruled out (no patch shipped; native runs). Fix: redirect the `bl` at 0x3FE2858 from 0x30FF384 to
+GetSystemWeaponNameListByType (0x30FE784) — the store's proven config-only source (store DisplayWeapons calls
+it at 0x3FC94C8). Both are (WeaponType)->List<string>, identical ABI; DisplayWeapons does its own
+GetItemInfoByName. Decoded word 0x97C472CB -> 0x97C46FCB (hand-verified, decodes back to 0x30FE784). Replaces
+the now-moot 0x347E78C NOP (that function is no longer on the warehouse path). Loader-only change; libcnrsrv.so
+unchanged; apksigner PASS, cert bfa12fc0…c43928. Owned-map diag retained. Delivered; awaiting device. Trade-off:
+warehouse now shows all weapons of each type (owned included) like the store, not owned-only.
