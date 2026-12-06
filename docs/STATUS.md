@@ -640,3 +640,21 @@ weapons/skins/armors/weaponSkins). SpecialStore/Guild/Limited grant via reward b
 changed vs emb22 (htC boot, new srv, 3 hollow stubs); apksigner PASS, cert bfa12fc0…c43928. 83 tests pass.
 If the replay surfaces weapons, extend to skins/armor; if not, the display issue is deeper and needs a device/
 Frida look (candidate: the config catalog's name->id key space vs the server's systemWeapons keys).
+
+**embINV4 + warehouse-empty diagnosis (2026-12-06).** embINV4 restores QueryAndroidPackState->0 (the ff_late
+gamemode-availability lever, wrongly dropped as a "canary" in htC — device showed startDownload([ff_late]) +
+modes unavailable; restored, safe now that detectors are hollow). Inventory still empty. User-confirmed facts
+that reframe the bug: the SHOP flips BUY->OWNED after purchase (so systemWeapons IS populated and read
+correctly), but the WAREHOUSE/backpack AND loadout are COMPLETELY empty — not even default/free weapons. Since
+our patches never touch the warehouse code, this is pre-existing OFFLINE behaviour: the warehouse catalog built
+by IWeaponIOAccess.InitWeaponDataList (0x347EA30) is empty, independent of ownership (the shop uses
+GetAllSystemWeaponProps directly and works; the warehouse uses the InitWeaponDataList catalog). Leading
+hypothesis: InitWeaponDataList also loads CUSTOM weapons from a local encrypted file (GetAllCustomWeapons ->
+ReadConfigFilePath/ReadAllBytes/Decrypto/ParseFrom ~0x347FA94); offline that file is absent, the read throws,
+and the catalog build aborts after the dict-clear -> empty warehouse. Replay of onBuySystemWeaponResult at login
+did NOT help (confirming it is NOT map population — it is the catalog). Device logs don't capture a warehouse-
+open and no exception was seen; user can't run the Frida probe (tools/frida/cnr_inventory_probe.js) right now, so
+root-causing statically via workflow w26496e9x (InitWeaponDataList build order + custom-file throw + caller
+try/catch + free/EquippedData dependency). Fix will be server-side (e.g. populate EquippedData/defaults) or a
+libcnrboot byte-patch (NOP/guard the throwing custom-weapon read). AvatarData grade/level + persistence remain
+correct and are not the issue.
