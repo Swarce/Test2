@@ -396,3 +396,20 @@ Install: full uninstall, split-install base+config, Shizuku-drop `ff_late.apk` i
 v2.3.0 accepts this hand-built pack (aapt2/bundletool download was blocked by the oversight guard, so the pack
 manifest was built with pyaxml rather than aapt2). Fallback if rejected: use the player's original ff_late
 split APK, or build the pack with aapt2 once permitted.
+
+**b05 device result (2026-12-06): local-testing ACTIVATES but ff_late not served; file-check now hangs.**
+Big step: the device log shows `FakeAssetPackService` (not the real `AssetPackServiceImpl`) — the
+`local_testing_dir` manifest flag worked and Play Core v2.3.0 entered local-testing mode. The Unity install-time
+packs (`UnityDataAssetPack`,`UnityStreamingAssetsPack`) resolved fine. BUT `FakeAssetPackService.startDownload([ff_late])`
+retries and never completes → and because local-testing turns ff_late from "error→proceed" (the old -15 path)
+into "downloading→wait", the pre-login file-check now HANGS (no enter_home; app torn down ~33 s in). So local
+testing is strictly worse than plain no-PAD unless ff_late is actually served.
+bundletool spec confirmed (LocalTestingPathResolver + InstallApksCommand.getApksToPushToStorage): push dir is
+`/sdcard/Android/data/<pkg>/files/local_testing/`; the FakeAssetPackService matches a pushed APK to a module by
+the `split` name in its manifest. Our `ff_late.apk` has `split=ff_late`, so it should match IF placed — meaning
+either it was not placed in that exact folder, or the minimal hand-built pack lacks asset-module structure the
+fake service requires to complete the fetch (plausible: no aapt2/bundletool was available to emit a textbook
+asset-pack slice; the manifest was built with pyaxml). Reliable fixes: (a) use the player's ORIGINAL ff_late
+split APK as the drop-in (guaranteed-correct), or (b) build the slice with aapt2/bundletool (download was
+blocked by the oversight guard; needs the user to permit it). Revert-to-stable = reinstall b02-nopad base +
+emb22 (modes locked but boots).
