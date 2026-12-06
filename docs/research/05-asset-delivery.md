@@ -129,3 +129,39 @@ InternalIds — i.e. exactly how the other 118 bundles already load from inside 
 `startDownload`/`onError(-15)` loop at its source, since the lobby's `GetAssetPackPath("ff_late")` probe is only
 consulted for PAD-provided bundles. (A runtime-only fallback, if the catalog rewrite is undesirable, is to merely
 silence the lobby download-retry loop; it leaves any ff_late-gated content absent.)
+
+## ff_late via Play Asset Delivery local-testing mode (the non-patch route, chosen 2026-12-06)
+
+Native byte-patching the PAD gate is walled by HTProtect (see research 06 / STATUS emb24). The sanctioned
+offline route is Google's **Play Asset Delivery local testing** mode, which makes Play Core serve a pack from
+local storage instead of Play — triggered entirely by data, no game-code change, so HTProtect is not involved.
+
+Mechanism (from bundletool `LocalTestingPreprocessor.java` + the official test guide):
+- The **base** manifest's `<application>` carries one element:
+  `<meta-data android:name="local_testing_dir" android:value="local_testing"/>`.
+- The on-device dir is `<externalFilesDir>/local_testing` = `/sdcard/Android/data/com.joydo.minestrikenew/files/local_testing/`.
+- fast-follow/on-demand pack APKs are placed in that dir. On the game's fetch request (we already see
+  `startDownload([ff_late])`), Play Core local-testing extracts the pack there and `getPackLocation("ff_late")`
+  returns a real assetsPath → `QueryAndroidPackState` runs `QueryStateWhenPackPathExists` →
+  `TrySetDownloadedPackPath` + `ArePackBundlesReady` (which does `ProbePackBundleFiles`→`TryFindBundleUnderPack`
+  →`File.Exists` on the pack's bundle files) → Available(0) → the mode gate (`GetState`) opens. No patch.
+
+Reconstruction without the original AAB (we only have a flattened universal APK):
+1. **Base manifest edit** — inject the single `local_testing_dir`=`local_testing` meta-data into base
+   AndroidManifest.xml (binary AXML, surgical insert of one `<meta-data>` under `<application>`), then re-sign
+   base with our key. (Not a code change; our router-literal rewrite already proves base edits survive HTProtect
+   as long as the signature is our accepted cert.)
+2. **ff_late pack APK** — build a split APK (split name `ff_late`, asset-pack manifest) whose assets contain the
+   53 ff_late `.bundle` files from `CNR_FF_LATE`, laid out where `TryFindBundleUnderPack`'s `Path.Combine` looks
+   (confirm the exact subpath against the pack root). Sign with our key.
+3. **Install** base + config (+ any install-time packs) via `install-multiple`, then push the ff_late pack APK to
+   `/sdcard/Android/data/com.joydo.minestrikenew/files/local_testing/` (adb push or a file manager).
+
+Risks / unknowns to validate on device:
+- The game's bundled Play Core (`com.google.android.play:asset-delivery`) must be a version that honours
+  `local_testing_dir`. The logs show `AssetPackServiceImpl`/`AssetPackStateListenerRegistryV2` (reasonably
+  recent), but the exact version is unconfirmed.
+- Exact pack-APK layout `ArePackBundlesReady`/`ProbePackBundleFiles` requires under the pack root.
+- Local-testing "updates not supported": the player must fully uninstall before reinstalling a new build.
+- HTProtect is expected to tolerate the manifest meta-data (signature stays our cert; no code CRC touched), but
+  this is to be confirmed on device.
