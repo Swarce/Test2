@@ -617,3 +617,26 @@ Distribution of real grades: mostly Grade_S (410/615) — so the earlier Grade_D
 minLv is 7 for 385 weapons. Encoder tests updated for the {grade,level} map value (83 pass, 2 skipped). Only
 libcnrsrv.so changed vs embINV; apksigner PASS, cert bfa12fc0…c43928. Delivered; awaiting device. Skins/armor/
 weaponSkins/texturePkgs are plain id lists (no grade) so they were never affected; weaponEffects likewise.
+
+**embINV3 (2026-12-06): inventory DISPLAY fix (replay) + anti-tamper cleanup + ItemGroup persist.**
+Workflow wfkg39iag (4 tracers) resolved why owned weapons didn't render despite a valid 14-weapon AvatarData
+reaching the client: the warehouse (WarehouseWeaponListCtrl -> WeaponConfigManager.GetWarehouseWeaponNameListByType
+-> IWeaponIOAccess.GetWarehouseWeaponNameListWithType @0x347E2C4) filters a config catalog by WeaponDatas.
+get_IsEnabled (@0x388A128), which for system weapons = NewUserDataPrefs.GetWeaponLevel -> GetWeaponExtraData ->
+TryGetValue on AvatarData.systemWeapons; visibility is level!=0 (level normalized to Max(minLv,stored)), NOT grade.
+SetAvatarData (@0x33C8140) stores the server AvatarData into exactly the singleton field GetWeaponExtraData reads
+(0x72f0000+0x858 ->0xb8 ->0x30 ->0x10) with no cache-overwrite — CONFIRMED correct. The KBE blob arg encoding is
+also correct (MemoryStream.readBlob = BitConverter.ToUInt32 LE length + bytes = KbeWriter.Blob), and datas parses
+as bare AvatarData (passed straight to SetAvatarData). The delta vs the working in-session buy: onBuySystemWeapon
+Result (@0x3D65D00) adds to the SAME map AND fires KBEngine.Event.fireOut (warehouse refresh); SetAvatarData fires
+NO event and triggers no IWeaponIOAccess rebuild. So statically the map is populated at login, but the display is
+only refreshed by the buy event. Fix (server): after login replay onBuySystemWeaponResult(200,id,0) per owned
+weapon — the proven path (adds to the live map + fires refresh). No popup at login (handlers have no toast; no
+pending request); additive to datas; client add is TryGetValue-guarded. Weapons only this build. The grade work
+(embINV2) turns out unnecessary for VISIBILITY (level!=0 is the gate) but correct to keep for proper rarity.
+Also in this build: emb-htC anti-tamper cleanup (drop seccomp antikill_thread + GOT guard_thread + the
+QueryAndroidPackState canary; defang kept; decode chain untouched) and BuySystemItemGroup persistence (4 lists ->
+weapons/skins/armors/weaponSkins). SpecialStore/Guild/Limited grant via reward blobs (config) — deferred. 5 libs
+changed vs emb22 (htC boot, new srv, 3 hollow stubs); apksigner PASS, cert bfa12fc0…c43928. 83 tests pass.
+If the replay surfaces weapons, extend to skins/armor; if not, the display issue is deeper and needs a device/
+Frida look (candidate: the config catalog's name->id key space vs the server's systemWeapons keys).
