@@ -235,3 +235,22 @@ a raw `svc` syscall bypasses GOT hooking — if the device log still shows an in
 `guard: hooked` line but no `swallowed`, the next step is a seccomp SIGSYS trap. Only `libcnrboot.so` changed.
 Expected; to be confirmed on a device.
 
+**emb17 device result (2026-12-06):** guard hooked 12 kill-primitives (libhtpseek 1, libhtpcrash 2,
+libNetHTProtect 6, libapminsighta 3) but logged **zero `swallowed`**, and the app still vanished mid-gesture
+(~39 s) with no `onDestroy`. So the kill does not go through the libc GOT.
+
+**emb18 device result (2026-12-06, diagnostic):** the capture is **uid-filtered to the app**, so a native
+SIGSEGV is invisible (tombstone/am_kill come from other uids). The crash reporter + a `guard: alive`
+heartbeat settled it: heartbeat ran to t=30 s, touch continued to ~32 s, then the process vanished with **no
+`CRASH` line** (no catchable signal => not a native crash) and no `swallowed`. => an **uncatchable raw-syscall
+termination** (`exit_group`/`kill(self,SIGKILL)`/`tgkill` via `svc`) from the protection stack.
+
+**emb19 (2026-12-06):** install a **seccomp-BPF** filter (TSYNC, all threads) that traps the terminators and
+a `SIGSYS` handler that neutralises the self-kill (sets x0=0 and returns). Surgical to avoid breaking ART:
+`exit`/`exit_group` trapped unconditionally; `kill`/`tkill`/`tgkill` trapped only for `SIGKILL`(9)/`SIGABRT`(6)
+so ART's GC/suspension/dump signals pass through. Logs `antikill: seccomp filter installed` and, on each
+block, `guard: TRAPPED+swallowed kill syscall nr=… from <lib>+0x…` (which also finally names the killer).
+Keeps the emb17 GOT hooks and the emb18 crash reporter. Only `libcnrboot.so` changed. Expected: the hall stays
+up; to be confirmed on a device. If seccomp install is refused, it logs and runs unprotected (fallback: no
+other root-free vector remains — would need a rooted/Frida run).
+

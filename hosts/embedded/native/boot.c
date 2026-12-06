@@ -43,6 +43,12 @@
 #include <elf.h>
 #include <signal.h>
 #include <ucontext.h>
+#include <stddef.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <linux/seccomp.h>
+#include <linux/filter.h>
+#include <linux/audit.h>
 #include "stub.h"
 
 #define TAG "CNRBOOT"
@@ -328,6 +334,83 @@ static void *patch_thread(void *_unused) {
     return 0;
 }
 
+// ---- native anti-kill: seccomp trap of the raw termination syscalls ----------------------------
+//
+// emb18 proved the death is an UNCATCHABLE, raw-syscall termination: the guard heartbeat ran to t=30 s, touch
+// events continued, the process then vanished with NO crash signal (our SIGSEGV/ABRT/... handlers stayed
+// silent => not a native crash) and NO `guard: swallowed` (=> not via the libc GOT we hooked). That is the
+// protection stack issuing exit_group()/kill(self,SIGKILL)/tgkill via `svc` directly, below libc. GOT hooking
+// and signal handlers cannot see that; a seccomp-BPF filter can. We install one (applied to every thread via
+// TSYNC) that traps the terminators and raises SIGSYS to the calling thread, where our handler turns the kill
+// into a no-op (sets x0=0 and returns, so the syscall "succeeds" having done nothing).
+//
+// Surgical so we do not break the Android runtime: exit/exit_group are trapped unconditionally (a playing app
+// never calls them), but kill/tkill/tgkill are trapped ONLY when the signal is SIGKILL(9) or SIGABRT(6).
+// ART uses tgkill with SIGRTMIN+/SIGQUIT for GC and thread suspension and thread dumps — those are NOT in the
+// trap set, so they pass straight through and the runtime keeps working.
+static volatile int g_sigsys_logged;
+
+static void sigsys_handler(int sig, siginfo_t *si, void *uc_) {
+    (void)sig;
+    ucontext_t *uc = (ucontext_t *)uc_;
+    int nr = si->si_syscall;
+    unsigned long a0 = uc->uc_mcontext.regs[0], a1 = uc->uc_mcontext.regs[1], a2 = uc->uc_mcontext.regs[2];
+    unsigned long pc = (unsigned long)si->si_call_addr;
+    if (g_sigsys_logged < 24) {
+        g_sigsys_logged++;
+        Dl_info di;
+        const char *lib = "?"; unsigned long off = 0;
+        if (pc && dladdr((void *)pc, &di) && di.dli_fname) { lib = di.dli_fname; off = pc - (uintptr_t)di.dli_fbase; }
+        LOGW("guard: TRAPPED+swallowed kill syscall nr=%d args=%lu,%lu,%lu from %s+0x%lx", nr, a0, a1, a2, lib, off);
+    }
+    // Neutralise: pretend the syscall returned 0. The kernel aborted it (RET_TRAP) and advanced PC past the
+    // svc, so on return the caller simply sees success and keeps running instead of dying.
+    uc->uc_mcontext.regs[0] = 0;
+}
+
+static void install_antikill_seccomp(void) {
+    struct sigaction sa; memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = sigsys_handler; sa.sa_flags = SA_SIGINFO | SA_ONSTACK; sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGSYS, &sa, 0) != 0) { LOGE("antikill: sigaction(SIGSYS) failed errno=%d", errno); return; }
+
+    // seccomp_data offsets: nr@0, arch@4, args[1]@24, args[2]@32 (low word first, little-endian).
+    #define OFF_NR   (offsetof(struct seccomp_data, nr))
+    #define OFF_ARCH (offsetof(struct seccomp_data, arch))
+    #define OFF_A1   (offsetof(struct seccomp_data, args[1]))
+    #define OFF_A2   (offsetof(struct seccomp_data, args[2]))
+    struct sock_filter filter[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, OFF_ARCH),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_AARCH64, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),              // I2 other arch -> allow
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, OFF_NR),               // I3
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_exit,       13, 0), // I4 -> TRAP(I18)
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_exit_group, 12, 0), // I5 -> TRAP
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_kill,        3, 0), // I6 -> KILLCHK(I10)
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tkill,       2, 0), // I7 -> KILLCHK
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tgkill,      5, 0), // I8 -> TGCHK(I14)
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),              // I9 default allow
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, OFF_A1),               // I10 KILLCHK: sig = args[1]
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 9, 6, 0),             // I11 SIGKILL -> TRAP
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 6, 5, 0),             // I12 SIGABRT -> TRAP
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),              // I13 allow
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, OFF_A2),               // I14 TGCHK: sig = args[2]
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 9, 2, 0),             // I15 SIGKILL -> TRAP
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 6, 1, 0),             // I16 SIGABRT -> TRAP
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),              // I17 allow
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),              // I18 TRAP
+    };
+    struct sock_fprog prog = { .len = (unsigned short)(sizeof(filter) / sizeof(filter[0])), .filter = filter };
+
+    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); // app already sets this; harmless to repeat
+    long rc = syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, &prog);
+    if (rc != 0) { // fall back to prctl (current thread + descendants only)
+        LOGW("antikill: seccomp(TSYNC) failed errno=%d; trying prctl", errno);
+        rc = prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog, 0, 0);
+    }
+    if (rc == 0) LOGI("antikill: seccomp filter installed (exit/exit_group + kill-family SIGKILL/SIGABRT trapped)");
+    else         LOGE("antikill: seccomp install failed errno=%d (app runs unprotected)", errno);
+}
+
 // ---- crash reporter (diagnostic) ---------------------------------------------------------------
 //
 // The device capture is uid-filtered to the app, so a native SIGSEGV leaves NO visible trace (the tombstone
@@ -381,11 +464,11 @@ static void crash_handler(int sig, siginfo_t *si, void *uc_) {
 }
 
 static void install_crash_reporter(void) {
-    int sigs[]={SIGSEGV,SIGBUS,SIGILL,SIGABRT,SIGFPE,SIGTRAP,SIGSYS};
+    int sigs[]={SIGSEGV,SIGBUS,SIGILL,SIGABRT,SIGFPE,SIGTRAP};
     struct sigaction sa; memset(&sa,0,sizeof sa);
     sa.sa_sigaction=crash_handler; sa.sa_flags=SA_SIGINFO|SA_ONSTACK; sigemptyset(&sa.sa_mask);
     for (unsigned i=0;i<sizeof(sigs)/sizeof(sigs[0]);i++) sigaction(sigs[i], &sa, &g_old_sa[sigs[i]]);
-    LOGI("crash reporter installed (SIGSEGV/BUS/ILL/ABRT/FPE/TRAP/SYS)");
+    LOGI("crash reporter installed (SIGSEGV/BUS/ILL/ABRT/FPE/TRAP)");
 }
 
 // ---- native anti-enforcement: neutralise the protection stack's process-kill primitives ---------
@@ -532,6 +615,7 @@ __attribute__((constructor))
 static void cnr_boot_init(void) {
     LOGI("constructor; pid=%d spawning boot threads", getpid());
     install_crash_reporter();
+    install_antikill_seccomp();
     pthread_t t;
     pthread_create(&t, 0, guard_thread, 0);
     pthread_create(&t, 0, server_thread, 0);
