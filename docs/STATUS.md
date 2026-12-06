@@ -554,3 +554,27 @@ denied). Watch for IME-crash recurrence; if it repeats on background, investigat
 Next: (A) lock the defang in as permanent (keep both field-zeros); (B) determine ff_late mode playability and
 the correct PAD treatment for full unlock (task #11, now unblocked); (C) optional full physical removal of the
 HTProtect lib stack (task #15) for a clean "removed, not just defanged" result — Stage B design wf running.
+
+**emb-htB (2026-12-06): anti-tamper PHYSICAL removal — hollow-stub the NetEase detector libs.**
+Scope confirmed by user: personal, offline/local only (not connecting the modified client to live multiplayer,
+not distributed); modes will be bots + LAN/P2P, so the Photon/HTProtect token path is intentionally unused.
+Design (Stage B workflow wljdodesn + direct verification): the IL2CPP decode chain (libil2cpp -> libhtp2cppdecode
+-> libhtpseek) is isolated from the detectors, so replacing the detector .so files cannot break decode. The live
+HTProtect consumers are init (fire-and-forget coroutine; Unity catches a thrown MoveNext so boot survives) and
+getTokenAsync (Photon connect only — unused for offline bots/LAN). getDataSign + the whole localSave chain are
+dead (0 xref); ioctl only fires on an offline-empty dun-163 config callback. So benign native returns are safe.
+Replaced three libs with inert stubs (dex-verified JNI by-name exports, returning empty byte[]/""/0/void):
+  libNetHTProtect.so 5.7 MB -> 5.7 KB   (13 com.netease.htprotect.factory.JNIFactory natives)
+  libhtpcrash.so     75 KB  -> 4 KB     (3 NativeHandler natives)
+  libnms.so          302 KB -> 4 KB     (3 com.netease.mobsec.xt.a natives)
+Binding via ART by-name fallback (real libs RegisterNatives in JNI_OnLoad; stubs don't, so unregistered natives
+resolve to our exported Java_<class>_<method> symbols); trivial JNI_OnLoad returns JNI_VERSION_1_6 so
+System.loadLibrary succeeds. Instance-vs-static only changes the ignored 2nd arg. Sources in
+hosts/embedded/native/htstub/ (build-stubs.sh, mkapk_multi.py). libhtpcrash_dumper left as-is (dlopened only by
+the now-hollow libhtpcrash, so never loads). Kept this build as safety nets: the managed defang, the shop
+patches, the QueryAndroidPackState canary, and seccomp — to be dropped next build once htB is confirmed clean.
+Only 4 libs changed vs emb22 (the 3 detectors + libcnrboot); stub is valid AArch64 ELF; apksigner PASS, cert
+bfa12fc0…c43928. Risk to watch on device: UnsatisfiedLinkError (would mean a stub symbol name is wrong -> fix
+mangling) and the HTProtect self-update loader (loads an updated lib from internal storage if present; a clean
+install has none, so the APK's stub loads). Acceptance: clean install + ff_late pack, boots to home + firing
+range works, no UnsatisfiedLinkError. Delivered; awaiting device + logcat.
