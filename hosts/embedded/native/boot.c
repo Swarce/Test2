@@ -254,11 +254,14 @@ static const cnr_early_stub_t EARLY_STUBS[] = {
     // genuinely present to Play Core / an install-time split, or an IFix hot-patch HTProtect sanctions), not a
     // byte-patch here. The harmless QueryAndroidPackState->onError(-15) retry loop is left running, as in emb22.
     //
-    // (emb-htA re-introduced emb23's QueryAndroidPackState->0 as an integrity CANARY to prove the managed defang
-    // silenced the tamper response; it did — the build reached home + firing range. The canary is a diagnostic,
-    // not a feature, and it regresses the ff_late PAD state, so emb-htC REMOVES it. With the detector libs now
-    // physically hollowed there is no CRC to trip anyway, so Game.Pad.*/HomeState are freely patchable again if a
-    // real ff_late lever is wanted later.)
+    // QueryAndroidPackState -> 0: NOT a diagnostic — it is the ff_late GAMEMODE-AVAILABILITY lever. Returning 0
+    // (= the pack state the flow treats as "no PAD fetch needed / ready") makes the extra gamemodes available;
+    // the real PAD value drives FakeAssetPackService.startDownload([ff_late]) and leaves the modes unavailable.
+    // emb-htA/B shipped it and the modes were reachable; emb-htC wrongly dropped it as "just a canary" and the
+    // device showed startDownload([ff_late]) + modes unavailable again — so it is restored here. It is now safe:
+    // the detector libs are physically hollow stubs, so there is no HTProtect CRC to trip on this (or any)
+    // Game.Pad.* byte-patch. (Decoded prologue 0xf81d0ffe; encrypted at rest, applied once decoded ~2 s in.)
+    { "QueryAndroidPackState->0 (ff_late gamemode availability)", 0x2FF8580ULL, 0xF81D0FFEu, 0 },
 };
 #define N_EARLY_STUBS ((int)(sizeof(EARLY_STUBS) / sizeof(EARLY_STUBS[0])))
 
