@@ -165,3 +165,28 @@ Risks / unknowns to validate on device:
 - Local-testing "updates not supported": the player must fully uninstall before reinstalling a new build.
 - HTProtect is expected to tolerate the manifest meta-data (signature stays our cert; no code CRC touched), but
   this is to be confirmed on device.
+
+## Breakthrough (2026-12-06): the player is on the no-PAD base; local-testing is buildable from our APKs
+
+Inspecting the APKs we already hold settled the picture:
+- `cnr-b01-base.apk`: `CustomAssetPacksData.json` lists `ff_late` as `DeliveryType:1` (InstallTime) with the 53
+  bundles, and `settings.json` keeps `m_ExtraInitializationData=[PlayAssetDeliveryInitialization]`.
+- `cnr-b02-base-nopad.apk`: both emptied (`{"Entries":[]}` and `[]`). **The player's uploaded
+  `CustomAssetPacksData.json` is empty → they run the no-PAD base.** With PAD init removed,
+  `PlayAssetDeliveryRuntimeData.Instance` is null.
+- Base Play Core version: `com.google.android.play.core.assetpacks.versionCode = 20300` (2.3.0) — new enough to
+  honour `local_testing_dir`. App is split-installed (`com.android.vending.splits.required=true`).
+
+Decisive gate detail (disasm 0x2FF9438): `QueryStateWhenPackPathExists` does `get_Instance(); cbz x0 -> return
+0 (Available)`. So on the no-PAD base, **any non-empty `GetAssetPackPath("ff_late")` yields Available(0)** and
+`ArePackBundlesReady`/the pack's bundle contents are never inspected. The 53 bundles already load from base's
+local catalog. Therefore a **minimal** ff_late pack (enough for Play Core local-testing to hand back a path) is
+sufficient; it need not carry the bundles.
+
+Plan (all buildable from the APKs we hold + the player's `CNR_FF_LATE`):
+1. `tools/pad/axml_inject.py` (verified): surgically add `<meta-data name=local_testing_dir value=local_testing>`
+   under `<application>` of the no-PAD base manifest (176-byte delta, all else byte-identical), re-sign base.
+2. Build an `ff_late` asset-pack split APK (the player's original phone copy of the pack is the ideal template).
+3. Install base+config with `install-multiple`; place the pack APK in
+   `/sdcard/Android/data/com.joydo.minestrikenew/files/local_testing/`.
+Still device-unverified: Play Core honouring local-testing here, and the exact pack-APK layout it accepts.
