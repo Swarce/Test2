@@ -85,6 +85,25 @@ static const cnr_patch_t PATCHES[] = {
     { "ActivityConfigManager::IsWeaponShowInStore",              0x30C1410ULL, 1 },
     { "ActivityConfigManager::IsItemShowInStore(str,Props,u32)", 0x30C1198ULL, 1 },
     { "ActivityConfigManager::IsItemShowInStore(str)",           0x30C1278ULL, 1 },
+    // Per-item-type store-visibility flags. The in-game gallery (WeaponEncyclopediaCtrl / Handbook) lists every
+    // item from client config; the shop hides a subset via these IsShowStore getters. Forcing them true makes
+    // the shop list everything the gallery shows. Items are real (gallery renders them with art/text), so no
+    // placeholder-NPE risk. Same Assembly-CSharp item-config region as the store patches above (not the
+    // HTProtect-protected PAD/flow code), so these patch cleanly. true => always shown in store.
+    { "GPSystemWeaponProps::isShowStore",     0x4258800ULL, 1 },
+    { "GPSystemWeaponSkin::IsShowStore",      0x425A108ULL, 1 },
+    { "GPWeaponInlayCard::IsShowStore",       0x425B18CULL, 1 },
+    { "ArmorItemInfo::IsShowStore",           0x4479A38ULL, 1 },
+    { "SkinItemInfo::IsShowStore",            0x347A318ULL, 1 },
+    { "BGFrameItemInfo::IsShowStore",         0x37BF7ECULL, 1 },
+    { "CharacterItemInfo::isShowStore",       0x37C12A0ULL, 1 },
+    { "DiveEffectItemInfo::isShowStore",      0x37C43A4ULL, 1 },
+    { "GliderItemInfo::isShowStore",          0x37C59D4ULL, 1 },
+    { "GuardItemInfo::isShowStore",           0x37C7000ULL, 1 },
+    { "KillIconItemInfo::IsShowStore",        0x37CC894ULL, 1 },
+    { "SprayItemInfo::IsShowStore",           0x37D3AF0ULL, 1 },
+    { "StrategyToolItemInfo::isShowStore",    0x37E1D88ULL, 1 },
+    { "WeaponDatas::IsShowStore",             0x38954ECULL, 1 },
 };
 #define N_PATCHES ((int)(sizeof(PATCHES) / sizeof(PATCHES[0])))
 

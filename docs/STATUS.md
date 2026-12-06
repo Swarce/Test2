@@ -446,3 +446,15 @@ a present, correctly-formed slice) — obfuscated, very deep, low expected payof
 (game boots; modes not truly unlocked) and pivoting to the shop. **User tip (high value): the in-game GALLERY
 lists every weapon and shop item, including items missing from the shop — use it as the source of truth for the
 "show everything in the shop" work (task #14).**
+
+**emb25 (2026-12-06): shop "show everything" (gallery-informed).**
+The in-game gallery (WeaponEncyclopediaCtrl + Handbook/Collection pages) proves the full item list is in client
+config; the shop hides a subset via per-item-type IsShowStore getters. emb25 adds 14 getter return-stubs (=>1)
+to the store-patch set so the shop lists everything the gallery does: GPSystemWeaponProps/GPSystemWeaponSkin/
+GPWeaponInlayCard/ArmorItemInfo/SkinItemInfo/BGFrameItemInfo/CharacterItemInfo/DiveEffectItemInfo/GliderItemInfo/
+GuardItemInfo/KillIconItemInfo/SprayItemInfo/StrategyToolItemInfo/WeaponDatas::(Is|is)ShowStore. All in the
+Assembly-CSharp item-config region (0x347xxxx/0x37Bxxxx/0x425xxxx/0x447xxxx/0x389xxxx) — not HTProtect-protected,
+so they patch cleanly like the existing 4 store patches. Only libcnrboot.so changed vs emb22; apksigner PASS,
+cert bfa12fc0…c43928. Risk if a getter was inlined at the list-builder call site: that item type won't change
+and the fix moves to the store-list filter. Buyability of newly-shown items is a separate later step. Works on
+either base (config is base-agnostic).
