@@ -2,7 +2,8 @@
 //
 // The patcher adds this library to the arm64 split and injects a DT_NEEDED for it into an early-loaded
 // library (libmain.so), so the dynamic linker brings it in at process start. Its ELF constructor runs on
-// load and spawns two background threads:
+// load and spawns three background threads (the third, the sign-in gate patch, is described above
+// GATE_PATCHES below):
 //
 //   1. the server thread: dlopen("libcnrsrv.so") and call cnr_start() — the NativeAOT in-APK server
 //      (device-confirmed in docs/design/embedded-server.md, "Device run 1").
@@ -27,9 +28,12 @@
 // recovered from the method map; they are not game code, only addresses. They must be re-derived for any
 // other build. No game file, asset, or key lives here or anywhere in the repo.
 
+#define _GNU_SOURCE // process_vm_readv
 #include <android/log.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <stdio.h>
+#include <sys/uio.h>
 #include <pthread.h>
 #include <unistd.h>
 #include <stdint.h>
@@ -106,6 +110,128 @@ static int write_stub(uintptr_t addr, int ret_val) {
     return 0;
 }
 
+// ---- client patch: the sign-in "extra files" gate ----------------------------------------------
+//
+// During sign-in, SignInLoadingWindow's ResouceDownload step calls ResourceCheckManager.ReqDownloadFiles ->
+// ExtraFileInitialize -> BytesStorageService.TryInitialize (the player's cloud-saved UGC content). Offline that
+// init fails, and the callback goes to ResourceCheckManager.OnExtraFileInitializeError, which reports two
+// login_progress steps and broadcasts eGameEvent_MessageEnter with an error box; its button runs
+// BackToSignInTypeWindow (exit loading, enter the sign-in screen). That is the "tap, tap, logged in again"
+// loop of emb11/emb12: both device logs show the two login_progress events 1 ms apart right before it.
+//
+// The success path ends (after downloading the player's own files, of which an offline player has none) in
+// ResourceCheckManager.OnDownloadSelfShareFilesCompleted, which broadcasts eGameEvent_LoginResouceDownloadCompelete;
+// SignInLoadingWindow listens for it and continues (ResouceDownloadCompelete -> CheckTempUGCFile -> ... ->
+// SignInCompelete -> home). So we replace the first instruction of OnExtraFileInitializeError with a tail
+// branch to OnDownloadSelfShareFilesCompleted: "nothing to download" instead of "error, back to sign-in".
+// Both are static, argument-less methods, so the tail call needs no register setup.
+//
+// Timing: this gate fires ~6 s after launch, before the 8 s settle of the store patches, so it is applied by
+// its own thread as soon as both methods' first words read back as their decoded prologues (HTProtect
+// decrypts the code segment at runtime; the expected words come from the runtime dump and match the "was"
+// words the device logged for the store patches). Reads never fault: see read_word.
+typedef struct {
+    const char *name;
+    uint64_t rva;        // method whose entry we overwrite
+    uint32_t expect;     // its decoded first word
+    uint64_t target_rva; // where it should go instead
+    uint32_t target_expect;
+} cnr_branch_patch_t;
+
+static const cnr_branch_patch_t GATE_PATCHES[] = {
+    { "ResourceCheckManager::OnExtraFileInitializeError -> OnDownloadSelfShareFilesCompleted",
+      0x345FA34ULL, 0xD10143FFu /* sub sp,sp,#0x50 */,
+      0x3460B78ULL, 0xA9BF4FFEu /* stp x30,x19,[sp,#-0x10]! */ },
+};
+#define N_GATE_PATCHES ((int)(sizeof(GATE_PATCHES) / sizeof(GATE_PATCHES[0])))
+
+// Read one code word without risking a fault on a page HTProtect has not made readable yet.
+// 1) process_vm_readv on our own pid: the kernel returns EFAULT instead of faulting.
+// 2) If that syscall is refused (seccomp/SELinux), read directly, but only when /proc/self/maps lists the
+//    word's mapping as readable. (/proc/self/mem is NOT usable: SELinux denies an app opening it, errno 13,
+//    as the emb13 device run showed.)
+static int g_vm_readv_ok = 1;
+
+static int mapping_readable(uintptr_t addr) {
+    FILE *f = fopen("/proc/self/maps", "re");
+    if (!f) return 0;
+    char line[512];
+    int ok = 0;
+    while (fgets(line, sizeof(line), f)) {
+        unsigned long lo, hi;
+        char perms[8] = {0};
+        if (sscanf(line, "%lx-%lx %7s", &lo, &hi, perms) != 3) continue;
+        if (addr >= lo && addr + 4 <= hi) { ok = perms[0] == 'r'; break; }
+    }
+    fclose(f);
+    return ok;
+}
+
+static int read_word(uintptr_t addr, uint32_t *out) {
+    if (g_vm_readv_ok) {
+        struct iovec local = { out, sizeof(*out) }, remote = { (void *)addr, sizeof(*out) };
+        ssize_t n = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
+        if (n == (ssize_t)sizeof(*out)) return 0;
+        if (n < 0 && errno == EFAULT) return -1; // not readable yet: try again later
+        LOGW("gate: process_vm_readv unavailable (errno=%d); falling back to maps-checked reads", errno);
+        g_vm_readv_ok = 0;
+    }
+    if (!mapping_readable(addr)) return -1;
+    *out = *(volatile uint32_t *)addr;
+    return 0;
+}
+
+static int write_word(uintptr_t addr, uint32_t insn) {
+    long ps = sysconf(_SC_PAGESIZE);
+    uintptr_t page = addr & ~((uintptr_t)ps - 1);
+    size_t span = (addr + sizeof(insn)) - page;
+    // Same rule as write_stub: R+W+X in one call, never drop EXEC.
+    if (mprotect((void *)page, span, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return -errno;
+    __atomic_store_n((uint32_t *)addr, insn, __ATOMIC_SEQ_CST); // one aligned word: old or new, never torn
+    __builtin___clear_cache((char *)addr, (char *)addr + sizeof(insn));
+    return 0;
+}
+
+static void *gate_thread(void *_unused) {
+    (void)_unused;
+    for (int i = 0; i < 2000 && g_il2cpp_base == 0; i++) { // up to ~20 s
+        dl_iterate_phdr(find_il2cpp_cb, 0);
+        if (g_il2cpp_base) break;
+        usleep(10 * 1000);
+    }
+    if (g_il2cpp_base == 0) { LOGE("gate: libil2cpp.so not found; sign-in gate patch skipped"); return 0; }
+
+    int done[N_GATE_PATCHES];
+    memset(done, 0, sizeof(done));
+    int left = N_GATE_PATCHES;
+    for (int tick = 0; tick < 3000 && left > 0; tick++) { // poll every 10 ms, up to ~30 s
+        for (int i = 0; i < N_GATE_PATCHES; i++) {
+            if (done[i]) continue;
+            const cnr_branch_patch_t *p = &GATE_PATCHES[i];
+            uintptr_t at = g_il2cpp_base + p->rva, to = g_il2cpp_base + p->target_rva;
+            uint32_t w = 0, tw = 0;
+            if (read_word(at, &w) != 0 || read_word(to, &tw) != 0) continue;
+            if (w != p->expect || tw != p->target_expect) continue; // not decoded yet (or a different build)
+            uint32_t insn = cnr_encode_branch(at, to);
+            if (insn == 0) { LOGE("gate: %s not encodable", p->name); done[i] = 1; left--; continue; }
+            int rc = write_word(at, insn);
+            if (rc == 0) LOGI("gate: %s @%p b=%08x (was %08x) after %d ms", p->name, (void *)at, insn, w, tick * 10);
+            else         LOGW("gate: %s @%p FAILED (mprotect errno=%d)", p->name, (void *)at, -rc);
+            done[i] = 1; left--;
+        }
+        if (left > 0) usleep(10 * 1000);
+    }
+    for (int i = 0; i < N_GATE_PATCHES; i++) {
+        if (done[i]) continue;
+        uint32_t w = 0, tw = 0;
+        read_word(g_il2cpp_base + GATE_PATCHES[i].rva, &w);
+        read_word(g_il2cpp_base + GATE_PATCHES[i].target_rva, &tw);
+        LOGW("gate: %s NOT applied: first words %08x/%08x, expected %08x/%08x",
+             GATE_PATCHES[i].name, w, tw, GATE_PATCHES[i].expect, GATE_PATCHES[i].target_expect);
+    }
+    return 0;
+}
+
 static void *patch_thread(void *_unused) {
     (void)_unused;
     // Wait for libil2cpp.so to be mapped. HTProtect decodes the code segment around load; we additionally
@@ -141,4 +267,5 @@ static void cnr_boot_init(void) {
     pthread_t t;
     pthread_create(&t, 0, server_thread, 0);
     pthread_create(&t, 0, patch_thread, 0);
+    pthread_create(&t, 0, gate_thread, 0);
 }

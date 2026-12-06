@@ -245,3 +245,68 @@ Config split re-cut and re-signed (same cert `bfa12fc0…3928`, base unchanged, 
 clear the lobby "network error"; to be confirmed on a device.** If it persists, the task-list and
 server-notify pushes are next (their payloads are game content and need a one-off capture of the real
 server's `onRemoteMethodCall(506)` bytes to replay).
+
+### Device run (emb12, 2026-12-05): guild-init works; the tap-through loop is a separate sign-in gate
+
+The guild-init push is **correct and accepted on device.** The server log shows
+`-> onEnterGuildResult(result=-105 no-guild) eid=1 — guild-init released`, and the client-side Frida trace
+shows it dispatch cleanly: `Avatar::onEnterGuildResult(-105, 0)` → `SocialService::OnEnterGuildResult(-105)`
+→ `set_CurGuildInitState`. The GOOD (real-server) trace fires the **identical** call, so the mechanism, the
+alias and the `-105` result code are all right.
+
+**The tap-through loop is not caused by guild-init.** About a second after baseapp login, the client puts up a
+screen the player taps, then a second one; the second tap logs in again (`ViewPostIme pointer 0/1` in logcat,
+then `account/ReqLogin` 60 ms later). The emb11 device log (no guild push) shows **the same loop with the same
+timing**, so it was there before; emb12 only made it the first thing seen. Nothing fails on the wire: login
+succeeds every cycle (`LoginCallBack` state `1` = success), all post-login HTTP calls get `200`, and the client
+makes no KBE base call in that window.
+
+**What it is (static analysis, both device logs agree).** The sign-in pipeline (`SignInLoadingWindow`) runs
+`ResouceDownload` → `ResourceCheckManager.ReqDownloadFiles` → `ExtraFileInitialize` →
+`BytesStorageService.TryInitialize` (the player's cloud-saved UGC content). Offline that init reports failure
+without any request reaching our server, and its callback goes to `ResourceCheckManager.OnExtraFileInitializeError`:
+
+```
+OnExtraFileInitializeError:
+  DataReport.LoginProgress(0x18); DataReport.LoginProgress(0x1a)   <- the two login_progress events 1 ms apart
+  Broadcast(eGameEvent_MessageEnter, MessageInfo{..., ok = BackToSignInTypeWindow})   <- tap 1
+BackToSignInTypeWindow:
+  SignInLoadingCtrl.Exit(); SignInTypeCtrl.Enter()                  <- sign-in screen, tap 2 = log in again
+```
+
+The device logs show exactly that signature: a pair of `login_progress` events in the same millisecond
+(emb11 973.290/973.290, emb12 570.631/570.632, and again after each re-login), then the two taps. The success
+path, which has nothing to download for an offline player, ends in
+`ResourceCheckManager.OnDownloadSelfShareFilesCompleted` → `Broadcast(eGameEvent_LoginResouceDownloadCompelete)`.
+`SignInLoadingWindow` listens for that event and goes on to `ResouceDownloadCompelete` → `CheckTempUGCFile` → … →
+`SignInCompelete` → home.
+
+The real server also streams `UgcService::OnServerNotify`, `BattlePassService::OnConfigChangeNotified` and
+`TaskService::OnTasksNotified` during enter-world, which ours does not. They are game content and stay a
+separate, later question; the sign-in gate above stops the player before any of it would matter.
+
+### emb13 (2026-12-06): client-side sign-in gate stub (player's choice)
+
+`libcnrboot.so` overwrites the first instruction of `ResourceCheckManager.OnExtraFileInitializeError`
+(RVA `0x345FA34`) with `b OnDownloadSelfShareFilesCompleted` (RVA `0x3460B78`, encoded `14000451`). Both are
+static and take no arguments, so the tail call needs no register setup. "Error, back to sign-in" becomes
+"nothing to download, continue". The error fires about 6 s after launch, before the store patches' 8 s settle,
+so it gets its own thread. That thread polls (5 ms, up to 30 s) until both methods' first words read back as
+their decoded prologues (`d10143ff` / `a9bf4ffe`, from the runtime dump, which matches the "was" words the
+device logged for the store patches), then writes the word with the same single RWX `mprotect`. Reads never
+fault: `process_vm_readv` on our own pid (EFAULT, not SIGSEGV, on an unreadable page), falling back to a direct
+read only when `/proc/self/maps` lists the page readable. Logcat tag
+`CNRBOOT` logs `gate: … b=14000451 (was d10143ff) after N ms`, or `NOT applied` with the words it saw.
+
+Config split re-cut from emb12, with only `lib/arm64-v8a/libcnrboot.so` replaced, and re-signed (same cert
+`bfa12fc0…3928`). **Expected: the sign-in finishes and reaches the hall without the tap-through loop. To be
+confirmed on a device.** If the player's (empty) cloud storage is needed later, for example by UGC screens,
+those screens may show their own error; the lobby itself does not depend on it.
+
+**Device run (emb13, 2026-12-06): gate patch skipped.** The first emb13 read the code words through
+`/proc/self/mem`, and the device refused the open: `gate: open /proc/self/mem failed errno=13; sign-in gate
+patch skipped`. The loop was unchanged: the error pair at 481.485/481.888, then two taps. The store patches still
+applied at +8 s. Most likely the protector marks the process non-dumpable, which makes `/proc/self/mem`
+root-owned. **emb13b** reads with `process_vm_readv` instead; same-process access is always allowed there, and
+the syscall is in Android's app seccomp allowlist. Only `libcnrboot.so` changed. **Expected: `gate: … b=14000451`
+in logcat within the first seconds, and no tap-through loop; to be confirmed on a device.**

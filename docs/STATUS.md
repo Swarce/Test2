@@ -158,3 +158,21 @@ Config split re-cut and re-signed (same cert, base unchanged — installs over e
 changed, `libcnrboot.so` and every other entry byte-identical to emb11. **Expected to clear the lobby network
 error; to be confirmed on the next device run.** If it persists, the next step is to push the task-list and
 server-notify entity calls the same way (their payloads need a one-off capture of the real server's bytes).
+
+**emb12 device result (2026-12-05):** guild-init is **confirmed working**: the client accepts the push
+(`onEnterGuildResult(-105)` → `OnEnterGuildResult` → `set_CurGuildInitState`), and the real server sends the
+identical call. The tap-through loop seen right after login (a screen to tap, then a second tap that logs in
+again) is **not** caused by it: emb11 shows the same loop. Static analysis names it: offline,
+`BytesStorageService.TryInitialize` (cloud-saved UGC) fails during sign-in, and
+`ResourceCheckManager.OnExtraFileInitializeError` shows an error box whose button goes back to the sign-in
+screen. The device logs carry its signature (two `login_progress` events in the same millisecond, then two taps).
+
+**emb13 (2026-12-06):** `libcnrboot.so` tail-branches `OnExtraFileInitializeError` to the success path's last
+step (`OnDownloadSelfShareFilesCompleted`, which broadcasts "resource download complete"), applied as soon as
+the code is decoded. Only `libcnrboot.so` changed in the config split; same cert. **Expected: sign-in reaches
+the hall with no tap-through loop; to be confirmed on a device.** Details in `docs/design/embedded-server.md`.
+
+**emb13 device result (2026-12-06):** the gate patch did not apply. The device refused opening `/proc/self/mem`
+(errno 13), so the loop was unchanged. **emb13b** reads the code words with `process_vm_readv` instead.
+Expected: the patch applies (`gate: … b=14000451` in logcat) and sign-in reaches the hall; to be confirmed on a
+device.
