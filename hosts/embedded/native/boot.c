@@ -42,6 +42,7 @@
 #include <link.h>
 #include <elf.h>
 #include <signal.h>
+#include <ucontext.h>
 #include "stub.h"
 
 #define TAG "CNRBOOT"
@@ -327,6 +328,66 @@ static void *patch_thread(void *_unused) {
     return 0;
 }
 
+// ---- crash reporter (diagnostic) ---------------------------------------------------------------
+//
+// The device capture is uid-filtered to the app, so a native SIGSEGV leaves NO visible trace (the tombstone
+// is written by debuggerd/tombstoned under another uid, and am_kill/am_proc_died come from system_server).
+// That means every "instant vanish, no onDestroy" could be either a native anti-tamper kill OR an ordinary
+// native crash (e.g. tapping a store item whose asset is in the still-unresolved ff_late pack). We install
+// our own handlers for the catchable fatal signals and log the signal, fault address, PC/LR and the library
+// each lies in (dladdr) to tag CNRBOOT — which the player's app-scoped capture DOES record — then chain to
+// the previous handler so the process dies exactly as it would have. If a run ends with a CNRBOOT CRASH line
+// => native crash (we get the site); if it ends with no such line and no `guard: swallowed` => the kill is a
+// raw syscall (seccomp fallback). This is diagnostic only; it changes no game behaviour.
+static struct sigaction g_old_sa[65];
+static volatile int g_in_crash;
+
+static void hexcat(char *buf, size_t *o, size_t cap, const char *label, unsigned long v) {
+    static const char H[] = "0123456789abcdef";
+    for (const char *p = label; *p && *o < cap - 1; p++) buf[(*o)++] = *p;
+    if (*o < cap - 3) { buf[(*o)++]='0'; buf[(*o)++]='x'; }
+    char tmp[16]; int n=0; if (!v) tmp[n++]='0'; while (v && n<16){ tmp[n++]=H[v&0xf]; v>>=4; }
+    while (n>0 && *o<cap-1) buf[(*o)++]=tmp[--n];
+    if (*o<cap-1) buf[(*o)++]=' ';
+}
+
+static void crash_handler(int sig, siginfo_t *si, void *uc_) {
+    char buf[256]; size_t o=0;
+    const char *t="CRASH "; for (const char *p=t;*p;p++) buf[o++]=*p;
+    hexcat(buf,&o,sizeof buf,"sig=",(unsigned long)sig);
+    hexcat(buf,&o,sizeof buf,"code=",(unsigned long)si->si_code);
+    hexcat(buf,&o,sizeof buf,"fault=",(unsigned long)si->si_addr);
+    unsigned long pc=0, lr=0, sp=0;
+    ucontext_t *uc=(ucontext_t*)uc_;
+    if (uc){ pc=uc->uc_mcontext.pc; lr=uc->uc_mcontext.regs[30]; sp=uc->uc_mcontext.sp; }
+    hexcat(buf,&o,sizeof buf,"pc=",pc);
+    hexcat(buf,&o,sizeof buf,"lr=",lr);
+    hexcat(buf,&o,sizeof buf,"sp=",sp);
+    buf[o]=0;
+    __android_log_write(ANDROID_LOG_ERROR, TAG, buf);
+    if (!g_in_crash) { // dladdr is not async-signal-safe; attempt once, guarded
+        g_in_crash=1;
+        Dl_info di;
+        if (pc && dladdr((void*)pc,&di) && di.dli_fname)
+            LOGE("CRASH pc in %s +0x%lx", di.dli_fname, (unsigned long)(pc-(uintptr_t)di.dli_fbase));
+        if (lr && dladdr((void*)lr,&di) && di.dli_fname)
+            LOGE("CRASH lr in %s +0x%lx", di.dli_fname, (unsigned long)(lr-(uintptr_t)di.dli_fbase));
+    }
+    // chain to the previous handler so death is unchanged
+    struct sigaction *old = (sig>=0 && sig<65) ? &g_old_sa[sig] : 0;
+    if (old && (old->sa_flags & SA_SIGINFO) && old->sa_sigaction) old->sa_sigaction(sig,si,uc_);
+    else if (old && old->sa_handler && old->sa_handler!=SIG_DFL && old->sa_handler!=SIG_IGN) old->sa_handler(sig);
+    else { sigaction(sig, old, 0); /* restore default; returning re-executes faulting insn -> natural death */ }
+}
+
+static void install_crash_reporter(void) {
+    int sigs[]={SIGSEGV,SIGBUS,SIGILL,SIGABRT,SIGFPE,SIGTRAP,SIGSYS};
+    struct sigaction sa; memset(&sa,0,sizeof sa);
+    sa.sa_sigaction=crash_handler; sa.sa_flags=SA_SIGINFO|SA_ONSTACK; sigemptyset(&sa.sa_mask);
+    for (unsigned i=0;i<sizeof(sigs)/sizeof(sigs[0]);i++) sigaction(sigs[i], &sa, &g_old_sa[sigs[i]]);
+    LOGI("crash reporter installed (SIGSEGV/BUS/ILL/ABRT/FPE/TRAP/SYS)");
+}
+
 // ---- native anti-enforcement: neutralise the protection stack's process-kill primitives ---------
 //
 // With every C# self-exit path stubbed (Application.Quit + the ACTk managers), the emb16 device run still
@@ -461,6 +522,7 @@ static void *guard_thread(void *_unused) {
     // the pass is idempotent and also re-applies if a protector restores its own GOT.
     for (int tick = 0; tick < 400; tick++) {
         dl_iterate_phdr(guard_cb, 0);
+        if (tick % 30 == 0) LOGI("guard: alive t=%ds", tick/10);
         usleep(100 * 1000);
     }
     return 0;
@@ -469,6 +531,7 @@ static void *guard_thread(void *_unused) {
 __attribute__((constructor))
 static void cnr_boot_init(void) {
     LOGI("constructor; pid=%d spawning boot threads", getpid());
+    install_crash_reporter();
     pthread_t t;
     pthread_create(&t, 0, guard_thread, 0);
     pthread_create(&t, 0, server_thread, 0);
