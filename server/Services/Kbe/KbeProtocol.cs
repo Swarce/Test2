@@ -21,6 +21,14 @@ public static class KbeMsg
     public const ushort Baseapp_importClientMessages = 207;
     public const ushort Baseapp_importClientEntityDef = 208;
     public const ushort Base_onRemoteMethodCall = 301;      // client -> base entity method call (reqBuy*, etc.)
+    // The client also calls base methods through the "optimized" entity-message id (302). On this build it
+    // carries the same int32 entityID + uint16 methodUtype + args layout as 301 — e.g. once in the hall the
+    // client periodically reports its version ("CNRFPS_v18.6.0") as a base method call over 302. We frame and
+    // dispatch it exactly like 301; an unmodelled method (the version report) is logged and ignored, and the
+    // connection stays up. Before this was registered, 302 fell through to the unknown-id branch and the server
+    // closed the socket, which the client answered with data_server_reconnect — a ~3 s reconnect loop in the
+    // hall (device-seen in the emb13b log). See docs/research/04-kbengine.md.
+    public const ushort Base_onRemoteMethodCallOptimized = 302;
 
     // server -> client (engine fixed defaults)
     public const ushort Client_onLoginSuccessfully = 502;
@@ -60,6 +68,7 @@ public static class KbeMsg
         // Base::onRemoteMethodCall carries int32 entityID + uint16 methodID + the serialized args, so its body
         // is variable-length (a uint16 length follows the id, like every other variable message here).
         [Base_onRemoteMethodCall] = -1,
+        [Base_onRemoteMethodCallOptimized] = -1,
     };
 
     /// <summary>Client_onHelloCB(521): serverVer, scriptVer, protocolMD5, entitydefMD5, int32 componentType.</summary>

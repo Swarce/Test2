@@ -259,6 +259,7 @@ public sealed class KbeListener : IAsyncDisposable
                 await SendBare(conn, s, KbeMsg.Client_onAppActiveTickCB);
                 return true;
             case KbeMsg.Base_onRemoteMethodCall:
+            case KbeMsg.Base_onRemoteMethodCallOptimized:
             {
                 // A base entity method call from the client: int32 entityID, uint16 methodUtype, then the args.
                 // We answer the store "buy" requests so the player can spend the (effectively infinite) currency

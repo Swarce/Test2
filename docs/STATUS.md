@@ -176,3 +176,12 @@ the hall with no tap-through loop; to be confirmed on a device.** Details in `do
 (errno 13), so the loop was unchanged. **emb13b** reads the code words with `process_vm_readv` instead.
 Expected: the patch applies (`gate: … b=14000451` in logcat) and sign-in reaches the hall; to be confirmed on a
 device.
+
+**emb13b device result (2026-12-06):** the sign-in gate **worked** (`gate: … b=14000451 … after 0 ms`) and
+the client reached the hall (Lv.100, both currencies at 2,000,000,000, store patches applied). But in the hall
+the client periodically calls a base method over KBE message id **302** (an "optimized" onRemoteMethodCall; it
+reports its version, `CNRFPS_v18.6.0`). The server didn't know 302, so it **closed the socket**; the client
+answered with `data_server_reconnect` and looped every ~3 s (the offline/wifi icon). **emb14** registers 302
+with the same framing as 301 and routes it through the same handler, so the version report is logged and
+ignored and the connection stays up. Rebuilt `libcnrsrv.so` + emb13b `libcnrboot.so`; same cert. Expected: the
+hall stays connected; to be confirmed on a device.

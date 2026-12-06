@@ -454,3 +454,19 @@ framed (an empty dict = all zeros / empty UNICODEs) to keep the stream aligned.
 list / server-notify pushes are the next candidates; their payloads are game content (a 257-task list, config
 blobs), so they need a one-off capture of the real server's `onRemoteMethodCall(506)` bytes to replay, rather
 than a static reconstruction like guild-init.
+
+
+## Base method calls arrive over two ids: 301 and 302 (device, emb13b)
+
+The client calls base-entity methods through **two** message ids, not one:
+
+- `Base_onRemoteMethodCall` (301) — the full form we already handle (the `reqBuy*` family).
+- `Base_onRemoteMethodCallOptimized` (302) — KBEngine's "optimized" entity-message id. On this build it
+  carries the **same** `int32 entityID + uint16 methodUtype + args` layout as 301. Once in the hall the client
+  sends, over 302, a base method call (utype 5) whose arg is its version string `CNRFPS_v18.6.0`, repeated
+  periodically.
+
+Both are framed with a `uint16` length after the id and dispatched the same way. An unmodelled method (the
+version report) is logged and ignored; the connection must stay up. The emb13b device log shows what happens
+otherwise: 302 fell through to the unknown-id branch, the server closed the socket, and the client reconnected
+every ~3 s (`data_server_reconnect`), which reads on screen as the hall going offline. Fixed in emb14.
