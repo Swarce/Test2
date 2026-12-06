@@ -95,3 +95,37 @@ emb16. Xrefs: `FetchAndroidPackAsync` is called from `EnsureLateSharedAsync`/`En
 the process ends with that second sequence's last `onError(-15)`. The retry loop itself is tolerated; the exit
 is a `Application.Quit()` (see STATUS emb16), now stubbed. Making `ff_late` resolve from the APK remains open.
 
+
+## ff_late resolution path, fully traced (why it can't be a runtime .so patch)
+
+Disassembly of `AddressablesPlayAssetDelivery.PlayAssetDeliveryRuntimeData` (runtime-decoded dump,
+`AddressablesExtends.Runtime`) settles how an `ff_late` bundle is located at load time:
+
+- `PlayAssetDeliveryAssetBundleProvider::LoadFromAssetPack(ProvideHandle)` (+0x25c) and
+  `PlayAssetDeliveryRuntimeBootstrap::AppBundleTransformFunc(IResourceLocation)` (+0x320) both call
+  `ResolveBundleFilePath(pack, bundle)` (RVA 0x2CF5714).
+- `ResolveBundleFilePath` is entirely `System.IO.File.Exists`-gated: cached path → `File.Exists` →
+  `TryRegisterPackPathFromDevice` → `TryFindBundleUnderPack` → `RefreshDownloadedPackPath` →
+  `TryFindBundleUnderPack`.
+- `TryRegisterPackPathFromDevice` (0x2CF9024) chokes on one call:
+  `UnityEngine.Android.AndroidAssetPacks::GetAssetPackPath("ff_late")` (0x6C7B6EC, **cleartext**). On a
+  sideloaded app Play returns empty → `TrySetDownloadedPackPath` is never called → the pack-path dict stays
+  empty → every downstream lookup fails → `ArePackBundlesReady`→false → `MakePackNotReadyPath` → the
+  `startDownload([ff_late]) → onError(-15)` loop.
+- `TryFindBundleUnderPack` (0x2CF91F0) builds candidates with `System.IO.Path.Combine` and tests them with
+  `System.IO.File.Exists`. **It only finds loose files on disk.** The sole APK-zip reader in the layer,
+  `TryReadFromApk` (0x2CF7E0C) ← `TryReadCustomAssetPacksDataSync`, is used only to read the
+  `CustomAssetPacksData.json` metadata, never the bundles.
+
+Consequence: forcing `GetAssetPackPath` (or `ArePackBundlesReady`, or the transform) to a "ready" value does
+**not** make the bundles load, because the provider re-resolves every bundle through `File.Exists`, and the 53
+`ff_late` bundles are zip entries inside `base.apk` (`assets/aa/Android/*.bundle`), not loose files. The PAD
+provider cannot load a bundle from inside the APK. So **ff_late is not fixable from `libcnrboot.so`.**
+
+The clean fix is a **build-time catalog rewrite in the patcher** (needs the local APK via `CNR_XAPK`):
+repoint the 53 `ff_late` bundle locations in the Addressables catalog from `PlayAssetDeliveryAssetBundleProvider`
+(PAD/loose-file) to the normal `AssetBundleProvider` with their in-APK `jar:file://…/base.apk!/assets/aa/Android/<name>.bundle`
+InternalIds — i.e. exactly how the other 118 bundles already load from inside the APK. That also removes the
+`startDownload`/`onError(-15)` loop at its source, since the lobby's `GetAssetPackPath("ff_late")` probe is only
+consulted for PAD-provided bundles. (A runtime-only fallback, if the catalog rewrite is undesirable, is to merely
+silence the lobby download-retry loop; it leaves any ff_late-gated content absent.)
