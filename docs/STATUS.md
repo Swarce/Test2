@@ -602,3 +602,18 @@ Acceptance: buy a weapon, relog without clearing data, weapon persists. Server l
 (still reply 200, no persist): ItemGroup/SpecialStoreItem/GuildItem/LimitedPurchase — follow-up once their
 AvatarData field mapping is confirmed. In-session display relies on the client's own self-add (confirmed); this
 fix guarantees persistence across relogin. Delivered; awaiting device.
+
+**embINV2 (2026-12-06): inventory now DISPLAYS owned items (grade fix).** embINV persisted + delivered the
+inventory but items still didn't show. Cause (disasm-confirmed): AvatarData.systemWeapons values were sent with
+grade=GradeType.Grade_Empty(0); the warehouse/inventory treats an Empty-grade weapon as not-owned and hides it.
+The client's own onBuySystemWeaponResult avoids this by setting grade=GetSystemWeaponProps(id).defaultGrade and
+level=GetSystemWeaponMinLv(id); the login AvatarData-load path does NOT fix it up, so the server must send the
+real values. Fix: AvatarDataBuilder stamps each owned weapon with (defaultGrade, minLevel) from the game's
+system_weapon config. That config is extracted from the player's own copy by tools/gen_weapon_grades.py (reads
+the configs Unity bundle via UnityPy, hand-parses SystemWeaponProps id=1/lvInfos=4/defaultGrade=15) into the
+git-ignored server/Services/Kbe/WeaponGrades.g.cs (615 weapons); WeaponGrades.cs provides a Grade_D/level-1
+fallback so a plain checkout builds and an unknown id is never hidden. Generation wired into build-srv.sh.
+Distribution of real grades: mostly Grade_S (410/615) — so the earlier Grade_D guess would have been wrong;
+minLv is 7 for 385 weapons. Encoder tests updated for the {grade,level} map value (83 pass, 2 skipped). Only
+libcnrsrv.so changed vs embINV; apksigner PASS, cert bfa12fc0…c43928. Delivered; awaiting device. Skins/armor/
+weaponSkins/texturePkgs are plain id lists (no grade) so they were never affected; weaponEffects likewise.
