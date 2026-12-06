@@ -155,3 +155,31 @@ protected set. So HTProtect's integrity coverage is targeted at the anti-piracy-
 licensing state + scene-flow), not the whole image. Implication: anything that must change Game.Pad.* or
 HomeState behaviour has to go through a non-patch route (install-time pack provisioning so GetAssetPackPath
 returns a real path, or an IFix hot-patch, which HTProtect sanctions), never a byte-patch in libcnrboot.
+
+## Anti-tamper removal plan (next focus, scoped 2026-12-06)
+
+Directive: after the shop, solely focus on stubbing/no-op'ing everything needed to REMOVE the anti-tamper
+protections (not just work around them with seccomp/GOT-shims/timing). Payoff: once HTProtect's CRC/integrity
+is dead, the ff_late PAD methods (research/05) become directly patchable and the late-seccomp anti-kill can be
+dropped.
+
+Protection libraries shipped in the config split (all arm64), loaded via JNI System.loadLibrary (NOT DT_NEEDED
+on libmain; libmain only needs libcnrboot + libc/m/dl/log):
+- libhtp2cppdecode.so (10 KB, export JNI_OnLoad only): the IL2CPP code decryptor. **LOAD-BEARING — keep.**
+- libNetHTProtect.so (5.7 MB): core NetEase anti-tamper — CRC (Crc64GenerateTable), ptrace anti-debug,
+  /proc/self/maps watch, dlopen/dlsym hooks, the raw-syscall kill. Primary target.
+- libpglarmor.so + libbuffer_pgl.so + libfile_lock_pgl.so: PGL armor layer.
+- libhtpseek.so, libhtpcrash.so, libhtpcrash_dumper.so: HTProtect crash/seek stack.
+- libnms.so: NetEase security (NMS).
+- libapminsighta.so / libapminsightb.so: APM telemetry (phone-home; already dropped at network).
+
+Approach (to execute after shop):
+1. Determine whether libNetHTProtect is required for decode or only for detection (decode is libhtp2cppdecode's
+   JNI_OnLoad; confirm the dependency so we keep decode working).
+2. Neutralize each non-decode lib's JNI_OnLoad / init / detection / CRC / kill — via libcnrboot: intercept the
+   JNI loadLibrary path or each lib's init, and stub the detection/CRC/kill entry points, leaving decode intact.
+3. Critical gate: after neutralization, il2cpp must still decrypt and the game must run. If decode breaks, back
+   off that lib.
+4. Once HTProtect CRC is confirmed dead on-device: make the ff_late PAD methods patchable again and remove the
+   late-seccomp workaround.
+This is a multi-build effort; libhtp2cppdecode stays, everything else is a removal candidate.
