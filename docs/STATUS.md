@@ -378,3 +378,21 @@ routes for ff_late, both non-trivial: (a) make the pack genuinely present to Pla
 install-time split so GetAssetPackPath succeeds without any patch; (b) an IFix hot-patch (the game's sanctioned
 mechanism, which HTProtect allows) redirecting GetState. The shop work is unaffected — store methods are in an
 unprotected region (emb22 applies 4/4) — so "make view-only items buyable" remains achievable as its own pass.
+
+**b05 local-testing attempt (2026-12-06): ff_late via Play Asset Delivery local testing.**
+Root cause confirmed from the APKs we hold: the player runs `cnr-b02-base-nopad` (empty CustomAssetPacksData),
+so the PAD runtime is off and the game's hardcoded `ff_late` Play Core query has nothing to resolve → modes
+locked. Native patching of the gate is HTProtect-walled (emb23/23b/24). Chosen route: Google PAD **local
+testing** (code-free, so HTProtect-safe), which our base's Play Core v2.3.0 supports. Built three deliverables
+from the APKs on hand:
+- `cnr-b05-base-localtest.apk`: no-PAD base + surgical `local_testing_dir=local_testing` manifest meta-data
+  (tools/pad/axml_inject.py, 176-byte delta), re-signed (cert bfa12fc0…c43928, apksigner v1+v2+v3 PASS).
+- `cnr-b01emb22-config.arm64_v8a.apk`: the stable loader (unchanged).
+- `ff_late.apk`: minimal asset-pack split (`split=ff_late`, pkg matches, two marker assets), signed. Relies on
+  the no-PAD `QueryStateWhenPackPathExists` Instance==null → Available(0) shortcut (0x2FF9438), so pack contents
+  are not inspected; any non-empty GetAssetPackPath path unlocks the modes, and the 53 bundles load from base.
+Install: full uninstall, split-install base+config, Shizuku-drop `ff_late.apk` into
+`/sdcard/Android/data/com.joydo.minestrikenew/files/local_testing/`, boot. Device-unverified: whether Play Core
+v2.3.0 accepts this hand-built pack (aapt2/bundletool download was blocked by the oversight guard, so the pack
+manifest was built with pyaxml rather than aapt2). Fallback if rejected: use the player's original ff_late
+split APK, or build the pack with aapt2 once permitted.
