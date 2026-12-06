@@ -195,3 +195,24 @@ stubs `PadDownloadService.IsPackInBuild("ff_late") -> true`; `QueryAndroidPackSt
 (ready) without calling Play Core, so no download loop and the bundles load from the APK. Applied early (before
 the ~2 s first call) by the gate thread. Only `libcnrboot.so` changed. Expected: no `-15` loop, hall stays up;
 to be confirmed on a device.
+
+**emb15 device result (2026-12-06):** the `IsPackInBuild -> true` stub applied but `startDownload([ff_late])`
+still fired, so the state query is not what starts the fetch (disproven; stub removed). Second finding, from a
+diagnostic build with the store patches OFF: the game still closed at ~31 s, so the store patches do **not**
+trip an integrity check either (disproven). What every closing run shares: the process ends itself —
+`CustomUnityPlayerActivity onDestroy`, no crash dialog, no tombstone — i.e. `Application.Quit()`.
+`UnityEngine.Application::Quit()` has 17 call sites: the HTProtect C# wrapper's fail paths, the ACTk front-end
+(`HackDectectingManager`, `ProcessProtecter`), ThinkingAnalytics' unhandled-exception handler, the
+"cheat protect" window, AntiIndulgence auto-quit. The fetch itself is started by the reconnect flows
+(`HomelandNetworkLogic/ClassicMode/SurvivalMode StartReconnect -> PadModuleGate.WaitLateAsync`).
+
+**emb16 (2026-12-06):** stop chasing the trigger and remove the app's ability to end itself. `libcnrboot`
+return-stubs `Application.Quit()`/`Quit(int)` and the C#-side anti-cheat entry points
+(`HackDectectingManager` Awake/Start/4 callbacks/ApplicationQuit, `ProcessProtecter` OnApplicationPause/
+CheckProcess/ApplicationQuit, `ThinkingSDKExceptionHandler.RegisterTaExceptionHandler`,
+`MutiplayCheatProtectCtrl.Enter`, `LoadScenes.MutiplayCheatProtectEnter`, the five ACTk
+`StartDetectionAutomatically` and three detector `Update`s) — 23 stubs, all applied by the gate thread as soon
+as each prologue is readable. Store patches back on. HTProtect's native init is deliberately untouched (it
+decrypts IL2CPP code); a kill from inside the native HTProtect library would not be covered. Only `libcnrboot.so`
+changed. Expected: the hall stays up indefinitely; to be confirmed on a device.
+

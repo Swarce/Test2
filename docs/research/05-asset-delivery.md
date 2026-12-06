@@ -81,3 +81,17 @@ build" (all 53 bundles are in the APK), so `libcnrboot` forces `IsPackInBuild` (
 `Assembly-CSharp`) to return `true`. The download loop never starts and the bundles load from their local
 Addressables ids. Patched early by the gate thread (the first `QueryAndroidPackState` is ~2 s in, before the
 +8 s store settle). Expected; to be confirmed on a device.
+
+## emb15 device result: disproven, and who really starts the fetch
+
+The stub applied (`gate: ... ret=1`) but `startDownload([ff_late])` still fired 9× in the hall. So
+`QueryAndroidPackState`/`IsPackInBuild` is not on the path that starts the download; the stub was removed in
+emb16. Xrefs: `FetchAndroidPackAsync` is called from `EnsureLateSharedAsync`/`EnsurePackAsync`;
+`EnsurePackAsync` from `PadModuleGate.WaitLateAsync` and `PadDownloadWindow.StartDownload`; and
+`PadModuleGate.WaitLateAsync` only from the **reconnect** flows (`HomelandNetworkLogic+<StartReconnect>`,
+`ClassicModeReconnectManager+<StartReconnect>`, `SurvivalModeReconnectManager`,
+`GameMatchMgr.WaitLateBeforeReconnectAsync`). Timeline across runs: a first fetch sequence with 2.1× backoff
+(3, 6, 11, 19, 35, 67 s) from app start, then a second out-of-pattern sequence ~20 s after `enter_home`, and
+the process ends with that second sequence's last `onError(-15)`. The retry loop itself is tolerated; the exit
+is a `Application.Quit()` (see STATUS emb16), now stubbed. Making `ff_late` resolve from the APK remains open.
+

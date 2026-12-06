@@ -145,22 +145,48 @@ static const cnr_branch_patch_t GATE_PATCHES[] = {
 };
 #define N_GATE_PATCHES ((int)(sizeof(GATE_PATCHES) / sizeof(GATE_PATCHES[0])))
 
-// Early return-stubs, applied by the same thread (so before the +8 s store settle). The ff_late asset-pack
-// gate: on a sideloaded build (ours), Play Asset Delivery refuses to serve the "ff_late" fast-follow pack
-// (AssetPackService onError(-15) = APP_NOT_OWNED), looping a download the app can never complete and, once a
-// force-shown item whose asset lives in that pack is opened, taking the process down. But all 53 ff_late
-// bundles are physically in the base APK already (assets/aa/Android/*.bundle, local Addressables ids), so no
-// download is needed. Game.Pad.PadDownloadService.QueryAndroidPackState asks IsPackInBuild(pack) first and, if
-// true, returns state 3 ("ready/in build") without ever calling Play Core; every gate (GetState,
-// PadModuleGate, EnsureLateSharedAsync) flows from that. For ff_late the honest answer is "yes, it is in the
-// build", so we force IsPackInBuild -> true (bool). The download loop never starts and the bundles load from
-// the APK. IsPackInBuild is cleartext Assembly-CSharp, so its first word is readable at load and the stub goes
-// in on the first poll — well before QueryAndroidPackState's first call ~2 s in. See docs/research/05.
+// Early return-stubs, applied by the gate thread as soon as each target's first word is readable (so before
+// the +8 s store settle). They are all `movz w0,#v ; ret` bodies: every target is void or bool and takes no
+// arguments we care about. (emb15 tried PadDownloadService::IsPackInBuild -> true here to stop the ff_late
+// Play download; the device log showed startDownload([ff_late]) still firing, so that stub was removed — the
+// fetch is started by the reconnect flows through PadModuleGate.WaitLateAsync, not by the state query.)
 typedef struct { const char *name; uint64_t rva; uint32_t expect; int ret_val; } cnr_early_stub_t;
 
 static const cnr_early_stub_t EARLY_STUBS[] = {
-    { "PadDownloadService::IsPackInBuild -> true (ff_late is in the APK)",
-      0x2FF9520ULL, 0xD10103FFu /* sub sp,sp,#0x40 */, 1 },
+    // --- Self-quit primitives. Every "silent close to the home screen" in the device logs is the game ending
+    // itself (CustomUnityPlayerActivity onDestroy, no crash dialog, no tombstone): Application.Quit() is
+    // reached from 17 sites (HTProtect wrapper fail paths, HackDectectingManager/ProcessProtecter,
+    // ThinkingAnalytics' unhandled-exception handler, AntiIndulgence auto-quit, ...). Making both overloads a
+    // no-op removes that whole class of exits; the player leaves with Home/Back as usual.
+    { "UnityEngine.Application::Quit()",      0x6C8FCE0ULL, 0xF81E0FFEu /* str x30,[sp,#-0x20]! */, 0 },
+    { "UnityEngine.Application::Quit(Int32)", 0x6C8FCA4ULL, 0xF81E0FFEu, 0 },
+    // --- Assembly-CSharp anti-cheat managers (ACTk front-end). Awake/Start never start the detectors, the
+    // detection callbacks and their quit helper become no-ops.
+    { "HackDectectingManager::Awake",                 0x309AB00ULL, 0xF81D0FFEu, 0 },
+    { "HackDectectingManager::Start",                 0x309AC4CULL, 0xA9BF4FFEu, 0 },
+    { "HackDectectingManager::OnSpeedHackDetected",   0x309AC90ULL, 0xF81E0FFEu, 0 },
+    { "HackDectectingManager::OnWallHackDetected",    0x309AD58ULL, 0xF81E0FFEu, 0 },
+    { "HackDectectingManager::OnInjectionDetected",   0x309AE20ULL, 0xF81E0FFEu, 0 },
+    { "HackDectectingManager::OnTimeCheatingDetected",0x309AEE8ULL, 0xF81E0FFEu, 0 },
+    { "HackDectectingManager::ApplicationQuit",       0x309AFB0ULL, 0xF81E0FFEu, 0 },
+    { "ProcessProtecter::OnApplicationPause",         0x309B044ULL, 0xF81E0FFEu, 0 },
+    { "ProcessProtecter::CheckProcess",               0x309B0B0ULL, 0xD10283FFu, 0 },
+    { "ProcessProtecter::ApplicationQuit",            0x309B3D0ULL, 0xF81E0FFEu, 0 },
+    // ThinkingAnalytics installs an AppDomain unhandled-exception handler that calls Application.Quit();
+    // never install it (Unity's own handler logs and continues).
+    { "ThinkingSDKExceptionHandler::RegisterTaExceptionHandler", 0x3A24580ULL, 0xA9BE57FEu, 0 },
+    // Multiplayer "cheat protect" window (its only button is Quit).
+    { "MutiplayCheatProtectCtrl::Enter",      0x3FB5E90ULL, 0xF81D0FFEu, 0 },
+    { "LoadScenes::MutiplayCheatProtectEnter",0x37A3254ULL, 0xF81E0FFEu, 0 },
+    // --- ACTk detectors themselves (belt and braces: their prefab Awake auto-starts them).
+    { "InjectionDetector::StartDetectionAutomatically",        0x2CEC40CULL, 0xF81E0FFEu, 0 },
+    { "ObscuredCheatingDetector::StartDetectionAutomatically", 0x2CECC50ULL, 0xAA1F03E1u, 0 },
+    { "SpeedHackDetector::StartDetectionAutomatically",        0x2CED654ULL, 0xBD404C00u, 0 },
+    { "TimeCheatingDetector::StartDetectionAutomatically",     0x2CEF2ACULL, 0xBD406800u, 0 },
+    { "WallHackDetector::StartDetectionAutomatically",         0x2CF3C00ULL, 0x2D4D8400u, 0 },
+    { "SpeedHackDetector::Update",    0x2CED4D8ULL, 0xF81C0FFEu, 0 },
+    { "TimeCheatingDetector::Update", 0x2CEDA2CULL, 0xFC1E0FE8u, 0 },
+    { "WallHackDetector::Update",     0x2CF3A80ULL, 0xF81E0FFEu, 0 },
 };
 #define N_EARLY_STUBS ((int)(sizeof(EARLY_STUBS) / sizeof(EARLY_STUBS[0])))
 
