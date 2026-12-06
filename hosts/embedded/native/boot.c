@@ -512,6 +512,7 @@ static const char *const GUARD_LIBS[] = {
 
 static int (*g_real_kill)(pid_t, int);
 static int (*g_real_tgkill)(int, int, int);
+static long (*g_real_prctl)(int, unsigned long, unsigned long, unsigned long, unsigned long);
 
 // Self-directed lethal signals are the kill; swallow them. Signals to other processes pass through.
 static int shim_kill(pid_t pid, int sig) {
@@ -527,6 +528,10 @@ static int shim_raise(int sig) { LOGW("guard: swallowed raise(%d)", sig); return
 static void shim_abort(void) { LOGW("guard: swallowed abort()"); /* return, do not terminate */ }
 static void shim_exit(int code) { LOGW("guard: swallowed exit(%d)", code); }
 static long shim_ptrace(int req, pid_t pid, void *a, void *d) { (void)req;(void)pid;(void)a;(void)d; return 0; }
+static long shim_prctl(int option, unsigned long a2, unsigned long a3, unsigned long a4, unsigned long a5) {
+    if (option == PR_GET_SECCOMP) return 0; // pretend "no seccomp" to anti-sandbox checks
+    return g_real_prctl ? g_real_prctl(option, a2, a3, a4, a5) : 0;
+}
 
 // Name -> shim. Only functions a protector would use to end the process (or defeat a debugger).
 static void *guard_shim_for(const char *name) {
@@ -539,6 +544,7 @@ static void *guard_shim_for(const char *name) {
     if (!strcmp(name, "_exit"))         return (void *)shim_exit;
     if (!strcmp(name, "_Exit"))         return (void *)shim_exit;
     if (!strcmp(name, "ptrace"))        return (void *)shim_ptrace;
+    if (!strcmp(name, "prctl"))         return (void *)shim_prctl;
     return 0;
 }
 
@@ -615,6 +621,7 @@ static void *guard_thread(void *_unused) {
     (void)_unused;
     g_real_kill   = (int (*)(pid_t, int))dlsym(RTLD_DEFAULT, "kill");
     g_real_tgkill = (int (*)(int, int, int))dlsym(RTLD_DEFAULT, "tgkill");
+    g_real_prctl  = (long (*)(int, unsigned long, unsigned long, unsigned long, unsigned long))dlsym(RTLD_DEFAULT, "prctl");
     LOGI("guard: watching for protection libs to neutralise their kill primitives");
     // Protection libs load progressively (NetHTProtect ~7 s, nms/pglarmor/apminsight ~9 s). Re-scan for ~40 s;
     // the pass is idempotent and also re-applies if a protector restores its own GOT.
@@ -623,6 +630,20 @@ static void *guard_thread(void *_unused) {
         if (tick % 30 == 0) LOGI("guard: alive t=%ds", tick/10);
         usleep(100 * 1000);
     }
+    return 0;
+}
+
+// Install the anti-kill seccomp filter LATE. At t=0 (emb20) HTProtect saw it during its init and wedged the
+// file-check screen; the game reaches the hall ~10 s in, so we wait for libil2cpp (Unity up) and a short
+// margin, then arm the filter — past HTProtect's init-time seccomp check but before the ~20 s raw-syscall
+// kill that trails the ff_late give-up. The prctl(PR_GET_SECCOMP) GOT shim additionally hides it from any
+// later re-check made through libc.
+static void *antikill_thread(void *_unused) {
+    (void)_unused;
+    for (int i = 0; i < 3000 && g_il2cpp_base == 0; i++) { dl_iterate_phdr(find_il2cpp_cb, 0); if (g_il2cpp_base) break; usleep(10 * 1000); }
+    usleep(5000 * 1000); // ~5 s after Unity is up => comfortably past HTProtect init, before the kill
+    LOGI("antikill: arming seccomp now (delayed past HTProtect init)");
+    install_antikill_seccomp();
     return 0;
 }
 
@@ -636,7 +657,7 @@ static void cnr_boot_init(void) {
     pthread_create(&t, 0, server_thread, 0);
     pthread_create(&t, 0, gate_thread, 0);
 #else
-    install_antikill_seccomp();
+    pthread_create(&t, 0, antikill_thread, 0);
     pthread_create(&t, 0, guard_thread, 0);
     pthread_create(&t, 0, server_thread, 0);
     pthread_create(&t, 0, patch_thread, 0);

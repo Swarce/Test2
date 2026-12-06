@@ -269,3 +269,20 @@ Expected: startup loop gone and the hall stays up; to be confirmed on a device. 
 still dies on store interaction, the killer uses another vector (`rt_tgsigqueueinfo`/`pidfd_send_signal`, or
 `tgkill` with a non-9/6 signal) and the filter widens next.
 
+**emb21-min device result (2026-12-06):** server + the single sign-in gate branch only (no seccomp, no store,
+no anti-cheat stubs). Reached the hall (login OK, enter_home ~10 s, Avatar eid=1), then died **idle** at
+~22.8 s — the user did not touch the store. Rulings: not store-triggered (died idle); not CRC-of-our-patches
+(one patch survived as long as twenty); and still a silent native kill (no onDestroy, no CRASH). The death
+trails the last `startDownload([ff_late]) -> onError(-15)` by ~4.5 s, matching the cross-run pattern (death
+~4-9 s after the last ff_late give-up). So the trigger is tied to the ff_late pack giving up, and the kill is
+a raw syscall. Re-reading emb20: seccomp was the right tool but installing it at t=0 let HTProtect see it
+during init and wedge file-check.
+
+**emb22 (2026-12-06):** install the same anti-kill seccomp filter **late** — a thread waits for libil2cpp
+(Unity up) + ~5 s, past HTProtect's init-time check (which emb20 tripped) but before the ~20 s kill — and add
+a `prctl(PR_GET_SECCOMP) -> 0` shim to the protection libs' GOT to hide the filter from a later libc re-check.
+Everything else is the full build (store, anti-cheat stubs, GOT hooks, crash reporter). Only `libcnrboot.so`
+changed. Logs `antikill: arming seccomp now (delayed...)`. Expected: file-check passes AND the hall stays up;
+to be confirmed. If it dies shortly after the arm (~15 s), HTProtect re-detects seccomp by another path and
+the next step is defeating the ff_late give-up at its source (make ff_late resolve from the APK) instead.
+
