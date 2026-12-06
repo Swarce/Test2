@@ -436,3 +436,13 @@ Result asset-slices/ff_late-master.apk: split=ff_late, isFeatureSplit=true, dist
 fast-follow, pkg com.joydo.minestrikenew, cert bfa12fc0…c43928. Drop-in for /files/local_testing/ (replace the
 old minimal pack). Still device-unverified: whether a proper slice both completes AND survives reopen.
 tools/pad/axml_inject.py unchanged; AAB build steps in scratchpad (not committed; game-content-adjacent).
+
+**b05b device result (2026-12-06): proper slice boots clean, but fake service still never completes ff_late.**
+With the real bundletool asset-pack slice in local_testing/, the game boots to enter_home cleanly (ran 45 s,
+normal onDestroy, no hang this run) — but FakeAssetPackService.startDownload([ff_late]) still loops and never
+completes, so getPackLocation stays empty and the ff_late mode gate never flips. A textbook slice did not change
+completion, which means the blocker is inside this game's Play Core local-testing service (why it won't complete
+a present, correctly-formed slice) — obfuscated, very deep, low expected payoff. Treating ff_late as best-effort
+(game boots; modes not truly unlocked) and pivoting to the shop. **User tip (high value): the in-game GALLERY
+lists every weapon and shop item, including items missing from the shop — use it as the source of truth for the
+"show everything in the shop" work (task #14).**
