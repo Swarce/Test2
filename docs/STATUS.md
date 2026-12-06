@@ -578,3 +578,27 @@ bfa12fc0…c43928. Risk to watch on device: UnsatisfiedLinkError (would mean a s
 mangling) and the HTProtect self-update loader (loads an updated lib from internal storage if present; a clean
 install has none, so the APK's stub loads). Acceptance: clean install + ff_late pack, boots to home + firing
 range works, no UnsatisfiedLinkError. Delivered; awaiting device + logcat.
+
+**emb-htB RESULT (2026-12-06): physical removal CONFIRMED.** Device log (21127d1e): all three hollow stub
+libs loaded "ok" (libNetHTProtect/libhtpcrash/libnms), NO UnsatisfiedLinkError, no HTProtect/netease errors,
+reached enter_home + firing range. The JNI by-name hollow-stub approach works; the NetEase detector native
+code is physically gone and the game boots clean. (A first-launch IME binder "Bad file descriptor" crash
+recurred once then relaunched clean — an Android framework glitch, not ours; watch it.)
+
+**embINV (2026-12-06): inventory persistence — bought items now saved.** User report: bought items don't save
+to inventory. Root cause (confirmed by disasm): KBEngine.Avatar::onBuySystemWeaponResult self-adds the weapon
+to the in-memory AvatarData.SystemWeapons on result==200, but the client reloads AvatarData from the server at
+every login, and the server sent onConnectInitSuccessNew(datas) EMPTY — so purchases were lost on relogin.
+The owned inventory lives in the Riovox.Protocol.Common.Client.AvatarData protobuf (systemWeapons map<id,
+WeaponExtraData>, systemSkins/systemWeaponSkins/texturePkgs packed uint32, systemArmors map, props.weaponEffects
+map), delivered in datas; no /api endpoint carries it. Fix (server): AccountStore persists owned items per
+account (weapons/skins/armors/weaponSkins/texturePkgs/weaponEffects); buy handlers record each id; loginBaseapp
+serialises them into AvatarData via a new hand-rolled ProtoWriter + AvatarDataBuilder (no Google.Protobuf dep in
+the NativeAOT build). Encoder byte-exact vs the reference protobuf lib (7 new tests; suite 82 pass, 2 skipped).
+A fresh account still serialises to empty AvatarData so the handshake is unchanged. Build = emb-htB (hollow
+detector libs + defang loader, unchanged) with only libcnrsrv.so swapped; apksigner PASS, cert bfa12fc0…c43928.
+Acceptance: buy a weapon, relog without clearing data, weapon persists. Server logs "…granted +owned" on buy and
+"…inventory[w=N …]" at login. Covered: SystemWeapon/Skin/Armor/WeaponEffect/TexturePkg. Not yet mapped
+(still reply 200, no persist): ItemGroup/SpecialStoreItem/GuildItem/LimitedPurchase — follow-up once their
+AvatarData field mapping is confirmed. In-session display relies on the client's own self-add (confirmed); this
+fix guarantees persistence across relogin. Delivered; awaiting device.
