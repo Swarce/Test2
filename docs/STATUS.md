@@ -294,3 +294,30 @@ neutralised (`RET_ERRNO`, no handler log). Store visibility patches applied 4/4.
 (1) make the `ff_late` pack's assets resolve from the APK so gated items/content load; (2) shop — give
 display-only items a price + buy path and confirm nothing is missing.
 
+
+**emb23 (2026-12-06): ff_late gate fix.** The player-supplied Addressables catalog (Addressables 1.22.3)
+settled the ff_late question: the catalog has **no asset-pack machinery** — only `AssetBundleProvider`/
+`BundledAssetProvider`, all 171 bundles at the local `{Addressables.RuntimePath}/Android/<name>.bundle`
+scheme, no `PlayAssetDelivery` provider, no `"ff_late"` string, and an **empty** `CustomAssetPacksData.json`.
+So every bundle already loads from inside the APK; there is nothing to rewrite in the catalog (the earlier
+"patcher catalog-rewrite" plan was dropped). The only breakage is the game's bespoke
+`Game.Pad.PadDownloadService`: it calls `AndroidAssetPacks.GetAssetPackPath("ff_late")`, empty on a sideloaded
+app, so `QueryAndroidPackState` returns `NeedsDownload(3)` and the late-fetch loop (`RunLateRetryLoopAsync`,
+armed unconditionally from `ResourceCheckWindow.OnEnable`) spins `startDownload([ff_late]) -> onError(-15)`.
+
+Fix (two EARLY_STUBS, expect-checked, full build): `PadDownloadService::QueryAndroidPackState` @0x2FF8580 ->
+`0` (PackState.Available) and `HomeState::ShouldWaitLateBeforeLeave` @0x3EAAEC4 -> `false`. Verified directly:
+the retry loop at 0x2FFD684 does `bl QueryAndroidPackState; cbz w8 -> 0x2FFDA68; bl NotifyLateAvailable`, so
+state 0 makes the loop fire "available" and exit before `GetAssetPackPath` is ever reached (no empty-path
+crash). `GetState` tail-calls `QueryAndroidPackState`, so the one stub also satisfies its four gate consumers.
+`PackState`: Available=0, Pending=1, Downloading=2, NeedsDownload=3, Failed=4. (emb15's `IsPackInBuild->true`
+was the wrong method.) Only `libcnrboot.so` changed vs emb22; apksigner v1+v2+v3 PASS, cert bfa12fc0…c43928.
+Expected: no more `onError(-15)` spam, Home leaves immediately, late content loads from the APK; to be
+confirmed on a device. **SAFETY**: this is correct only if the installed APK physically contains those 53
+former-ff_late bundles (this build's empty `CustomAssetPacksData` + all-local catalog indicates a flattened/
+universal APK that does) — confirm `unzip -l base.apk 'assets/aa/Android/*.bundle' | wc -l` == 171 before
+relying on it; forcing "ready" on a base that truly lacked them would turn a stuck loop into a failed scene
+load. Shop (display-only items -> buyable) deferred to a dedicated pass: the real buy-button predicate (the
+`EGameEvent 0x55C` listener from `StoreItemListCtrl::OnPressItem`) still needs locating, and shop price/type
+data is client-config baked (SystemConfig protobuf TextAssets), with purchases validated by the embedded
+server — so "make everything buyable" is a client predicate + server-accept change, not a blind flag flip.

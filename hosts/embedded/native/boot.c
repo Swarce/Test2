@@ -156,9 +156,9 @@ static const cnr_branch_patch_t GATE_PATCHES[] = {
 
 // Early return-stubs, applied by the gate thread as soon as each target's first word is readable (so before
 // the +8 s store settle). They are all `movz w0,#v ; ret` bodies: every target is void or bool and takes no
-// arguments we care about. (emb15 tried PadDownloadService::IsPackInBuild -> true here to stop the ff_late
-// Play download; the device log showed startDownload([ff_late]) still firing, so that stub was removed — the
-// fetch is started by the reconnect flows through PadModuleGate.WaitLateAsync, not by the state query.)
+// arguments we care about. (emb15 tried PadDownloadService::IsPackInBuild -> true to stop the ff_late Play
+// download; wrong method — startDownload([ff_late]) still fired. emb23 stubs QueryAndroidPackState instead,
+// the state query the retry loop and the gate actually read; see the ff_late block at the end of this array.)
 typedef struct { const char *name; uint64_t rva; uint32_t expect; int ret_val; } cnr_early_stub_t;
 
 static const cnr_early_stub_t EARLY_STUBS[] = {
@@ -196,6 +196,26 @@ static const cnr_early_stub_t EARLY_STUBS[] = {
     { "SpeedHackDetector::Update",    0x2CED4D8ULL, 0xF81C0FFEu, 0 },
     { "TimeCheatingDetector::Update", 0x2CEDA2CULL, 0xFC1E0FE8u, 0 },
     { "WallHackDetector::Update",     0x2CF3A80ULL, 0xF81E0FFEu, 0 },
+    // --- ff_late Play Asset Delivery gate. The installed APK bakes all 171 Addressables bundles locally
+    // ({Addressables.RuntimePath}/Android/*.bundle; the catalog has only AssetBundle/BundledAssetProvider, no
+    // PlayAssetDelivery provider, and CustomAssetPacksData.json is empty), so every bundle already loads from
+    // inside the APK. But the game's bespoke Game.Pad.PadDownloadService still calls
+    // AndroidAssetPacks.GetAssetPackPath("ff_late"), which is empty on a sideloaded app, so
+    // QueryAndroidPackState returns NeedsDownload(3) and the late-fetch loop (RunLateRetryLoopAsync, armed
+    // unconditionally from ResourceCheckWindow.OnEnable via AttachLateQueryAndResume -> StartLateNetworkRetry
+    // Loop) spins startDownload([ff_late]) -> onError(-15). The loop re-queries QueryAndroidPackState each pass
+    // and, when it reads 0 (PackState.Available), branches straight to NotifyLateAvailable and stops (verified:
+    // loop top 0x2FFD684 bl QueryAndroidPackState; 0x2FFD694 cbz w8 -> 0x2FFDA68; 0x2FFDA70 bl
+    // NotifyLateAvailable). Forcing QueryAndroidPackState -> 0 at entry (before GetAssetPackPath is reached)
+    // ends the loop, fires "available", and also satisfies GetState's four gate consumers, since GetState tail-
+    // calls this method. PackState enum: Available=0, Pending=1, Downloading=2, NeedsDownload=3, Failed=4.
+    // SAFE only on an APK that physically contains those bundles (this one does); forcing ready on a build that
+    // truly lacks them would turn a stuck download into a failed scene load.
+    { "PadDownloadService::QueryAndroidPackState", 0x2FF8580ULL, 0xF81D0FFEu /* str x30,[sp,#-0x30]! */, 0 },
+    // Home-leave UX gate: when the late pack is "not ready", leaving Home is deferred behind the blocking
+    // PadDownloadWindow. Forcing it false takes OnEvent's already-shipped fast path (the branch used for
+    // eGameEvent_IntoLogin) straight to ApplyHomeLeave, so that window never opens from Home.
+    { "HomeState::ShouldWaitLateBeforeLeave", 0x3EAAEC4ULL, 0xA9BF4FFEu /* stp x30,x19,[sp,#-0x10]! */, 0 },
 };
 #define N_EARLY_STUBS ((int)(sizeof(EARLY_STUBS) / sizeof(EARLY_STUBS[0])))
 
