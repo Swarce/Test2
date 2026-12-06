@@ -124,6 +124,21 @@ static const cnr_word_patch_t WORD_PATCHES[] = {
     // reqBuySystemWeapon/reqExchangeSystemWeapon, which the server grants. Weapon-scoped by design (other tabs
     // have their own InitStore_* hasPrice site; extend the same way if they also hide buy). Game.PL region.
     { "InitStore_Weapon force hasPrice (show buy)", 0x37D83A0ULL, 0x2A0003F6u, 0x52800036u },
+    // Warehouse/backpack show-all. Root cause of the empty warehouse (workflow w26496e9x, 4 tracers, high
+    // confidence): IWeaponIOAccess::GetWarehouseWeaponNameListWithType (0x347E2C4) builds the full 615-weapon
+    // catalog correctly, then filters each by WeaponDatas::get_IsEnabled (@0x388A128) via
+    // `tbz w0,#0,#0x347E728` at 0x347E78C — skipping every weapon whose get_IsEnabled is false. For a system
+    // weapon get_IsEnabled == (GetWeaponLevel(id) != 0) == (id present in AvatarData.systemWeapons). Offline the
+    // owned-map is empty at display time (the server's onConnectInitSuccessNew(datas) payload is not landing in
+    // the map — the shop only shows OWNED after an in-session buy, which self-writes the map), so EVERY weapon —
+    // including free/starter — is filtered out and the warehouse is completely empty. NOP the filter branch so
+    // the warehouse lists the whole catalog. Warehouse-scoped: it does NOT touch the shop's buy/own logic
+    // (that path doesn't call this method), so no emb27-style regression. The method is HTProtect-ENCRYPTED at
+    // rest but the decoder (libhtp2cppdecode/libhtpseek, kept) decodes the segment early — the shop's encrypted
+    // show-all patches already apply at the same +8s window on-device, so the expect word matches here too.
+    // Trade-off: unowned weapons also appear; a real "owned only" warehouse needs the systemWeapons map seeded
+    // at login (separate, pending the datas-delivery fix). Expect = decoded tbz 0x3607FCE0 -> NOP.
+    { "Warehouse show-all (NOP get_IsEnabled owned-filter)", 0x347E78CULL, 0x3607FCE0u, 0xD503201Fu },
 };
 #define N_WORD_PATCHES ((int)(sizeof(WORD_PATCHES) / sizeof(WORD_PATCHES[0])))
 
