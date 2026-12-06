@@ -40,6 +40,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <link.h>
+#include <elf.h>
+#include <signal.h>
 #include "stub.h"
 
 #define TAG "CNRBOOT"
@@ -325,10 +327,150 @@ static void *patch_thread(void *_unused) {
     return 0;
 }
 
+// ---- native anti-enforcement: neutralise the protection stack's process-kill primitives ---------
+//
+// With every C# self-exit path stubbed (Application.Quit + the ACTk managers), the emb16 device run still
+// vanished to the home screen instantly, mid-interaction, with NO onDestroy/onPause, NO crash dialog, and NO
+// tombstone/DEBUG/signal line anywhere in logcat (user-confirmed: "instantly vanished", while browsing store
+// items; a real SIGSEGV would leave a tombstone). That is the signature of a *native* silent kill from the
+// NetEase protection stack (libNetHTProtect.so + helpers, loaded ~7 s in): a CRC/maps/dlopen scan noticing our
+// injected library or in-memory edits and calling _exit()/kill()/abort() straight from native code, below the
+// managed layer.
+//
+// We cannot remove HTProtect (libil2cpp.so's first DT_NEEDED is libhtp2cppdecode.so — it decrypts the game's
+// own code at runtime). The root-free way to keep decryption while killing *enforcement* is to intercept the
+// kill primitives in-process, and to do it ONLY for the protection libraries: we rewrite each protection
+// library's own GOT (its imported-function pointer table) so its calls to kill/tgkill/pthread_kill/raise/
+// abort/exit/_exit/_Exit/ptrace land in our no-op shims. Every other module keeps the real libc, so normal
+// process shutdown is untouched — this is surgical, not a global override. (A protector that invokes these via
+// a raw `svc` syscall instead of the PLT would bypass GOT hooking; if the device log shows it still dies, the
+// next step is a seccomp SIGSYS trap. GOT hooking is the cheaper first move and catches the common libc path.)
+static const char *const GUARD_LIBS[] = {
+    "libNetHTProtect.so", "libhtp2cppdecode.so", "libhtpseek.so", "libhtpcrash.so",
+    "libpglarmor.so", "libnms.so", "libapminsighta.so", "libanogs.so", "libmsaoaidsec.so",
+};
+#define N_GUARD_LIBS ((int)(sizeof(GUARD_LIBS) / sizeof(GUARD_LIBS[0])))
+
+static int (*g_real_kill)(pid_t, int);
+static int (*g_real_tgkill)(int, int, int);
+
+// Self-directed lethal signals are the kill; swallow them. Signals to other processes pass through.
+static int shim_kill(pid_t pid, int sig) {
+    if (pid == getpid() || pid == 0 || pid == -getpid()) { LOGW("guard: swallowed kill(self,%d)", sig); return 0; }
+    return g_real_kill ? g_real_kill(pid, sig) : 0;
+}
+static int shim_tgkill(int tgid, int tid, int sig) {
+    if (tgid == getpid()) { LOGW("guard: swallowed tgkill(self,%d,%d)", tid, sig); return 0; }
+    return g_real_tgkill ? g_real_tgkill(tgid, tid, sig) : 0;
+}
+static int shim_pthread_kill(pthread_t th, int sig) { (void)th; LOGW("guard: swallowed pthread_kill(%d)", sig); return 0; }
+static int shim_raise(int sig) { LOGW("guard: swallowed raise(%d)", sig); return 0; }
+static void shim_abort(void) { LOGW("guard: swallowed abort()"); /* return, do not terminate */ }
+static void shim_exit(int code) { LOGW("guard: swallowed exit(%d)", code); }
+static long shim_ptrace(int req, pid_t pid, void *a, void *d) { (void)req;(void)pid;(void)a;(void)d; return 0; }
+
+// Name -> shim. Only functions a protector would use to end the process (or defeat a debugger).
+static void *guard_shim_for(const char *name) {
+    if (!strcmp(name, "kill"))          return (void *)shim_kill;
+    if (!strcmp(name, "tgkill"))        return (void *)shim_tgkill;
+    if (!strcmp(name, "pthread_kill"))  return (void *)shim_pthread_kill;
+    if (!strcmp(name, "raise"))         return (void *)shim_raise;
+    if (!strcmp(name, "abort"))         return (void *)shim_abort;
+    if (!strcmp(name, "exit"))          return (void *)shim_exit;
+    if (!strcmp(name, "_exit"))         return (void *)shim_exit;
+    if (!strcmp(name, "_Exit"))         return (void *)shim_exit;
+    if (!strcmp(name, "ptrace"))        return (void *)shim_ptrace;
+    return 0;
+}
+
+// Overwrite one GOT slot (pointer-sized) with EXEC preserved like write_word, under W^X.
+static int write_ptr(uintptr_t slot, uintptr_t val) {
+    long ps = sysconf(_SC_PAGESIZE);
+    uintptr_t page = slot & ~((uintptr_t)ps - 1);
+    size_t span = (slot + sizeof(uintptr_t)) - page;
+    if (mprotect((void *)page, span, PROT_READ | PROT_WRITE) != 0) return -errno;
+    __atomic_store_n((uintptr_t *)slot, val, __ATOMIC_SEQ_CST);
+    return 0;
+}
+
+// Walk one loaded library's RELA relocations and repoint JUMP_SLOT/GLOB_DAT entries whose symbol is one of
+// our targets. d_ptr values may be absolute or load-biased depending on the linker; normalise both ways.
+static int guard_hook_one(struct dl_phdr_info *info) {
+    uintptr_t base = (uintptr_t)info->dlpi_addr;
+    const ElfW(Dyn) *dyn = 0;
+    for (int i = 0; i < info->dlpi_phnum; i++)
+        if (info->dlpi_phdr[i].p_type == PT_DYNAMIC)
+            dyn = (const ElfW(Dyn) *)(base + info->dlpi_phdr[i].p_vaddr);
+    if (!dyn) return 0;
+
+    const ElfW(Sym) *symtab = 0; const char *strtab = 0;
+    const ElfW(Rela) *jmprel = 0, *rela = 0; size_t jmprelsz = 0, relasz = 0;
+    for (const ElfW(Dyn) *d = dyn; d->d_tag != DT_NULL; d++) {
+        uintptr_t v = (uintptr_t)d->d_un.d_ptr;
+        uintptr_t abs = (v && v < base) ? base + v : v; // normalise to absolute
+        switch (d->d_tag) {
+            case DT_SYMTAB:   symtab = (const ElfW(Sym) *)abs; break;
+            case DT_STRTAB:   strtab = (const char *)abs; break;
+            case DT_JMPREL:   jmprel = (const ElfW(Rela) *)abs; break;
+            case DT_PLTRELSZ: jmprelsz = d->d_un.d_val; break;
+            case DT_RELA:     rela = (const ElfW(Rela) *)abs; break;
+            case DT_RELASZ:   relasz = d->d_un.d_val; break;
+        }
+    }
+    if (!symtab || !strtab) return 0;
+
+    int hooked = 0;
+    const ElfW(Rela) *tables[2] = { jmprel, rela }; size_t sizes[2] = { jmprelsz, relasz };
+    for (int t = 0; t < 2; t++) {
+        const ElfW(Rela) *r = tables[t]; if (!r) continue;
+        size_t n = sizes[t] / sizeof(ElfW(Rela));
+        for (size_t i = 0; i < n; i++) {
+            unsigned type = ELF64_R_TYPE(r[i].r_info);
+            if (type != R_AARCH64_JUMP_SLOT && type != R_AARCH64_GLOB_DAT) continue;
+            unsigned long si = ELF64_R_SYM(r[i].r_info);
+            const char *name = strtab + symtab[si].st_name;
+            void *shim = guard_shim_for(name);
+            if (!shim) continue;
+            uintptr_t slot = base + r[i].r_offset;
+            if (*(uintptr_t *)slot == (uintptr_t)shim) continue; // already ours
+            if (write_ptr(slot, (uintptr_t)shim) == 0) hooked++;
+        }
+    }
+    return hooked;
+}
+
+static int guard_cb(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size; (void)data;
+    if (!info->dlpi_name) return 0;
+    for (int i = 0; i < N_GUARD_LIBS; i++) {
+        if (strstr(info->dlpi_name, GUARD_LIBS[i])) {
+            int h = guard_hook_one(info);
+            if (h) LOGI("guard: hooked %d kill-primitive(s) in %s", h, GUARD_LIBS[i]);
+            break;
+        }
+    }
+    return 0;
+}
+
+static void *guard_thread(void *_unused) {
+    (void)_unused;
+    g_real_kill   = (int (*)(pid_t, int))dlsym(RTLD_DEFAULT, "kill");
+    g_real_tgkill = (int (*)(int, int, int))dlsym(RTLD_DEFAULT, "tgkill");
+    LOGI("guard: watching for protection libs to neutralise their kill primitives");
+    // Protection libs load progressively (NetHTProtect ~7 s, nms/pglarmor/apminsight ~9 s). Re-scan for ~40 s;
+    // the pass is idempotent and also re-applies if a protector restores its own GOT.
+    for (int tick = 0; tick < 400; tick++) {
+        dl_iterate_phdr(guard_cb, 0);
+        usleep(100 * 1000);
+    }
+    return 0;
+}
+
 __attribute__((constructor))
 static void cnr_boot_init(void) {
     LOGI("constructor; pid=%d spawning boot threads", getpid());
     pthread_t t;
+    pthread_create(&t, 0, guard_thread, 0);
     pthread_create(&t, 0, server_thread, 0);
     pthread_create(&t, 0, patch_thread, 0);
     pthread_create(&t, 0, gate_thread, 0);

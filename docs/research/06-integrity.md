@@ -117,3 +117,20 @@ Play Core JNI / PAD methods so the pack reports ready and resolves to the in-APK
 tractable lever — it needs neither the InjectFix toolchain nor decoded bodies, and runs first in-process
 (injection is device-confirmed above). IFix remains the "work *with* the game" alternative, kept ready by the
 transport above, for when a patch can be authored.
+
+## Native enforcement is the last gate (2026-12-06, emb16/emb17)
+
+Chain of elimination on the S22: the store patches do not trip a check (diagnostic build with them off still
+closed); the ff_late `IsPackInBuild` stub does not stop the download and the `-15` loop is tolerated; and with
+`Application.Quit` + the ACTk/`HackDectectingManager`/`ProcessProtecter`/ThinkingAnalytics C# paths all stubbed
+(device-confirmed `ret=0`), the app **still** vanished instantly to home, mid-interaction, with zero logcat
+trace (no `onDestroy`, no signal, no tombstone; user-confirmed instant vanish while browsing the store). That
+rules out the managed layer and a normal crash and leaves a **native silent kill** from the protection stack.
+
+emb17 neutralises it the root-free way the "Why HTProtect cannot simply be removed" section anticipated:
+GOT-hook each protection library's imported kill primitives (`kill`/`tgkill`/`pthread_kill`/`raise`/`abort`/
+`exit`/`_exit`/`_Exit`/`ptrace`) from our injected `libcnrboot`, which loads first. Decryption
+(`libhtp2cppdecode.so`) is left working; only the enforcement calls are swallowed, and only for those libs.
+Open risk: raw-`svc` syscalls bypass GOT hooking; the fallback is a seccomp SIGSYS filter installed from the
+same thread.
+

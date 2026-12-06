@@ -216,3 +216,22 @@ as each prologue is readable. Store patches back on. HTProtect's native init is 
 decrypts IL2CPP code); a kill from inside the native HTProtect library would not be covered. Only `libcnrboot.so`
 changed. Expected: the hall stays up indefinitely; to be confirmed on a device.
 
+**emb16 device result (2026-12-06):** all 23 C# stubs applied at 0.92 s (every prologue matched, `ret=0`),
+store patches at 9.29 s, and a buy succeeded in the hall (`reqBuySystemWeapon(503) -> 200 granted`). Touch
+events flowed normally to the last captured line (~29.5 s); **no `onDestroy`/`onPause`, no signal, no
+tombstone, no `am_kill`, no second process** — and the user confirms it "instantly vanished" to home while
+browsing store items. With every managed quit path proven dead, this is a **native** silent kill from the
+NetEase protection stack (`libNetHTProtect.so` + helpers, loaded ~7 s), i.e. `_exit`/`kill`/`abort` from native
+code, below the managed layer (a real SIGSEGV would tombstone; none did).
+
+**emb17 (2026-12-06):** add a native anti-enforcement pass to `libcnrboot`. A `guard_thread` spawns first,
+re-scans loaded libraries for ~40 s, and for each protection library (`libNetHTProtect`, `libhtp2cppdecode`,
+`libhtpseek`, `libhtpcrash`, `libpglarmor`, `libnms`, `libapminsighta`, `libanogs`, `libmsaoaidsec`) rewrites
+that library's **own GOT** so its imports of `kill`/`tgkill`/`pthread_kill`/`raise`/`abort`/`exit`/`_exit`/
+`_Exit`/`ptrace` land in no-op shims (self-directed kills swallowed; signals to other pids pass through). Only
+the protection libs' GOTs are touched, so normal process shutdown and the decryptor are untouched. Logs
+`guard: hooked N kill-primitive(s) in <lib>` and `guard: swallowed <call>`. Caveat: a protector that kills via
+a raw `svc` syscall bypasses GOT hooking — if the device log still shows an instant vanish with a
+`guard: hooked` line but no `swallowed`, the next step is a seccomp SIGSYS trap. Only `libcnrboot.so` changed.
+Expected; to be confirmed on a device.
+
