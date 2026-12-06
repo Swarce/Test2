@@ -196,29 +196,30 @@ static const cnr_early_stub_t EARLY_STUBS[] = {
     { "SpeedHackDetector::Update",    0x2CED4D8ULL, 0xF81C0FFEu, 0 },
     { "TimeCheatingDetector::Update", 0x2CEDA2CULL, 0xFC1E0FE8u, 0 },
     { "WallHackDetector::Update",     0x2CF3A80ULL, 0xF81E0FFEu, 0 },
-    // --- ff_late Play Asset Delivery gate. The installed APK bakes all 171 Addressables bundles locally
+    // --- ff_late gamemode gate. The installed APK bakes all 171 Addressables bundles locally
     // ({Addressables.RuntimePath}/Android/*.bundle; the catalog has only AssetBundle/BundledAssetProvider, no
-    // PlayAssetDelivery provider, and CustomAssetPacksData.json is empty), so every bundle already loads from
-    // inside the APK. The game's bespoke Game.Pad.PadDownloadService still calls
-    // AndroidAssetPacks.GetAssetPackPath("ff_late") (empty on a sideloaded app), so QueryAndroidPackState
-    // returns NeedsDownload(3) and the late-fetch loop (armed from ResourceCheckWindow.OnEnable via
-    // AttachLateQueryAndResume) spins startDownload([ff_late]) -> onError(-15). That loop is HARMLESS: emb22
-    // reached enter_home ~6 s after process start with it running the whole time (the file-check does not wait
-    // on it). So we do NOT stop it: emb23 tried forcing QueryAndroidPackState @0x2FF8580 -> 0 (PackState.
-    // Available), which makes the loop fire NotifyLateAvailable immediately; applied from t=0 that fires during
-    // ResourceCheckWindow's own file-check and WEDGES the "file checking" screen (device log 06_12-03-36: no
-    // enter_home, user backgrounded a stuck screen at ~58 s). The loop only exits on state 0, so there is no
-    // terminal non-Available value that stops it without that premature "available" side effect — hence we
-    // leave the (harmless) loop alone rather than stop it during file-check. PackState: Available=0, Pending=1,
-    // Downloading=2, NeedsDownload=3, Failed=4.
+    // PlayAssetDelivery provider, CustomAssetPacksData.json empty), so late-pack content loads fine from inside
+    // the APK. The only breakage is that on a sideloaded app AndroidAssetPacks.GetAssetPackPath("ff_late") is
+    // empty, so the game treats the ff_late pack as not-installed and game modes gated on it stay unavailable
+    // (the device-reported symptom).
     //
-    // What we DO patch is only the Home-leave UX gate: when the late pack is "not ready", leaving Home into a
-    // late-pack-gated mode is deferred behind the blocking PadDownloadWindow. Forcing ShouldWaitLateBeforeLeave
-    // false takes HomeState.OnEvent's already-shipped fast path (the branch used for eGameEvent_IntoLogin)
-    // straight to ApplyHomeLeave, so that window never opens from Home and the mode loads from the local
-    // bundles. This method is only reached post-login from HomeState.OnEvent on a leave event, so it cannot
-    // affect the pre-login file-check that the QueryAndroidPackState stub broke.
-    { "HomeState::ShouldWaitLateBeforeLeave", 0x3EAAEC4ULL, 0xA9BF4FFEu /* stp x30,x19,[sp,#-0x10]! */, 0 },
+    // Mode entry funnels through PadDownloadService::GetState(PadPackId). Its FOUR callers are all user-driven
+    // mode paths: PadModuleGate::EnsureThen (tap a mode -> cbz w0 -> invoke the continuation Action),
+    // PadModuleGate.WaitLateAsync.MoveNext, CustomModeRoomListWindow::BeginModQuickMatch, and
+    // ResumeLateFetchIfNeeded (reached only from PadDownloadWindow::OnRetryClick, a manual Retry tap). NONE of
+    // them is the automatic file-check: that loop (RunLateRetryLoopAsync, armed from ResourceCheckWindow.OnEnable)
+    // calls QueryAndroidPackState @0x2FF8580 DIRECTLY, bypassing GetState. So forcing GetState -> 0 (PackState.
+    // Available) makes every mode gate see the pack ready and fire its continuation immediately, WITHOUT
+    // touching the file-check loop — that keeps returning the real NeedsDownload(3) and spinning its harmless
+    // startDownload([ff_late]) -> onError(-15) retry, exactly as in the stable emb22. PackState: Available=0,
+    // Pending=1, Downloading=2, NeedsDownload=3, Failed=4.
+    //
+    // (emb23 mistakenly stubbed QueryAndroidPackState — shared with the file-check loop, so forcing it 0 fired
+    // NotifyLateAvailable during the file-check and wedged the "file checking" screen — and emb23b kept
+    // HomeState::ShouldWaitLateBeforeLeave -> false, whose sole caller is HomeState.OnEvent and which still did
+    // not boot. GetState is the mode-only entry point, so it unblocks modes without either regression.) GetState
+    // is a pure getter; a return-stub at entry returns 0 before it ever tail-calls QueryAndroidPackState.
+    { "PadDownloadService::GetState", 0x2FF84C8ULL, 0xF81E0FFEu /* str x30,[sp,#-0x20]! */, 0 },
 };
 #define N_EARLY_STUBS ((int)(sizeof(EARLY_STUBS) / sizeof(EARLY_STUBS[0])))
 

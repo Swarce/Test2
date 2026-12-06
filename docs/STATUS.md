@@ -337,3 +337,21 @@ gate, cannot touch the pre-login file-check) so Home can transition into late-pa
 blocking `PadDownloadWindow`, loading them from the local bundles. Only `libcnrboot.so` changed vs emb22;
 apksigner v1+v2+v3 PASS, cert bfa12fc0…c43928. Expected: file-check passes again (as emb22) and late-pack-
 gated modes open from Home; to be confirmed on a device.
+
+**emb23b result + emb24 (2026-12-06): the mode gate is GetState, not QueryAndroidPackState.**
+emb23b (ShouldWaitLateBeforeLeave->false only) still did not reach enter_home, and the user clarified the real
+symptom: the app "always requests ff_late to PAD and gamemodes remain unavailable." Call-graph (xref) settles
+the clean fix: `PadDownloadService::GetState(PadPackId)` @0x2FF84C8 has exactly four callers, all user-driven
+mode-entry paths — `PadModuleGate::EnsureThen` (tap a mode: cbz w0 -> invoke continuation),
+`PadModuleGate.WaitLateAsync.MoveNext`, `CustomModeRoomListWindow::BeginModQuickMatch`, and
+`ResumeLateFetchIfNeeded` (only from `PadDownloadWindow::OnRetryClick`, a manual Retry tap). The automatic
+file-check loop (`RunLateRetryLoopAsync`) calls `QueryAndroidPackState` @0x2FF8580 **directly**, bypassing
+GetState; and `ShouldWaitLateBeforeLeave`'s sole caller is `HomeState::OnEvent`. So emb23's QueryAndroidPackState
+stub (shared with the file-check loop) and emb23b's ShouldWaitLateBeforeLeave stub (HomeState.OnEvent) each
+wedged boot, while **GetState is the mode-only entry point**. emb24 stubs `GetState -> 0` (PackState.Available)
+and drops both earlier stubs: mode gates see the pack ready and fire their continuations, the file-check loop
+is untouched (keeps returning NeedsDownload(3), harmless -15 retry as in emb22). GetState is a pure getter; the
+entry return-stub returns 0 before it tail-calls QueryAndroidPackState. Only `libcnrboot.so` changed vs emb22;
+apksigner v1+v2+v3 PASS, cert bfa12fc0…c43928. Expected: boots to hall like emb22 AND late-pack-gated modes
+become enterable; to be confirmed on a device. (If a mode's button is visually greyed by a separate availability
+predicate rather than gated at tap-time, that predicate is the next target.)
