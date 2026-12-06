@@ -458,3 +458,22 @@ so they patch cleanly like the existing 4 store patches. Only libcnrboot.so chan
 cert bfa12fc0…c43928. Risk if a getter was inlined at the list-builder call site: that item type won't change
 and the fix moves to the store-list filter. Buyability of newly-shown items is a separate later step. Works on
 either base (config is base-agnostic).
+
+**emb26 (2026-12-06): shop show-everything (real fix) + buyable.**
+Workflow (wht2jbwgv) found why emb25 failed: the store list-builders filter the (gallery-identical) config item
+set by get_IsShowStore AND one/two activity ShowInStore gates, so stubbing the getters left the activity gate
+dropping items. Fix = mid-method branch per list-builder redirecting the IsShowStore skip-branch straight to the
+item-append block, bypassing getter + activity gates in one 4-byte write (new WORD_PATCHES mechanism in
+patch_thread, expect-checked). All 4 verified on the decoded image (expect words match, branch encodings exact):
+  StoreWeaponListCtrl::DisplayWeapons @0x3FC9598 36000880->1400002C (b 0x3FC9648)  [fully xref-verified live path]
+  StoreArmorListCtrl::DisplayArmors   @0x3FBE54C 36000AC0->14000038 (b 0x3FBE62C)
+  StoreSkinListCtrl::DisplaySkins     @0x3FC7B60 3607FEE0->140000D6 (b 0x3FC7EB8)
+  StoreWeaponSkinListCtrl::DisplayWeaponSkins @0x3FCA62C 3607F8E0->D503201F (nop)
+Dropped emb25's 14 getter stubs (ineffective + blanket-risk). Price/buy need NO client patch: a listed item
+shows its config price via the live cell and its buy reaches a reqBuy* the embedded server already grants
+(KbeListener handles BuySystemWeapon/Skin/Armor/ItemGroup/SpecialStoreItem/WeaponEffect/TexturePkg/GuildItem/
+LimitedPurchase -> result=200). Only libcnrboot.so changed vs emb22; apksigner PASS, cert bfa12fc0…c43928.
+Caveats to confirm on device: (1) items genuinely priceless in config show 0 — handle those specifically
+(targeted, not a blanket price override); (2) the system-store buy opens a BLOCKING overlay before the RPC, so
+any reqBuy a tab uses that the server does NOT handle would hang the overlay — all main types are handled; if a
+tab hangs, add its reqBuy to KbeListener. Store opens after the +8 s settle, so the writes are in place.

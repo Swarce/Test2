@@ -85,27 +85,33 @@ static const cnr_patch_t PATCHES[] = {
     { "ActivityConfigManager::IsWeaponShowInStore",              0x30C1410ULL, 1 },
     { "ActivityConfigManager::IsItemShowInStore(str,Props,u32)", 0x30C1198ULL, 1 },
     { "ActivityConfigManager::IsItemShowInStore(str)",           0x30C1278ULL, 1 },
-    // Per-item-type store-visibility flags. The in-game gallery (WeaponEncyclopediaCtrl / Handbook) lists every
-    // item from client config; the shop hides a subset via these IsShowStore getters. Forcing them true makes
-    // the shop list everything the gallery shows. Items are real (gallery renders them with art/text), so no
-    // placeholder-NPE risk. Same Assembly-CSharp item-config region as the store patches above (not the
-    // HTProtect-protected PAD/flow code), so these patch cleanly. true => always shown in store.
-    { "GPSystemWeaponProps::isShowStore",     0x4258800ULL, 1 },
-    { "GPSystemWeaponSkin::IsShowStore",      0x425A108ULL, 1 },
-    { "GPWeaponInlayCard::IsShowStore",       0x425B18CULL, 1 },
-    { "ArmorItemInfo::IsShowStore",           0x4479A38ULL, 1 },
-    { "SkinItemInfo::IsShowStore",            0x347A318ULL, 1 },
-    { "BGFrameItemInfo::IsShowStore",         0x37BF7ECULL, 1 },
-    { "CharacterItemInfo::isShowStore",       0x37C12A0ULL, 1 },
-    { "DiveEffectItemInfo::isShowStore",      0x37C43A4ULL, 1 },
-    { "GliderItemInfo::isShowStore",          0x37C59D4ULL, 1 },
-    { "GuardItemInfo::isShowStore",           0x37C7000ULL, 1 },
-    { "KillIconItemInfo::IsShowStore",        0x37CC894ULL, 1 },
-    { "SprayItemInfo::IsShowStore",           0x37D3AF0ULL, 1 },
-    { "StrategyToolItemInfo::isShowStore",    0x37E1D88ULL, 1 },
-    { "WeaponDatas::IsShowStore",             0x38954ECULL, 1 },
+    // (emb25 tried 14 per-item IsShowStore getter stubs here; device-confirmed ineffective — the store
+    // list-builders apply IsShowStore AND one/two activity ShowInStore gates, so items passing the getter are
+    // still dropped by the activity gate. Replaced by the WORD_PATCHES "show-all" branches below, which bypass
+    // every gate at the list-builder. Getters reverted to avoid blanket price/flag overrides.)
 };
 #define N_PATCHES ((int)(sizeof(PATCHES) / sizeof(PATCHES[0])))
+
+// --- mid-method word patches: overwrite ONE 32-bit instruction inside a method (not its entry). The shop
+// "show everything" fix. Each store list-builder filters the (full, gallery-identical) config item set by
+// get_IsShowStore AND one/two activity ShowInStore gates, so stubbing the getters alone was insufficient
+// (emb25, device-confirmed): an item passing IsShowStore is still dropped by the activity gate. Instead we
+// retarget the IsShowStore skip-branch (a `tbz` that jumps to loop-continue) straight to the item-APPEND
+// block, bypassing the getter AND every activity gate in one 4-byte write; the append blocks reload the
+// list/item from loop-stable registers (verified on the decoded image), so the redirect is self-contained.
+// Applied after settle with an expect check (the decoded "before" word) so a wrong/undecoded build is never
+// half-patched. Price + buyability need no patch: a listed item shows its config price via the live cell and
+// its buy reaches a reqBuy* RPC the embedded server already answers with success. This bypasses event/time
+// gates too (intended for show-everything), so time-limited items always appear.
+typedef struct { const char *name; uint64_t rva; uint32_t expect; uint32_t word; } cnr_word_patch_t;
+
+static const cnr_word_patch_t WORD_PATCHES[] = {
+    { "StoreWeaponListCtrl::DisplayWeapons show-all",        0x3FC9598ULL, 0x36000880u, 0x1400002Cu }, // -> append 0x3FC9648
+    { "StoreArmorListCtrl::DisplayArmors show-all",          0x3FBE54CULL, 0x36000AC0u, 0x14000038u }, // -> append 0x3FBE62C
+    { "StoreSkinListCtrl::DisplaySkins show-all",            0x3FC7B60ULL, 0x3607FEE0u, 0x140000D6u }, // -> append 0x3FC7EB8
+    { "StoreWeaponSkinListCtrl::DisplayWeaponSkins show-all", 0x3FCA62CULL, 0x3607F8E0u, 0xD503201Fu }, // nop the skip tbz
+};
+#define N_WORD_PATCHES ((int)(sizeof(WORD_PATCHES) / sizeof(WORD_PATCHES[0])))
 
 static uintptr_t g_il2cpp_base;
 
@@ -377,6 +383,24 @@ static void *patch_thread(void *_unused) {
         }
     }
     LOGI("patch: applied %d/%d store-visibility patches", ok, N_PATCHES);
+
+    // Shop "show everything": retarget each store list-builder's IsShowStore skip-branch to the item-append
+    // block (one 32-bit word each), with an expect check so we only write when the decoded "before" word
+    // matches. The list-builders run when the store opens (well after this settle), so the write is in place.
+    int wok = 0;
+    for (int i = 0; i < N_WORD_PATCHES; i++) {
+        uintptr_t at = g_il2cpp_base + WORD_PATCHES[i].rva;
+        uint32_t w;
+        if (read_word(at, &w) != 0) { LOGW("showall: %s @%p not readable yet", WORD_PATCHES[i].name, (void *)at); continue; }
+        if (w != WORD_PATCHES[i].expect) {
+            LOGW("showall: %s @%p word %08x != expect %08x; skipped", WORD_PATCHES[i].name, (void *)at, w, WORD_PATCHES[i].expect);
+            continue;
+        }
+        int rc = write_word(at, WORD_PATCHES[i].word);
+        if (rc == 0) { LOGI("showall: %s @%p %08x -> %08x", WORD_PATCHES[i].name, (void *)at, w, WORD_PATCHES[i].word); wok++; }
+        else LOGW("showall: %s @%p FAILED (mprotect errno=%d)", WORD_PATCHES[i].name, (void *)at, -rc);
+    }
+    LOGI("showall: applied %d/%d store-list show-all patches", wok, N_WORD_PATCHES);
     return 0;
 }
 
