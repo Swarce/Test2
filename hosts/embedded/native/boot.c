@@ -110,13 +110,20 @@ static const cnr_word_patch_t WORD_PATCHES[] = {
     { "StoreArmorListCtrl::DisplayArmors show-all",          0x3FBE54CULL, 0x36000AC0u, 0x14000038u }, // -> append 0x3FBE62C
     { "StoreSkinListCtrl::DisplaySkins show-all",            0x3FC7B60ULL, 0x3607FEE0u, 0x140000D6u }, // -> append 0x3FC7EB8
     { "StoreWeaponSkinListCtrl::DisplayWeaponSkins show-all", 0x3FCA62CULL, 0x3607F8E0u, 0xD503201Fu }, // nop the skip tbz
-    // Buy-button always shown. In the item-detail button controller, StoreDetailBtnInfoController::InitPrice
-    // gates the buy button on arg b (w26): `tbz w26,#0,#0x37D9A88` skips the block that SetActive(true)s the buy
-    // button ([this+0x48]) and SetActive(false)s the go-get/owned buttons ([this+0x60]/[this+0x98]), landing at
-    // the shared continuation 0x37D9A88. For not-for-sale items the caller passes b=false, so no buy button —
-    // this is why some revealed items can't be bought. NOP the tbz so the buy block always runs, then flow
-    // merges back normally; buy reaches a reqBuy* the server grants. (Game.PL region, not HTProtect-protected.)
-    { "StoreDetailBtnInfoController::InitPrice force buy button", 0x37D99E0ULL, 0x3600055Au, 0xD503201Fu },
+    // (emb27 NOPped InitPrice's `tbz w26,#0,#0x37D9A88` @0x37D99E0 to force the buy button — WRONG: w26 is the
+    // "owned" flag and [this+0x48] is the OWNED button, so it made every weapon show "owned". Reverted.)
+    //
+    // emb28 buy-button for not-for-sale WEAPONS, done correctly (workflow-verified). In InitPrice(bool hasPrice
+    // =w25, bool isOwn=w26, ...) the BUY button is mBuyBtn [this+0x60], SetActive(true) at 0x37D9AC4 reachable
+    // iff isOwn==false AND hasPrice==true AND tips empty. InitStore_Weapon passes tips=null always, so the ONLY
+    // thing suppressing BUY on a not-owned weapon is hasPrice=false (= ActivityConfigManager::IsItemShowPrice,
+    // false for not-for-sale/activity-gated items). Force hasPrice=true at the single store site: `mov w22,w0`
+    // (store IsItemShowPrice result) -> `movz w22,#1`; w22 feeds hasPrice at both InitPrice call sites (exchange
+    // `and w1,w22,#1` @0x37D83EC and price @0x37D8568). isOwn (w26) is untouched, so genuinely-owned weapons
+    // keep the OWNED tag (does NOT repeat emb27). Buy taps reach OnClick_BuyBtn -> BuyItem -> StoreBuyConfirm ->
+    // reqBuySystemWeapon/reqExchangeSystemWeapon, which the server grants. Weapon-scoped by design (other tabs
+    // have their own InitStore_* hasPrice site; extend the same way if they also hide buy). Game.PL region.
+    { "InitStore_Weapon force hasPrice (show buy)", 0x37D83A0ULL, 0x2A0003F6u, 0x52800036u },
 };
 #define N_WORD_PATCHES ((int)(sizeof(WORD_PATCHES) / sizeof(WORD_PATCHES[0])))
 

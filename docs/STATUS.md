@@ -488,3 +488,21 @@ HTProtect-protected; verified tbz decode (Rt=w26,target=0x37D9A88). Only libcnrb
 apksigner PASS, cert bfa12fc0…c43928. Shop now: all items shown (4 list-builder branches) + always buyable
 (buy-button NOP + server grants). Remaining minor: genuinely price-0 config items show 0 (cosmetic). With shop
 done, next is task #15 (remove anti-tamper stack).
+
+**emb28 (2026-12-06): shop buy-button fix — corrected (emb27 was wrong).**
+Device on emb27: every weapon showed the OWNED button instead of BUY. Root cause: emb27 NOPped
+`tbz w26,#0,#0x37D9A88` @0x37D99E0 believing w26 was a "for-sale" flag and [this+0x48] the buy button. It is the
+opposite — w26 is isOwn and [this+0x48] is the OWNED tag — so forcing that block lit "owned" on everything.
+Reverted. Workflow (wh9bunptj) re-mapped InitPrice adversarially: InitPrice(bool hasPrice=w25, bool isOwn=w26,
+PropsType=w20, int price=w22, int discountPrice=w21, float, string tips=x23, bool isLimit=w24); buy button is
+mBuyBtn [this+0x60], SetActive(true) at 0x37D9AC4 reachable iff isOwn==false AND hasPrice==true AND tips empty.
+InitStore_Weapon always passes tips=null, so the only thing suppressing BUY on a not-owned weapon is
+hasPrice=false (ActivityConfigManager::IsItemShowPrice, false for not-for-sale/activity-gated items). Fix: force
+hasPrice=true at the single store site — `mov w22,w0` (store IsItemShowPrice result) @0x37D83A0 (word
+0x2A0003F6) -> `movz w22,#1` (0x52800036); w22 feeds hasPrice at both InitPrice call sites. isOwn (w26) is
+untouched, so genuinely-owned weapons keep the OWNED tag — this does NOT repeat emb27. Buy taps reach
+OnClick_BuyBtn -> BuyItem -> StoreBuyConfirm -> reqBuySystemWeapon/reqExchangeSystemWeapon, which the server
+grants. Weapon-scoped by design; other tabs have their own InitStore_* hasPrice site — extend the same way if
+they also hide buy. Game.PL region, not HTProtect-protected; expect word verified on decoded image. Only
+libcnrboot.so changed vs emb22; apksigner PASS, cert bfa12fc0…c43928. Delivered; awaiting device confirmation.
+With the shop confirmed, next is task #15 (remove the anti-tamper stack).
