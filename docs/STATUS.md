@@ -530,3 +530,27 @@ libcnrboot.so changed vs emb22; apksigner PASS, cert bfa12fc0…c43928. Delivere
 Inventory correction (Facet 3): pglarmor/buffer_pgl/file_lock_pgl/apminsight* are ByteDance SDK libs (geckox/
 APM/xz-decompress), NOT NetEase detectors — leave alone. Real detector stack = libNetHTProtect + libnms +
 libhtpcrash(_dumper).
+
+**emb-htA RESULT (2026-12-06): BREAKTHROUGH — managed defang defeats the HTProtect tamper response.**
+Device log (f20705d2, S22 SM-S901E, Android 16): second launch applied ALL patches at 0 ms — defang
+InitThreadExit/Crash 394126d7/39412ad7 -> 52800017, the QueryAndroidPackState->0 integrity canary (was decoded
+f81d0ffe), 4/4 store-visibility, 5/5 show-all, seccomp armed at +5 s — and REACHED enter_home and the gamemodes
+screen, running ~81 s then closed cleanly (onTrimMemory/onPause/onDestroy, no crash/kill). This is decisive:
+emb23 (the SAME QueryAndroidPackState->0 byte-patch on an HTProtect-PROTECTED method, NO defang) wedged the
+file-check; emb-htA differs ONLY by the two-instruction managed-watchdog defang, and it now survives to home.
+=> HTProtect's tamper RESPONSE for the PAD/flow CRC-integrity check is the MANAGED watchdog thread spawned by
+NetSecProtect::init, gated by InitThreadExit/InitThreadCrash; zeroing those (0x3D79B20/0x3D79B58) neuters it.
+Facet 4's "native-autonomous kill likely" did NOT materialize for this detector — the managed defang was
+sufficient. The integrity wall that blocked ff_late (task #11) and any Game.Pad.*/HomeState byte-patch is DOWN.
+Server served the account (user_level 100, coin/gem/luckypoint 2e9). The canary QueryAndroidPackState->0 is now
+promoted from throwaway-diagnostic to a candidate ff_late lever (returning 0 let the flow reach gamemodes; the
+exact value/method for full mode PLAYABILITY is the next question).
+Non-issues observed: first launch crashed on an Android IME binder "Bad file descriptor" (BinderProxy.transact
+-> InputMethodManager.setInputMethodSwitchDisable) on an early background/pause, with a secondary logging
+SIGSEGV inside JVM_Exit's CallExitHook — an Android framework glitch, not a tamper kill and not in our patch
+path; the relaunch was clean. The PlayCore SIGSEGVs were short-lived GMS helper processes (tombstoned perm
+denied). Watch for IME-crash recurrence; if it repeats on background, investigate whether seccomp exit_group
+-> EPERM perturbs clean shutdown (second run exited fine, so not reliably implicated).
+Next: (A) lock the defang in as permanent (keep both field-zeros); (B) determine ff_late mode playability and
+the correct PAD treatment for full unlock (task #11, now unblocked); (C) optional full physical removal of the
+HTProtect lib stack (task #15) for a clean "removed, not just defanged" result — Stage B design wf running.
