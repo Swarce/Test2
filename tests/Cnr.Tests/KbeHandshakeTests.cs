@@ -1,4 +1,6 @@
 using System.Net.Sockets;
+using Cnr.Services.Account;
+using Cnr.Core;
 using Cnr.Services.Kbe;
 
 namespace Cnr.Tests;
@@ -16,7 +18,7 @@ public sealed class KbeHandshakeTests
     [Fact]
     public async Task Loginapp_login_redirects_to_baseapp_without_a_udp_port()
     {
-        await using var kbe = new KbeListener();
+        await using var kbe = new KbeListener(new AccountStore(TestData.TempDir(), new SystemClock()));
         int port = kbe.Start("127.0.0.1", 0);
         Assert.True(port > 0);
 
@@ -52,7 +54,7 @@ public sealed class KbeHandshakeTests
     public async Task Baseapp_login_puts_the_avatar_into_the_world()
     {
         KbeListener.GuildInitDelayMs = 60_000; // keep the delayed guild-init push out of this test's frames
-        await using var kbe = new KbeListener();
+        await using var kbe = new KbeListener(new AccountStore(TestData.TempDir(), new SystemClock()));
         int port = kbe.Start("127.0.0.1", 0);
         using var c = new TcpClient();
         await c.ConnectAsync("127.0.0.1", port);
@@ -107,7 +109,7 @@ public sealed class KbeHandshakeTests
         // (-105, "no guild") makes the client clear guild data and mark init done. Shorten the push delay so the
         // test does not wait the production 1.5 s.
         KbeListener.GuildInitDelayMs = 50;
-        await using var kbe = new KbeListener();
+        await using var kbe = new KbeListener(new AccountStore(TestData.TempDir(), new SystemClock()));
         int port = kbe.Start("127.0.0.1", 0);
         using var c = new TcpClient();
         await c.ConnectAsync("127.0.0.1", port);
@@ -150,7 +152,7 @@ public sealed class KbeHandshakeTests
     public async Task Store_buys_are_answered_with_success_so_the_client_grants_offline()
     {
         KbeListener.GuildInitDelayMs = 60_000; // keep the delayed guild-init push out of this test's frames
-        await using var kbe = new KbeListener();
+        await using var kbe = new KbeListener(new AccountStore(TestData.TempDir(), new SystemClock()));
         int port = kbe.Start("127.0.0.1", 0);
         using var c = new TcpClient();
         await c.ConnectAsync("127.0.0.1", port);
@@ -233,7 +235,7 @@ public sealed class KbeHandshakeTests
     public async Task Heartbeat_tick_is_answered_with_a_bare_onAppActiveTickCB()
     {
         KbeListener.GuildInitDelayMs = 60_000; // keep the delayed guild-init push out of this test's frames
-        await using var kbe = new KbeListener();
+        await using var kbe = new KbeListener(new AccountStore(TestData.TempDir(), new SystemClock()));
         int port = kbe.Start("127.0.0.1", 0);
         using var c = new TcpClient();
         await c.ConnectAsync("127.0.0.1", port);

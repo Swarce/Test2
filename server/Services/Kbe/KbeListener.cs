@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using Cnr.Core;
+using Cnr.Services.Account;
 
 namespace Cnr.Services.Kbe;
 
@@ -24,8 +25,12 @@ namespace Cnr.Services.Kbe;
 public sealed class KbeListener : IAsyncDisposable
 {
     private readonly CancellationTokenSource _cts = new();
+    private readonly AccountStore _store;
     private TcpListener? _listener;
     private Task? _loop;
+
+    /// <summary>The account store supplies the player's persisted inventory at login and records purchases.</summary>
+    public KbeListener(AccountStore store) => _store = store;
 
     public int Port { get; private set; }
 
@@ -98,6 +103,10 @@ public sealed class KbeListener : IAsyncDisposable
     {
         public string App = "?";
 
+        /// <summary>The account this baseapp connection is playing, set at loginBaseapp. Purchases on this
+        /// connection are recorded against it so they persist. 0 until the world login resolves it.</summary>
+        public ulong AccountId;
+
         /// <summary>
         /// Serialises every write to this connection's stream. The read loop sends inline during dispatch, but
         /// the guild-init release is pushed from a delayed background task, so two writers can target the same
@@ -161,7 +170,7 @@ public sealed class KbeListener : IAsyncDisposable
                 KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, aliasId, args.ToArray()));
 
     /// <summary>Handle one framed message. Returns false to close the connection.</summary>
-    private static async Task<bool> Dispatch(NetworkStream s, Conn conn, ushort id, byte[] body)
+    private async Task<bool> Dispatch(NetworkStream s, Conn conn, ushort id, byte[] body)
     {
         switch (id)
         {
@@ -202,8 +211,12 @@ public sealed class KbeListener : IAsyncDisposable
                 //      docs/research/04-kbengine.md. (Expected to pass login; to be confirmed on a device.)
                 var r = new KbeReader(body, 0, body.Length);
                 string account = r.Str();
+                // Resolve the player and load their persisted inventory; record it on the connection so buys
+                // on this session are credited to it.
+                var player = _store.ForWorld(account);
+                conn.AccountId = player.AccountId;
                 const ulong uuid = 0x1000_0001UL; const int eid = 1;
-                const ulong avatarId = 10_000_001UL;
+                ulong avatarId = player.AvatarId != 0 ? player.AvatarId : 10_000_001UL;
                 var now = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
                 await Send(conn, s, KbeMsg.Client_onCreatedProxies, KbeMsg.CreatedProxies(uuid, eid, "Avatar"));
@@ -217,15 +230,19 @@ public sealed class KbeListener : IAsyncDisposable
 
                 await Send(conn, s, KbeMsg.Client_onEntityEnterWorld, KbeMsg.EntityEnterWorld(eid, AvatarDef.ModuleId));
 
+                var datas = AvatarDataBuilder.Build(player); // owned inventory -> AvatarData protobuf
                 var a = new KbeWriter();
                 a.U64(avatarId);                 // avatarId -> MineAvatarId
                 a.U64(now);                      // now (server time, unix seconds) -> TimeFixer
-                a.Blob(Array.Empty<byte>());     // datas:  AvatarData protobuf (empty = defaults)
+                a.Blob(datas);                   // datas:  AvatarData protobuf (persisted inventory)
                 a.Blob(Array.Empty<byte>());     // extra:  LoginExtraData protobuf (empty = defaults)
                 await Send(conn, s, KbeMsg.Client_onRemoteMethodCall,
                     KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, AvatarDef.Method_onConnectInitSuccessNew, a.ToArray()));
 
-                Log.Info("kbe", $"<- baseapp loginBaseapp account={account} -> Avatar eid={eid} props={props.Count} onConnectInitSuccessNew(avatarId={avatarId},now={now})");
+                Log.Info("kbe", $"<- baseapp loginBaseapp account={account} -> Avatar eid={eid} props={props.Count} " +
+                                $"onConnectInitSuccessNew(avatarId={avatarId},now={now}) inventory[w={player.SystemWeapons.Count} " +
+                                $"s={player.SystemSkins.Count} a={player.SystemArmors.Count} ws={player.SystemWeaponSkins.Count} " +
+                                $"tp={player.TexturePkgs.Count} we={player.WeaponEffects.Count}] datas={datas.Length}B");
 
                 // Guild-init release. After login-complete the lobby registers a GuildInitStateChanged callback
                 // and WAITS on it (a device trace shows it never resolves offline, then a ~30 s watchdog raises
@@ -281,7 +298,8 @@ public sealed class KbeListener : IAsyncDisposable
                             uint itemId = r.U32();              // weaponId (remaining int32,uint8,uint8 unused here)
                             var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.I32(0);
                             await SendResult(conn, s, eid, AvatarDef.Res.BuySystemWeaponResult, a);
-                            Log.Info("kbe", $"<- reqBuySystemWeapon(weaponId={itemId}) -> result=200 granted");
+                            bool added = _store.AddOwned(conn.AccountId, OwnedKind.SystemWeapon, itemId);
+                            Log.Info("kbe", $"<- reqBuySystemWeapon(weaponId={itemId}) -> result=200 granted{(added ? " +owned" : "")}");
                             break;
                         }
                         case AvatarDef.Req.BuySystemSkin:
@@ -289,7 +307,8 @@ public sealed class KbeListener : IAsyncDisposable
                             uint itemId = r.U32();
                             var a = new KbeWriter(); a.I32(ok); a.U32(itemId);
                             await SendResult(conn, s, eid, AvatarDef.Res.BuySystemSkinResult, a);
-                            Log.Info("kbe", $"<- reqBuySystemSkin(skinId={itemId}) -> result=200 granted");
+                            bool added = _store.AddOwned(conn.AccountId, OwnedKind.SystemSkin, itemId);
+                            Log.Info("kbe", $"<- reqBuySystemSkin(skinId={itemId}) -> result=200 granted{(added ? " +owned" : "")}");
                             break;
                         }
                         case AvatarDef.Req.BuySystemArmor:
@@ -297,7 +316,8 @@ public sealed class KbeListener : IAsyncDisposable
                             uint itemId = r.U32();
                             var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.Blob(Array.Empty<byte>());
                             await SendResult(conn, s, eid, AvatarDef.Res.BuySystemArmorResult, a);
-                            Log.Info("kbe", $"<- reqBuySystemArmor(armorId={itemId}) -> result=200 granted");
+                            bool added = _store.AddOwned(conn.AccountId, OwnedKind.SystemArmor, itemId);
+                            Log.Info("kbe", $"<- reqBuySystemArmor(armorId={itemId}) -> result=200 granted{(added ? " +owned" : "")}");
                             break;
                         }
                         case AvatarDef.Req.BuySystemItemGroup:
@@ -323,7 +343,8 @@ public sealed class KbeListener : IAsyncDisposable
                             uint itemId = r.U32();
                             var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.I32(0);
                             await SendResult(conn, s, eid, AvatarDef.Res.BuyWeaponEffectResult, a);
-                            Log.Info("kbe", $"<- reqBuyWeaponEffect(id={itemId}) -> result=200 granted");
+                            bool added = _store.AddOwned(conn.AccountId, OwnedKind.WeaponEffect, itemId);
+                            Log.Info("kbe", $"<- reqBuyWeaponEffect(id={itemId}) -> result=200 granted{(added ? " +owned" : "")}");
                             break;
                         }
                         case AvatarDef.Req.BuyTexturePkg:
@@ -331,7 +352,8 @@ public sealed class KbeListener : IAsyncDisposable
                             uint itemId = r.U32();
                             var a = new KbeWriter(); a.I32(ok); a.U32(itemId);
                             await SendResult(conn, s, eid, AvatarDef.Res.BuyTexturePkgResult, a);
-                            Log.Info("kbe", $"<- reqBuyTexturePkg(id={itemId}) -> result=200 granted");
+                            bool added = _store.AddOwned(conn.AccountId, OwnedKind.TexturePkg, itemId);
+                            Log.Info("kbe", $"<- reqBuyTexturePkg(id={itemId}) -> result=200 granted{(added ? " +owned" : "")}");
                             break;
                         }
                         case AvatarDef.Req.BuyGuildItem:

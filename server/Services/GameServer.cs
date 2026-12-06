@@ -31,7 +31,7 @@ public sealed class GameServer : IAsyncDisposable
 {
     private readonly ServerSettings _settings;
     private readonly HttpServer _http;
-    private readonly KbeListener _kbe = new();
+    private readonly KbeListener _kbe;
     private readonly CancellationTokenSource _cts = new();
     private Task? _statusLoop;
 
@@ -50,6 +50,7 @@ public sealed class GameServer : IAsyncDisposable
         Directory.CreateDirectory(settings.SaveDir);
         Router = new RouterService(settings);
         Accounts = new AccountStore(settings.SaveDir, Clock);
+        _kbe = new KbeListener(Accounts);
         Patch = new PatchService(settings.PatchDir);
         AccountHandlers.Register(Api, Accounts);
         LoadEndpointTable(Path.Combine(settings.DataDir, "content", "endpoints.json"));

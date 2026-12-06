@@ -1,0 +1,83 @@
+using Cnr.Services.Account;
+
+namespace Cnr.Services.Kbe;
+
+/// <summary>
+/// Serialises a player's owned items into the <c>riovox.protocol.common.client.AvatarData</c> protobuf that
+/// the server delivers in <c>onConnectInitSuccessNew(datas)</c>. This is the authoritative inventory the client
+/// loads at login: without it the owned lists are empty, so a purchase the client adds locally (on a buy
+/// result==200) is lost on the next login. Field numbers and the map-entry layout are from the client's own
+/// AvatarData descriptor (recovered proto; see docs/research/04-kbengine.md). Map entries always emit the value
+/// field even when the value message is empty, matching canonical protobuf output.
+/// </summary>
+public static class AvatarDataBuilder
+{
+    // AvatarData field numbers.
+    private const int FSystemWeapons = 1;     // map<uint32, WeaponExtraData>
+    private const int FSystemSkins = 2;       // repeated uint32 (packed)
+    private const int FProps = 3;             // AvatarPropsData
+    private const int FTexturePkgs = 7;       // repeated uint32 (packed)
+    private const int FSystemArmors = 10;     // map<uint32, SystemArmorExtraData>
+    private const int FSystemWeaponSkins = 14;// repeated uint32 (packed)
+
+    // WeaponExtraData field numbers.
+    private const int FWeaponLevel = 2;       // uint32
+
+    // AvatarPropsData field numbers.
+    private const int FWeaponEffects = 8;     // map<uint32, uint32>
+
+    // The level we stamp on a newly-owned system weapon. The client, when it adds a bought weapon locally,
+    // builds a WeaponExtraData at the weapon's minimum level; we do not have that config server-side, so we
+    // use 1 (a valid, owned, lowest-grade weapon). Cosmetic only — ownership is what the inventory checks.
+    private const uint DefaultWeaponLevel = 1;
+
+    public static byte[] Build(LocalAccount a)
+    {
+        var w = new ProtoWriter();
+
+        // field 1: systemWeapons map<uint32 weaponId, WeaponExtraData{level}>
+        foreach (var id in a.SystemWeapons)
+        {
+            var value = new ProtoWriter();
+            value.VarintField(FWeaponLevel, DefaultWeaponLevel);
+            var entry = new ProtoWriter();
+            entry.VarintField(1, id);                 // map key
+            entry.LenField(2, value.ToArray());       // map value (always present)
+            w.LenField(FSystemWeapons, entry.ToArray());
+        }
+
+        // field 2: systemSkins (packed uint32)
+        w.PackedUInt32(FSystemSkins, a.SystemSkins);
+
+        // field 3: props (AvatarPropsData) — only the parts we grant (weaponEffects map<uint32,uint32=1>)
+        if (a.WeaponEffects.Count > 0)
+        {
+            var props = new ProtoWriter();
+            foreach (var id in a.WeaponEffects)
+            {
+                var entry = new ProtoWriter();
+                entry.VarintField(1, id);             // key
+                entry.VarintField(2, 1);              // value (count/level = 1)
+                props.LenField(FWeaponEffects, entry.ToArray());
+            }
+            w.LenField(FProps, props.ToArray());
+        }
+
+        // field 7: texturePkgs (packed uint32)
+        w.PackedUInt32(FTexturePkgs, a.TexturePkgs);
+
+        // field 10: systemArmors map<uint32 armorId, SystemArmorExtraData{}> (empty value)
+        foreach (var id in a.SystemArmors)
+        {
+            var entry = new ProtoWriter();
+            entry.VarintField(1, id);                 // key
+            entry.LenField(2, Array.Empty<byte>());   // empty value message (still present)
+            w.LenField(FSystemArmors, entry.ToArray());
+        }
+
+        // field 14: systemWeaponSkins (packed uint32)
+        w.PackedUInt32(FSystemWeaponSkins, a.SystemWeaponSkins);
+
+        return w.ToArray();
+    }
+}

@@ -17,8 +17,34 @@ public sealed class LocalAccount
     public ulong CreateTime { get; set; }
     public ulong LastLoginTime { get; set; }
 
-    public LocalAccount Snapshot() => (LocalAccount)MemberwiseClone();
+    // Owned items, persisted so a purchase survives relogin. The client adds a bought id to its in-memory
+    // AvatarData on a buy result==200, but reloads AvatarData from the server at every login, so ownership has
+    // to live here and be sent back in onConnectInitSuccessNew(datas). Each list is a set of ids (deduped on
+    // insert). See AvatarDataBuilder for how these map onto the AvatarData protobuf fields.
+    public List<uint> SystemWeapons { get; set; } = [];     // weapon ids
+    public List<uint> SystemSkins { get; set; } = [];       // character/weapon skin ids (AvatarData.systemSkins)
+    public List<uint> SystemArmors { get; set; } = [];      // armor ids
+    public List<uint> SystemWeaponSkins { get; set; } = []; // weapon-skin ids (AvatarData.systemWeaponSkins)
+    public List<uint> TexturePkgs { get; set; } = [];       // texture package ids
+    public List<uint> WeaponEffects { get; set; } = [];     // weapon-effect ids (AvatarData.props.weaponEffects)
+
+    // A MemberwiseClone is shallow, so the lists would be shared with the stored instance; clone them too so a
+    // snapshot handed outside the lock cannot mutate (or be mutated by) the live account.
+    public LocalAccount Snapshot()
+    {
+        var c = (LocalAccount)MemberwiseClone();
+        c.SystemWeapons = [.. SystemWeapons];
+        c.SystemSkins = [.. SystemSkins];
+        c.SystemArmors = [.. SystemArmors];
+        c.SystemWeaponSkins = [.. SystemWeaponSkins];
+        c.TexturePkgs = [.. TexturePkgs];
+        c.WeaponEffects = [.. WeaponEffects];
+        return c;
+    }
 }
+
+/// <summary>Which owned-item collection a purchase lands in.</summary>
+public enum OwnedKind { SystemWeapon, SystemSkin, SystemArmor, SystemWeaponSkin, TexturePkg, WeaponEffect }
 
 public sealed class AccountFile
 {
@@ -105,6 +131,65 @@ public sealed class AccountStore
     public LocalAccount? ByToken(string token)
     {
         lock (_gate) return _file.Accounts.FirstOrDefault(a => a.Token.Length > 0 && a.Token == token)?.Snapshot();
+    }
+
+    /// <summary>
+    /// Resolve the account to drive the KBE world for this baseapp login: by account name, else — since this is
+    /// a single-player server — the most recently used one, else a fresh one. Returns a snapshot (the live list
+    /// is mutated only under the lock by <see cref="AddOwned"/>). The returned <see cref="LocalAccount.AccountId"/>
+    /// is the handle to pass back to AddOwned.
+    /// </summary>
+    public LocalAccount ForWorld(string accountName)
+    {
+        lock (_gate)
+        {
+            var acc = _file.Accounts.FirstOrDefault(a => accountName.Length > 0 && a.AccountName == accountName)
+                   ?? _file.Accounts.OrderByDescending(a => a.LastLoginTime).FirstOrDefault();
+            if (acc == null)
+            {
+                acc = new LocalAccount
+                {
+                    AccountId = _file.NextId++,
+                    AccountName = accountName,
+                    CreateTime = _clock.UnixSeconds(),
+                    LastLoginTime = _clock.UnixSeconds(),
+                };
+                acc.AvatarId = acc.AccountId;
+                _file.Accounts.Add(acc);
+                Save();
+                Log.Info("account", $"created local account {acc.AccountId} (world login)");
+            }
+            return acc.Snapshot();
+        }
+    }
+
+    private static List<uint>? ListFor(LocalAccount a, OwnedKind kind) => kind switch
+    {
+        OwnedKind.SystemWeapon => a.SystemWeapons,
+        OwnedKind.SystemSkin => a.SystemSkins,
+        OwnedKind.SystemArmor => a.SystemArmors,
+        OwnedKind.SystemWeaponSkin => a.SystemWeaponSkins,
+        OwnedKind.TexturePkg => a.TexturePkgs,
+        OwnedKind.WeaponEffect => a.WeaponEffects,
+        _ => null,
+    };
+
+    /// <summary>
+    /// Record that an account now owns an item (idempotent). Persists immediately so the purchase survives a
+    /// crash or relogin. Returns true if the item was newly added. Unknown account id or kind is a no-op.
+    /// </summary>
+    public bool AddOwned(ulong accountId, OwnedKind kind, uint id)
+    {
+        lock (_gate)
+        {
+            var acc = _file.Accounts.FirstOrDefault(a => a.AccountId == accountId);
+            var list = acc != null ? ListFor(acc, kind) : null;
+            if (list == null) return false;
+            if (list.Contains(id)) return false;
+            list.Add(id);
+            Save();
+            return true;
+        }
     }
 
     private void Save() => AtomicFile.Write(_path, JsonSerializer.SerializeToUtf8Bytes(_file, AccountJson.Default.AccountFile));
