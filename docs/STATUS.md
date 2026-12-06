@@ -254,3 +254,18 @@ Keeps the emb17 GOT hooks and the emb18 crash reporter. Only `libcnrboot.so` cha
 up; to be confirmed on a device. If seccomp install is refused, it logs and runs unprotected (fallback: no
 other root-free vector remains — would need a rooted/Frida run).
 
+**emb19 device result (2026-12-06):** restart loop — **75** process generations, each ~0.4 s, every one
+installing the seccomp filter then dying, with **zero `TRAPPED`/`CRASH`**. Self-inflicted: the filter trapped
+`__NR_exit` **(93)**, which is **per-thread** exit (bionic calls it on every thread teardown); threads that
+block SIGSYS were then hard-killed by the kernel (no handler could run), crashing startup. Process termination
+is `exit_group` **(94)**, not 93.
+
+**emb20 (2026-12-06):** drop `exit`(93) from the filter entirely (thread teardown flows again) and switch the
+action from `RET_TRAP` to **`RET_ERRNO(EPERM)`** — the kill syscall returns an error with **no signal at all**,
+so a SIGSYS-blocking protector thread can't be hard-killed by our own filter and no handler is needed. Blocked:
+`exit_group` unconditionally, and `kill`/`tkill`/`tgkill` only for `SIGKILL`(9)/`SIGABRT`(6) (ART's
+GC/suspension/dump signals pass through). The crash reporter + GOT hooks stay. Only `libcnrboot.so` changed.
+Expected: startup loop gone and the hall stays up; to be confirmed on a device. If it survives startup but
+still dies on store interaction, the killer uses another vector (`rt_tgsigqueueinfo`/`pidfd_send_signal`, or
+`tgkill` with a non-9/6 signal) and the filter widens next.
+

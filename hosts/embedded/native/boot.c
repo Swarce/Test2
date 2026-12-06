@@ -374,30 +374,36 @@ static void install_antikill_seccomp(void) {
     if (sigaction(SIGSYS, &sa, 0) != 0) { LOGE("antikill: sigaction(SIGSYS) failed errno=%d", errno); return; }
 
     // seccomp_data offsets: nr@0, arch@4, args[1]@24, args[2]@32 (low word first, little-endian).
+    // IMPORTANT: __NR_exit (93) is PER-THREAD exit (bionic's thread pool calls it on every thread teardown) —
+    // trapping it crashes startup. Only __NR_exit_group (94) ends the process. We use RET_ERRNO (EPERM), not
+    // RET_TRAP: the kill syscall simply returns an error with NO signal, so a protector thread that blocks
+    // SIGSYS cannot be hard-killed by our own filter, and no SIGSYS handler is needed. The caller sees the
+    // kill "fail" and keeps running. exit_group is blocked unconditionally (a running app never calls it);
+    // kill/tkill/tgkill only for SIGKILL(9)/SIGABRT(6) so ART's GC/suspension/dump signals pass through.
     #define OFF_NR   (offsetof(struct seccomp_data, nr))
     #define OFF_ARCH (offsetof(struct seccomp_data, arch))
     #define OFF_A1   (offsetof(struct seccomp_data, args[1]))
     #define OFF_A2   (offsetof(struct seccomp_data, args[2]))
+    #define RET_DENY (SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA))
     struct sock_filter filter[] = {
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, OFF_ARCH),
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_AARCH64, 1, 0),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),              // I2 other arch -> allow
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, OFF_NR),               // I3
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_exit,       13, 0), // I4 -> TRAP(I18)
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_exit_group, 12, 0), // I5 -> TRAP
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_kill,        3, 0), // I6 -> KILLCHK(I10)
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tkill,       2, 0), // I7 -> KILLCHK
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tgkill,      5, 0), // I8 -> TGCHK(I14)
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),              // I9 default allow
-        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, OFF_A1),               // I10 KILLCHK: sig = args[1]
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 9, 6, 0),             // I11 SIGKILL -> TRAP
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 6, 5, 0),             // I12 SIGABRT -> TRAP
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),              // I13 allow
-        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, OFF_A2),               // I14 TGCHK: sig = args[2]
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 9, 2, 0),             // I15 SIGKILL -> TRAP
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 6, 1, 0),             // I16 SIGABRT -> TRAP
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),              // I17 allow
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),              // I18 TRAP
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_exit_group, 12, 0), // I4 -> DENY(I17)
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_kill,        3, 0), // I5 -> KILLCHK(I9)
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tkill,       2, 0), // I6 -> KILLCHK
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tgkill,      5, 0), // I7 -> TGCHK(I13)
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),              // I8 default allow
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, OFF_A1),               // I9 KILLCHK: sig = args[1]
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 9, 6, 0),             // I10 SIGKILL -> DENY
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 6, 5, 0),             // I11 SIGABRT -> DENY
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),              // I12 allow
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, OFF_A2),               // I13 TGCHK: sig = args[2]
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 9, 2, 0),             // I14 SIGKILL -> DENY
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 6, 1, 0),             // I15 SIGABRT -> DENY
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),              // I16 allow
+        BPF_STMT(BPF_RET | BPF_K, RET_DENY),                      // I17 DENY (EPERM, no signal)
     };
     struct sock_fprog prog = { .len = (unsigned short)(sizeof(filter) / sizeof(filter[0])), .filter = filter };
 
@@ -407,7 +413,7 @@ static void install_antikill_seccomp(void) {
         LOGW("antikill: seccomp(TSYNC) failed errno=%d; trying prctl", errno);
         rc = prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog, 0, 0);
     }
-    if (rc == 0) LOGI("antikill: seccomp filter installed (exit/exit_group + kill-family SIGKILL/SIGABRT trapped)");
+    if (rc == 0) LOGI("antikill: seccomp filter installed (exit_group + kill-family SIGKILL/SIGABRT -> EPERM)");
     else         LOGE("antikill: seccomp install failed errno=%d (app runs unprotected)", errno);
 }
 
