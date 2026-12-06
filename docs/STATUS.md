@@ -477,3 +477,14 @@ Caveats to confirm on device: (1) items genuinely priceless in config show 0 —
 (targeted, not a blanket price override); (2) the system-store buy opens a BLOCKING overlay before the RPC, so
 any reqBuy a tab uses that the server does NOT handle would hang the overlay — all main types are handled; if a
 tab hangs, add its reqBuy to KbeListener. Store opens after the +8 s settle, so the writes are in place.
+
+**emb27 (2026-12-06): shop buy-button always shown (final shop piece).**
+Device: emb26 showed all items but some had no buy button. Cause: StoreDetailBtnInfoController::InitPrice gates
+the buy button on arg b (w26) — `tbz w26,#0,#0x37D9A88` (word 0x3600055A) skips the block that SetActive(true)s
+the buy button [this+0x48] (and SetActive(false)s go-get [this+0x60]/owned [this+0x98]); not-for-sale items are
+passed b=false, so no buy button. Added WORD_PATCH: NOP that tbz -> buy block always runs, flow merges back at
+the shared continuation; buy reaches a reqBuy* the embedded server already grants. Game.PL region, not
+HTProtect-protected; verified tbz decode (Rt=w26,target=0x37D9A88). Only libcnrboot.so changed vs emb22;
+apksigner PASS, cert bfa12fc0…c43928. Shop now: all items shown (4 list-builder branches) + always buyable
+(buy-button NOP + server grants). Remaining minor: genuinely price-0 config items show 0 (cosmetic). With shop
+done, next is task #15 (remove anti-tamper stack).
