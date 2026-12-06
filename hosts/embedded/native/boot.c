@@ -199,22 +199,25 @@ static const cnr_early_stub_t EARLY_STUBS[] = {
     // --- ff_late Play Asset Delivery gate. The installed APK bakes all 171 Addressables bundles locally
     // ({Addressables.RuntimePath}/Android/*.bundle; the catalog has only AssetBundle/BundledAssetProvider, no
     // PlayAssetDelivery provider, and CustomAssetPacksData.json is empty), so every bundle already loads from
-    // inside the APK. But the game's bespoke Game.Pad.PadDownloadService still calls
-    // AndroidAssetPacks.GetAssetPackPath("ff_late"), which is empty on a sideloaded app, so
-    // QueryAndroidPackState returns NeedsDownload(3) and the late-fetch loop (RunLateRetryLoopAsync, armed
-    // unconditionally from ResourceCheckWindow.OnEnable via AttachLateQueryAndResume -> StartLateNetworkRetry
-    // Loop) spins startDownload([ff_late]) -> onError(-15). The loop re-queries QueryAndroidPackState each pass
-    // and, when it reads 0 (PackState.Available), branches straight to NotifyLateAvailable and stops (verified:
-    // loop top 0x2FFD684 bl QueryAndroidPackState; 0x2FFD694 cbz w8 -> 0x2FFDA68; 0x2FFDA70 bl
-    // NotifyLateAvailable). Forcing QueryAndroidPackState -> 0 at entry (before GetAssetPackPath is reached)
-    // ends the loop, fires "available", and also satisfies GetState's four gate consumers, since GetState tail-
-    // calls this method. PackState enum: Available=0, Pending=1, Downloading=2, NeedsDownload=3, Failed=4.
-    // SAFE only on an APK that physically contains those bundles (this one does); forcing ready on a build that
-    // truly lacks them would turn a stuck download into a failed scene load.
-    { "PadDownloadService::QueryAndroidPackState", 0x2FF8580ULL, 0xF81D0FFEu /* str x30,[sp,#-0x30]! */, 0 },
-    // Home-leave UX gate: when the late pack is "not ready", leaving Home is deferred behind the blocking
-    // PadDownloadWindow. Forcing it false takes OnEvent's already-shipped fast path (the branch used for
-    // eGameEvent_IntoLogin) straight to ApplyHomeLeave, so that window never opens from Home.
+    // inside the APK. The game's bespoke Game.Pad.PadDownloadService still calls
+    // AndroidAssetPacks.GetAssetPackPath("ff_late") (empty on a sideloaded app), so QueryAndroidPackState
+    // returns NeedsDownload(3) and the late-fetch loop (armed from ResourceCheckWindow.OnEnable via
+    // AttachLateQueryAndResume) spins startDownload([ff_late]) -> onError(-15). That loop is HARMLESS: emb22
+    // reached enter_home ~6 s after process start with it running the whole time (the file-check does not wait
+    // on it). So we do NOT stop it: emb23 tried forcing QueryAndroidPackState @0x2FF8580 -> 0 (PackState.
+    // Available), which makes the loop fire NotifyLateAvailable immediately; applied from t=0 that fires during
+    // ResourceCheckWindow's own file-check and WEDGES the "file checking" screen (device log 06_12-03-36: no
+    // enter_home, user backgrounded a stuck screen at ~58 s). The loop only exits on state 0, so there is no
+    // terminal non-Available value that stops it without that premature "available" side effect — hence we
+    // leave the (harmless) loop alone rather than stop it during file-check. PackState: Available=0, Pending=1,
+    // Downloading=2, NeedsDownload=3, Failed=4.
+    //
+    // What we DO patch is only the Home-leave UX gate: when the late pack is "not ready", leaving Home into a
+    // late-pack-gated mode is deferred behind the blocking PadDownloadWindow. Forcing ShouldWaitLateBeforeLeave
+    // false takes HomeState.OnEvent's already-shipped fast path (the branch used for eGameEvent_IntoLogin)
+    // straight to ApplyHomeLeave, so that window never opens from Home and the mode loads from the local
+    // bundles. This method is only reached post-login from HomeState.OnEvent on a leave event, so it cannot
+    // affect the pre-login file-check that the QueryAndroidPackState stub broke.
     { "HomeState::ShouldWaitLateBeforeLeave", 0x3EAAEC4ULL, 0xA9BF4FFEu /* stp x30,x19,[sp,#-0x10]! */, 0 },
 };
 #define N_EARLY_STUBS ((int)(sizeof(EARLY_STUBS) / sizeof(EARLY_STUBS[0])))

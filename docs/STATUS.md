@@ -321,3 +321,19 @@ load. Shop (display-only items -> buyable) deferred to a dedicated pass: the rea
 `EGameEvent 0x55C` listener from `StoreItemListCtrl::OnPressItem`) still needs locating, and shop price/type
 data is client-config baked (SystemConfig protobuf TextAssets), with purchases validated by the embedded
 server — so "make everything buyable" is a client predicate + server-accept change, not a blind flag flip.
+
+**emb23 device result (2026-12-06): file-check wedged — QueryAndroidPackState stub reverted in emb23b.**
+emb23 added two stubs. Device log (06_12-03-36): the loader was healthy the whole run (seccomp armed at 5 s,
+`guard alive` to 39 s+, no kill, no crash) but the **"file checking" screen never advanced** — no `enter_home`;
+the user tapped twice (~t+25 s) and backgrounded a stuck screen at ~58 s (`onPause` -> UnityPauseSupervisor
+self-finish). Root cause: `PadDownloadService::QueryAndroidPackState -> 0` was applied from t=0, and the late-
+fetch loop that `ResourceCheckWindow.OnEnable` arms then fired `NotifyLateAvailable` *during* the file-check,
+wedging that screen. The loop only exits on state 0, so there is no non-Available value that stops it without
+that premature "available" side effect. Confirmed harmless alternative: emb22 reached `enter_home` ~6 s after
+process start with the `-15` loop running throughout (startDownload([ff_late]) at +2 s, enter_home at +6 s) —
+the file-check never waited on ff_late. **emb23b:** drop the `QueryAndroidPackState` stub entirely (leave the
+harmless `-15` loop alone) and keep only `HomeState::ShouldWaitLateBeforeLeave -> false` (post-login leave
+gate, cannot touch the pre-login file-check) so Home can transition into late-pack-gated modes without the
+blocking `PadDownloadWindow`, loading them from the local bundles. Only `libcnrboot.so` changed vs emb22;
+apksigner v1+v2+v3 PASS, cert bfa12fc0…c43928. Expected: file-check passes again (as emb22) and late-pack-
+gated modes open from Home; to be confirmed on a device.
