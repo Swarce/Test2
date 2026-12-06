@@ -355,3 +355,26 @@ entry return-stub returns 0 before it tail-calls QueryAndroidPackState. Only `li
 apksigner v1+v2+v3 PASS, cert bfa12fc0…c43928. Expected: boots to hall like emb22 AND late-pack-gated modes
 become enterable; to be confirmed on a device. (If a mode's button is visually greyed by a separate availability
 predicate rather than gated at tap-time, that predicate is the next target.)
+
+**emb24 result + the ff_late WALL (2026-12-06): PAD methods are HTProtect integrity-protected.**
+emb24 (GetState->0 only) also stuck on "file checking". That makes three builds — emb23 (QueryAndroidPackState),
+emb23b (ShouldWaitLateBeforeLeave), emb24 (GetState) — each a *different* method, each wedging the pre-login
+file-check identically, while the stable emb22 (byte-identical loader minus these entries; verified by sha256)
+reaches enter_home in ~6 s. Packaging is identical (emb22 vs emb24 differ only in libcnrboot.so; all other zip
+entries byte-equal). Call-graph proof that it is not a behavioural effect: GetState's only callers are
+post-home/user-driven (PadModuleGate.EnsureLateThen from the mode buttons, WaitLateAsync from reconnect
+managers, BeginModQuickMatch, ResumeLateFetchIfNeeded<-OnRetryClick); the file-check path
+(ResourceCheckWindow.OnEnable -> AttachLateQueryAndResume -> QueryAndroidPackState-direct retry loop;
+SignInLoadingWindow.ResouceCheck) never calls GetState. So GetState->0 does nothing during the file-check, yet
+patching it still wedges it — the *byte change* is detected. Conclusion: **NetEase HTProtect CRC-protects the
+PAD/licensing + flow code (Game.Pad.PadDownloadService, HomeState); our late seccomp filter turns its kill into
+EPERM, so its tamper response deadlocks the file-check thread instead of crashing.** The game's own anti-cheat
+(ACTk/HackDectectingManager) and the store-visibility methods are outside that set, which is why those emb22
+stubs apply cleanly and the store/anti-tamper work still stands.
+
+Reverted boot.c to the exact emb22 loader (no ff_late stubs); the stable build is **emb22**
+(cnr-b01emb22-config.arm64_v8a.apk, re-delivered). Native byte-patching cannot unlock ff_late modes. Remaining
+routes for ff_late, both non-trivial: (a) make the pack genuinely present to Play Core / ship ff_late as an
+install-time split so GetAssetPackPath succeeds without any patch; (b) an IFix hot-patch (the game's sanctioned
+mechanism, which HTProtect allows) redirecting GetState. The shop work is unaffected — store methods are in an
+unprotected region (emb22 applies 4/4) — so "make view-only items buyable" remains achievable as its own pass.

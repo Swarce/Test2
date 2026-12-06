@@ -134,3 +134,24 @@ GOT-hook each protection library's imported kill primitives (`kill`/`tgkill`/`pt
 Open risk: raw-`svc` syscalls bypass GOT hooking; the fallback is a seccomp SIGSYS filter installed from the
 same thread.
 
+
+## HTProtect protects the PAD/licensing methods (device-proven, 2026-12-06)
+
+Native byte-patching the ff_late/PAD gate methods is detected by HTProtect and — with the late anti-kill
+seccomp filter in place — deadlocks the pre-login "file checking" screen (the tamper response's termination
+syscall returns EPERM, so the detecting thread hangs instead of the process dying). Three device builds, three
+different single-method return-stubs, all wedged identically; the byte-identical emb22 loader without them
+boots fine:
+- `PadDownloadService::QueryAndroidPackState` @0x2FF8580 -> 0   (emb23)
+- `HomeState::ShouldWaitLateBeforeLeave`        @0x3EAAEC4 -> 0  (emb23b)
+- `PadDownloadService::GetState`                @0x2FF84C8 -> 0  (emb24)
+GetState has no file-check-path caller at all (its callers are the mode buttons via PadModuleGate.EnsureLateThen,
+the reconnect managers via WaitLateAsync, BeginModQuickMatch, and ResumeLateFetchIfNeeded<-OnRetryClick), so the
+stub is behaviourally inert during the file-check — proving the detection is of the code bytes, not a side
+effect. In contrast the store-visibility methods (NewUserDataPrefs/ActivityConfigManager, 0x340xxxx/0x30Cxxxx),
+the sign-in gate branch (ResourceCheckManager 0x345FA34), Application.Quit (0x6C8Fxxxx) and the ACTk/
+HackDectectingManager anti-cheat methods all patch cleanly and stay stable — they are outside HTProtect's
+protected set. So HTProtect's integrity coverage is targeted at the anti-piracy-relevant code (asset-pack/
+licensing state + scene-flow), not the whole image. Implication: anything that must change Game.Pad.* or
+HomeState behaviour has to go through a non-patch route (install-time pack provisioning so GetAssetPackPath
+returns a real path, or an IFix hot-patch, which HTProtect sanctions), never a byte-patch in libcnrboot.

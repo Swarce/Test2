@@ -196,30 +196,24 @@ static const cnr_early_stub_t EARLY_STUBS[] = {
     { "SpeedHackDetector::Update",    0x2CED4D8ULL, 0xF81C0FFEu, 0 },
     { "TimeCheatingDetector::Update", 0x2CEDA2CULL, 0xFC1E0FE8u, 0 },
     { "WallHackDetector::Update",     0x2CF3A80ULL, 0xF81E0FFEu, 0 },
-    // --- ff_late gamemode gate. The installed APK bakes all 171 Addressables bundles locally
-    // ({Addressables.RuntimePath}/Android/*.bundle; the catalog has only AssetBundle/BundledAssetProvider, no
-    // PlayAssetDelivery provider, CustomAssetPacksData.json empty), so late-pack content loads fine from inside
-    // the APK. The only breakage is that on a sideloaded app AndroidAssetPacks.GetAssetPackPath("ff_late") is
-    // empty, so the game treats the ff_late pack as not-installed and game modes gated on it stay unavailable
-    // (the device-reported symptom).
-    //
-    // Mode entry funnels through PadDownloadService::GetState(PadPackId). Its FOUR callers are all user-driven
-    // mode paths: PadModuleGate::EnsureThen (tap a mode -> cbz w0 -> invoke the continuation Action),
-    // PadModuleGate.WaitLateAsync.MoveNext, CustomModeRoomListWindow::BeginModQuickMatch, and
-    // ResumeLateFetchIfNeeded (reached only from PadDownloadWindow::OnRetryClick, a manual Retry tap). NONE of
-    // them is the automatic file-check: that loop (RunLateRetryLoopAsync, armed from ResourceCheckWindow.OnEnable)
-    // calls QueryAndroidPackState @0x2FF8580 DIRECTLY, bypassing GetState. So forcing GetState -> 0 (PackState.
-    // Available) makes every mode gate see the pack ready and fire its continuation immediately, WITHOUT
-    // touching the file-check loop — that keeps returning the real NeedsDownload(3) and spinning its harmless
-    // startDownload([ff_late]) -> onError(-15) retry, exactly as in the stable emb22. PackState: Available=0,
-    // Pending=1, Downloading=2, NeedsDownload=3, Failed=4.
-    //
-    // (emb23 mistakenly stubbed QueryAndroidPackState — shared with the file-check loop, so forcing it 0 fired
-    // NotifyLateAvailable during the file-check and wedged the "file checking" screen — and emb23b kept
-    // HomeState::ShouldWaitLateBeforeLeave -> false, whose sole caller is HomeState.OnEvent and which still did
-    // not boot. GetState is the mode-only entry point, so it unblocks modes without either regression.) GetState
-    // is a pure getter; a return-stub at entry returns 0 before it ever tail-calls QueryAndroidPackState.
-    { "PadDownloadService::GetState", 0x2FF84C8ULL, 0xF81E0FFEu /* str x30,[sp,#-0x20]! */, 0 },
+    // --- ff_late / PAD gate methods: DO NOT PATCH NATIVELY. They are HTProtect integrity-protected.
+    // Three device builds proved this is a hard wall (all wedged the pre-login "file checking" screen, none
+    // reached enter_home, while the stable emb22 — identical loader minus these entries — reaches it in ~6 s):
+    //   emb23  PadDownloadService::QueryAndroidPackState @0x2FF8580 -> 0
+    //   emb23b HomeState::ShouldWaitLateBeforeLeave        @0x3EAAEC4 -> 0
+    //   emb24  PadDownloadService::GetState                @0x2FF84C8 -> 0
+    // GetState's only callers are post-home, user-driven (PadModuleGate.EnsureLateThen from the mode buttons,
+    // WaitLateAsync from the reconnect managers, BeginModQuickMatch, and ResumeLateFetchIfNeeded<-OnRetryClick);
+    // NOTHING in the file-check path (ResourceCheckWindow.OnEnable -> AttachLateQueryAndResume -> the
+    // QueryAndroidPackState-direct retry loop; SignInLoadingWindow.ResouceCheck) calls GetState. So GetState->0
+    // has zero behavioural effect during the file-check, yet patching it still wedges the file-check — i.e. the
+    // byte change itself is detected. NetEase HTProtect CRC-protects the PAD/licensing + flow code (Game.Pad.*,
+    // HomeState), and because our late seccomp filter turns its termination syscall into EPERM, the tamper
+    // response deadlocks the file-check thread instead of killing the process. The game's own anti-cheat (ACTk /
+    // HackDectectingManager) and the store-visibility methods are NOT in HTProtect's protected set, which is why
+    // those stubs above apply cleanly. Unblocking ff_late modes therefore needs a non-patch route (make the pack
+    // genuinely present to Play Core / an install-time split, or an IFix hot-patch HTProtect sanctions), not a
+    // byte-patch here. The harmless QueryAndroidPackState->onError(-15) retry loop is left running, as in emb22.
 };
 #define N_EARLY_STUBS ((int)(sizeof(EARLY_STUBS) / sizeof(EARLY_STUBS[0])))
 
