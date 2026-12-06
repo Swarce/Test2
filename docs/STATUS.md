@@ -506,3 +506,27 @@ grants. Weapon-scoped by design; other tabs have their own InitStore_* hasPrice 
 they also hide buy. Game.PL region, not HTProtect-protected; expect word verified on decoded image. Only
 libcnrboot.so changed vs emb22; apksigner PASS, cert bfa12fc0…c43928. Delivered; awaiting device confirmation.
 With the shop confirmed, next is task #15 (remove the anti-tamper stack).
+
+**emb-htA (2026-12-06): anti-tamper Stage A — managed-watchdog defang + integrity canary (DIAGNOSTIC).**
+Deep workflow analysis (w6a1kwmej) of the HTProtect enforcement path settled three build-critical facts:
+(1) the HTProtectConfig get_* flag getters are DEAD (0 xref) — NetSecProtect::init @0x3D7995C reads InitThreadExit
+/Crash as DIRECT field loads (0x3D79B20 ldrb w23,[x22,#0x49]; 0x3D79B58 ldrb w23,[x22,#0x4a]) and stores them
+into the managed anti-tamper watchdog's static fields, so the originally-planned getter stubs would have been
+INERT; (2) both field-read sites are CLEARTEXT at rest (on-disk words == decoded 0x394126D7/0x39412AD7), so an
+EARLY gate-thread write wins the race vs the ~7s init coroutine (6s sign-in gate + WaitForSeconds(1.0f)); the
++8s patch_thread window is too late; (3) QueryAndroidPackState @0x2FF8580 is HTProtect-ENCRYPTED at rest
+(0x7f9a8879; decoded 0xf81d0ffe), confirming it as a valid integrity canary.
+New mechanism: EARLY_WORD_PATCHES[] (mid-method word writes, expect-checked, applied by gate_thread like
+EARLY_STUBS but via write_word). Entries: NetSecProtect::init InitThreadExit=0 (0x3D79B20 394126D7->52800017)
+and InitThreadCrash=0 (0x3D79B58 39412AD7->52800017) — force the managed watchdog to not-exit/not-crash on a
+detected tamper, leaving init/initDecrypt(managed AES string decrypt, NOT il2cpp decode)/getAndroidConfig/Java
+bring-up intact. Decode chain (libil2cpp->libhtp2cppdecode->libhtpseek) proven isolated, untouched.
+Canary: re-added emb23's exact QueryAndroidPackState->0 to EARLY_STUBS. Experiment = emb23 (canary, wedged)
+PLUS the defang. SURVIVE to lobby => tamper response was the managed watchdog, defang works, ff_late unblockable.
+WEDGE => native-autonomous enforcement (Facet 4 predicts this is likely), escalate to physical libNetHTProtect
+removal (Stage B design workflow wljdodesn running: hollow-stub vs load-block vs pthread-hook, Java-SDK native
+table, boot-safety of letting the lib fail). Intentionally regresses ff_late in this diagnostic build. Only
+libcnrboot.so changed vs emb22; apksigner PASS, cert bfa12fc0…c43928. Delivered; awaiting device + CNRBOOT log.
+Inventory correction (Facet 3): pglarmor/buffer_pgl/file_lock_pgl/apminsight* are ByteDance SDK libs (geckox/
+APM/xz-decompress), NOT NetEase detectors — leave alone. Real detector stack = libNetHTProtect + libnms +
+libhtpcrash(_dumper).

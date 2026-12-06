@@ -253,8 +253,40 @@ static const cnr_early_stub_t EARLY_STUBS[] = {
     // those stubs above apply cleanly. Unblocking ff_late modes therefore needs a non-patch route (make the pack
     // genuinely present to Play Core / an install-time split, or an IFix hot-patch HTProtect sanctions), not a
     // byte-patch here. The harmless QueryAndroidPackState->onError(-15) retry loop is left running, as in emb22.
+    //
+    // emb-htA (anti-tamper Stage A, DIAGNOSTIC): re-introduce exactly emb23's QueryAndroidPackState->0 byte-patch
+    // as a deliberate INTEGRITY CANARY, this time ALONGSIDE the managed-watchdog defang in EARLY_WORD_PATCHES
+    // (NetSecProtect::init InitThreadExit/Crash -> 0). emb23 (this canary, no defang) wedged the file-check; if
+    // this build now SURVIVES to the lobby, the HTProtect tamper RESPONSE was the managed watchdog and the defang
+    // silenced it. If it still wedges, enforcement is native-autonomous and we escalate to physical lib removal.
+    // Expect = decoded prologue 0xf81d0ffe (QueryAndroidPackState is HTProtect-ENCRYPTED at rest = 0x7f9a8879;
+    // the gate thread waits until it decodes, ~2 s, then writes). This regresses ff_late in this build — fine,
+    // it is a diagnostic. Remove once the managed-vs-native question is answered.
+    { "PROBE QueryAndroidPackState->0 (emb-htA integrity canary)", 0x2FF8580ULL, 0xF81D0FFEu, 0 },
 };
 #define N_EARLY_STUBS ((int)(sizeof(EARLY_STUBS) / sizeof(EARLY_STUBS[0])))
+
+// Early MID-METHOD word patches (not entry return-stubs): overwrite one 32-bit instruction inside a method,
+// applied EARLY by the gate thread (expect-checked) — for targets that must change before a coroutine reads
+// them, which the +8 s patch_thread would miss.
+//
+// emb-htA managed-watchdog defang: NetSecProtect::init(String,HTPCallback,HTProtectConfig) @0x3D7995C reads the
+// HTProtectConfig's InitThreadExit/InitThreadCrash bytes DIRECTLY (confirmed disasm; the get_* property getters
+// are dead, 0 xrefs) and stores them into the managed anti-tamper watchdog's static fields:
+//   0x3D79B20  ldrb w23,[x22,#0x49]  (InitThreadExit)  -> stored strb w23,[x8]   @0x3D79B50
+//   0x3D79B58  ldrb w23,[x22,#0x4a]  (InitThreadCrash) -> stored strb w23,[x8,#1] @0x3D79B78
+// Forcing both loads to w23:=0 (movz w23,#0) makes the watchdog read exit=crash=false, i.e. it must not kill or
+// crash the process on a detected tamper — while init() itself, its 4x initDecrypt (managed AES string decrypt,
+// NOT il2cpp decode), getAndroidConfig and the Java HTProtect bring-up all keep running untouched. Both sites
+// are CLEARTEXT at rest (on-disk words equal the decoded words), so the gate thread writes them within ~tens of
+// ms of libil2cpp map — far ahead of the ~7 s (sign-in gate + WaitForSeconds(1.0f)) coroutine that reads the
+// config, so the watchdog is armed already-defanged. This is the surgical alternative to no-op'ing init (which
+// would discard the load-bearing initDecrypt string stores). Decode chain stays isolated and intact.
+static const cnr_word_patch_t EARLY_WORD_PATCHES[] = {
+    { "NetSecProtect::init InitThreadExit=0 (defang watchdog)",  0x3D79B20ULL, 0x394126D7u, 0x52800017u },
+    { "NetSecProtect::init InitThreadCrash=0 (defang watchdog)", 0x3D79B58ULL, 0x39412AD7u, 0x52800017u },
+};
+#define N_EARLY_WORD_PATCHES ((int)(sizeof(EARLY_WORD_PATCHES) / sizeof(EARLY_WORD_PATCHES[0])))
 
 // Read one code word without risking a fault on a page HTProtect has not made readable yet.
 // 1) process_vm_readv on our own pid: the kernel returns EFAULT instead of faulting.
@@ -314,10 +346,11 @@ static void *gate_thread(void *_unused) {
 
     int bdone[N_GATE_PATCHES]; memset(bdone, 0, sizeof(bdone));
     int sdone[N_EARLY_STUBS]; memset(sdone, 0, sizeof(sdone));
+    int wdone[N_EARLY_WORD_PATCHES]; memset(wdone, 0, sizeof(wdone));
 #ifdef CNR_MINIMAL
     int left = N_GATE_PATCHES; // minimal: only the sign-in gate branch; no anti-cheat/ff_late stubs
 #else
-    int left = N_GATE_PATCHES + N_EARLY_STUBS;
+    int left = N_GATE_PATCHES + N_EARLY_STUBS + N_EARLY_WORD_PATCHES;
 #endif
     for (int tick = 0; tick < 3000 && left > 0; tick++) { // poll every 10 ms, up to ~30 s
         for (int i = 0; i < N_GATE_PATCHES; i++) {
@@ -347,6 +380,18 @@ static void *gate_thread(void *_unused) {
             else         LOGW("gate: %s @%p FAILED (mprotect errno=%d)", p->name, (void *)at, -rc);
             sdone[i] = 1; left--;
         }
+        for (int i = 0; i < N_EARLY_WORD_PATCHES; i++) {
+            if (wdone[i]) continue;
+            const cnr_word_patch_t *p = &EARLY_WORD_PATCHES[i];
+            uintptr_t at = g_il2cpp_base + p->rva;
+            uint32_t w = 0;
+            if (read_word(at, &w) != 0) continue;
+            if (w != p->expect) continue; // not decoded yet (or a different build)
+            int rc = write_word(at, p->word);
+            if (rc == 0) LOGI("gate: %s @%p %08x -> %08x after %d ms", p->name, (void *)at, w, p->word, tick * 10);
+            else         LOGW("gate: %s @%p FAILED (mprotect errno=%d)", p->name, (void *)at, -rc);
+            wdone[i] = 1; left--;
+        }
 #endif
         if (left > 0) usleep(10 * 1000);
     }
@@ -366,8 +411,15 @@ static void *gate_thread(void *_unused) {
         LOGW("gate: %s NOT applied: first word %08x, expected %08x",
              EARLY_STUBS[i].name, w, EARLY_STUBS[i].expect);
     }
+    for (int i = 0; i < N_EARLY_WORD_PATCHES; i++) {
+        if (wdone[i]) continue;
+        uint32_t w = 0;
+        read_word(g_il2cpp_base + EARLY_WORD_PATCHES[i].rva, &w);
+        LOGW("gate: %s NOT applied: word %08x, expected %08x",
+             EARLY_WORD_PATCHES[i].name, w, EARLY_WORD_PATCHES[i].expect);
+    }
 #endif
-    (void)sdone;
+    (void)sdone; (void)wdone;
     return 0;
 }
 
