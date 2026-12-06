@@ -261,9 +261,29 @@ public sealed class KbeListener : IAsyncDisposable
                             KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, AvatarDef.Method_onEnterGuildResult,
                                 KbeMsg.EnterGuildResultArgs(AvatarDef.GuildNotInAnyResult, 0)));
                         Log.Info("kbe", $"-> onEnterGuildResult(result={AvatarDef.GuildNotInAnyResult} no-guild) eid={eid} — guild-init released");
+
+                        // Inventory refresh. The warehouse reads owned weapons live from AvatarData.systemWeapons,
+                        // but on-device, loading that map via onConnectInitSuccessNew(datas) does not surface the
+                        // weapons: the warehouse list refreshes on the buy EVENT, and SetAvatarData fires none
+                        // (confirmed by disasm — workflow wfkg39iag). So we replay onBuySystemWeaponResult(200,id,0)
+                        // for each owned weapon: the exact path an in-session purchase takes —
+                        // KBEngine.Avatar.onBuySystemWeaponResult adds the weapon to the live systemWeapons map
+                        // (grade/level filled from config) AND fires the UI-refresh event the warehouse listens to.
+                        // Its result handlers show no popup at login (no pending request). Additive to the datas
+                        // blob, and idempotent client-side (the add is guarded by a TryGetValue). Weapons only for
+                        // now — the reported case; skins/armor can be replayed the same way once this is confirmed.
+                        if (player.SystemWeapons.Count > 0)
+                        {
+                            foreach (var wid in player.SystemWeapons)
+                            {
+                                var rw = new KbeWriter(); rw.I32(AvatarDef.SuccessCode); rw.U32(wid); rw.I32(0);
+                                await SendResult(conn, s, eid, AvatarDef.Res.BuySystemWeaponResult, rw);
+                            }
+                            Log.Info("kbe", $"-> replayed onBuySystemWeaponResult x{player.SystemWeapons.Count} (warehouse refresh)");
+                        }
                     }
                     catch (Exception e) when (e is IOException or ObjectDisposedException or OperationCanceledException or SocketException) { }
-                    catch (Exception e) { Log.Warn("kbe", $"guild-init push failed: {e.Message}"); }
+                    catch (Exception e) { Log.Warn("kbe", $"guild-init/inventory push failed: {e.Message}"); }
                 });
                 return true;
             }
