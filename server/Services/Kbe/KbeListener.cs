@@ -327,7 +327,17 @@ public sealed class KbeListener : IAsyncDisposable
                             a.I32(ok); a.U32List(l1); a.U32List(l2); a.U32List(l3); a.U32List(l4);
                             a.BlobList(Array.Empty<byte[]>());
                             await SendResult(conn, s, eid, AvatarDef.Res.BuySystemItemGroupResult, a);
-                            Log.Info("kbe", $"<- reqBuySystemItemGroup({l1.Length},{l2.Length},{l3.Length},{l4.Length}) -> result=200 granted");
+                            // The four lists are the item ids granted, by category. The client handler
+                            // (onBuySystemItemGroupResult) builds a WeaponExtraData from the first list and runs
+                            // UpdateSystemArmorCache for an armor list; the four AvatarData id-collections are
+                            // weapons/skins/armors/weaponSkins, so we persist L1..L4 in that order. (L2/L4 order is
+                            // inferred; a bundle landing an id in the wrong tab is low-harm in a sandbox and easy to
+                            // correct once confirmed on device.)
+                            foreach (var gid in l1) _store.AddOwned(conn.AccountId, OwnedKind.SystemWeapon, gid);
+                            foreach (var gid in l2) _store.AddOwned(conn.AccountId, OwnedKind.SystemSkin, gid);
+                            foreach (var gid in l3) _store.AddOwned(conn.AccountId, OwnedKind.SystemArmor, gid);
+                            foreach (var gid in l4) _store.AddOwned(conn.AccountId, OwnedKind.SystemWeaponSkin, gid);
+                            Log.Info("kbe", $"<- reqBuySystemItemGroup({l1.Length},{l2.Length},{l3.Length},{l4.Length}) -> result=200 granted +owned");
                             break;
                         }
                         case AvatarDef.Req.BuySpecialStoreItem:

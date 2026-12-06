@@ -254,15 +254,11 @@ static const cnr_early_stub_t EARLY_STUBS[] = {
     // genuinely present to Play Core / an install-time split, or an IFix hot-patch HTProtect sanctions), not a
     // byte-patch here. The harmless QueryAndroidPackState->onError(-15) retry loop is left running, as in emb22.
     //
-    // emb-htA (anti-tamper Stage A, DIAGNOSTIC): re-introduce exactly emb23's QueryAndroidPackState->0 byte-patch
-    // as a deliberate INTEGRITY CANARY, this time ALONGSIDE the managed-watchdog defang in EARLY_WORD_PATCHES
-    // (NetSecProtect::init InitThreadExit/Crash -> 0). emb23 (this canary, no defang) wedged the file-check; if
-    // this build now SURVIVES to the lobby, the HTProtect tamper RESPONSE was the managed watchdog and the defang
-    // silenced it. If it still wedges, enforcement is native-autonomous and we escalate to physical lib removal.
-    // Expect = decoded prologue 0xf81d0ffe (QueryAndroidPackState is HTProtect-ENCRYPTED at rest = 0x7f9a8879;
-    // the gate thread waits until it decodes, ~2 s, then writes). This regresses ff_late in this build — fine,
-    // it is a diagnostic. Remove once the managed-vs-native question is answered.
-    { "PROBE QueryAndroidPackState->0 (emb-htA integrity canary)", 0x2FF8580ULL, 0xF81D0FFEu, 0 },
+    // (emb-htA re-introduced emb23's QueryAndroidPackState->0 as an integrity CANARY to prove the managed defang
+    // silenced the tamper response; it did — the build reached home + firing range. The canary is a diagnostic,
+    // not a feature, and it regresses the ff_late PAD state, so emb-htC REMOVES it. With the detector libs now
+    // physically hollowed there is no CRC to trip anyway, so Game.Pad.*/HomeState are freely patchable again if a
+    // real ff_late lever is wanted later.)
 };
 #define N_EARLY_STUBS ((int)(sizeof(EARLY_STUBS) / sizeof(EARLY_STUBS[0])))
 
@@ -744,7 +740,7 @@ static int guard_cb(struct dl_phdr_info *info, size_t size, void *data) {
     return 0;
 }
 
-static void *guard_thread(void *_unused) {
+__attribute__((unused)) static void *guard_thread(void *_unused) {
     (void)_unused;
     g_real_kill   = (int (*)(pid_t, int))dlsym(RTLD_DEFAULT, "kill");
     g_real_tgkill = (int (*)(int, int, int))dlsym(RTLD_DEFAULT, "tgkill");
@@ -765,7 +761,7 @@ static void *guard_thread(void *_unused) {
 // margin, then arm the filter — past HTProtect's init-time seccomp check but before the ~20 s raw-syscall
 // kill that trails the ff_late give-up. The prctl(PR_GET_SECCOMP) GOT shim additionally hides it from any
 // later re-check made through libc.
-static void *antikill_thread(void *_unused) {
+__attribute__((unused)) static void *antikill_thread(void *_unused) {
     (void)_unused;
     for (int i = 0; i < 3000 && g_il2cpp_base == 0; i++) { dl_iterate_phdr(find_il2cpp_cb, 0); if (g_il2cpp_base) break; usleep(10 * 1000); }
     usleep(5000 * 1000); // ~5 s after Unity is up => comfortably past HTProtect init, before the kill
@@ -784,8 +780,13 @@ static void cnr_boot_init(void) {
     pthread_create(&t, 0, server_thread, 0);
     pthread_create(&t, 0, gate_thread, 0);
 #else
-    pthread_create(&t, 0, antikill_thread, 0);
-    pthread_create(&t, 0, guard_thread, 0);
+    // Anti-kill cleanup (emb-htC): the NetEase detector libs (libNetHTProtect/libhtpcrash/libnms) are now
+    // replaced by inert hollow stubs in the APK, so there is no native CRC/anti-debug and no native kill to
+    // catch. The seccomp exit-trap (antikill_thread) and the GOT kill-primitive guard (guard_thread) are
+    // therefore redundant and removed from the boot path — they were the "work around it" layer the removal
+    // supersedes. The managed-watchdog defang stays (EARLY_WORD_PATCHES) as a cheap, source-level belt. The two
+    // thread bodies are kept (marked unused) so the mechanism is a one-line re-enable if a device ever shows a
+    // residual kill. Decode chain (libhtp2cppdecode/libhtpseek) is untouched.
     pthread_create(&t, 0, server_thread, 0);
     pthread_create(&t, 0, patch_thread, 0);
     pthread_create(&t, 0, gate_thread, 0);
