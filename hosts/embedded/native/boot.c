@@ -145,6 +145,25 @@ static const cnr_branch_patch_t GATE_PATCHES[] = {
 };
 #define N_GATE_PATCHES ((int)(sizeof(GATE_PATCHES) / sizeof(GATE_PATCHES[0])))
 
+// Early return-stubs, applied by the same thread (so before the +8 s store settle). The ff_late asset-pack
+// gate: on a sideloaded build (ours), Play Asset Delivery refuses to serve the "ff_late" fast-follow pack
+// (AssetPackService onError(-15) = APP_NOT_OWNED), looping a download the app can never complete and, once a
+// force-shown item whose asset lives in that pack is opened, taking the process down. But all 53 ff_late
+// bundles are physically in the base APK already (assets/aa/Android/*.bundle, local Addressables ids), so no
+// download is needed. Game.Pad.PadDownloadService.QueryAndroidPackState asks IsPackInBuild(pack) first and, if
+// true, returns state 3 ("ready/in build") without ever calling Play Core; every gate (GetState,
+// PadModuleGate, EnsureLateSharedAsync) flows from that. For ff_late the honest answer is "yes, it is in the
+// build", so we force IsPackInBuild -> true (bool). The download loop never starts and the bundles load from
+// the APK. IsPackInBuild is cleartext Assembly-CSharp, so its first word is readable at load and the stub goes
+// in on the first poll — well before QueryAndroidPackState's first call ~2 s in. See docs/research/05.
+typedef struct { const char *name; uint64_t rva; uint32_t expect; int ret_val; } cnr_early_stub_t;
+
+static const cnr_early_stub_t EARLY_STUBS[] = {
+    { "PadDownloadService::IsPackInBuild -> true (ff_late is in the APK)",
+      0x2FF9520ULL, 0xD10103FFu /* sub sp,sp,#0x40 */, 1 },
+};
+#define N_EARLY_STUBS ((int)(sizeof(EARLY_STUBS) / sizeof(EARLY_STUBS[0])))
+
 // Read one code word without risking a fault on a page HTProtect has not made readable yet.
 // 1) process_vm_readv on our own pid: the kernel returns EFAULT instead of faulting.
 // 2) If that syscall is refused (seccomp/SELinux), read directly, but only when /proc/self/maps lists the
@@ -199,35 +218,54 @@ static void *gate_thread(void *_unused) {
         if (g_il2cpp_base) break;
         usleep(10 * 1000);
     }
-    if (g_il2cpp_base == 0) { LOGE("gate: libil2cpp.so not found; sign-in gate patch skipped"); return 0; }
+    if (g_il2cpp_base == 0) { LOGE("gate: libil2cpp.so not found; sign-in/ff_late gate patches skipped"); return 0; }
 
-    int done[N_GATE_PATCHES];
-    memset(done, 0, sizeof(done));
-    int left = N_GATE_PATCHES;
+    int bdone[N_GATE_PATCHES]; memset(bdone, 0, sizeof(bdone));
+    int sdone[N_EARLY_STUBS]; memset(sdone, 0, sizeof(sdone));
+    int left = N_GATE_PATCHES + N_EARLY_STUBS;
     for (int tick = 0; tick < 3000 && left > 0; tick++) { // poll every 10 ms, up to ~30 s
         for (int i = 0; i < N_GATE_PATCHES; i++) {
-            if (done[i]) continue;
+            if (bdone[i]) continue;
             const cnr_branch_patch_t *p = &GATE_PATCHES[i];
             uintptr_t at = g_il2cpp_base + p->rva, to = g_il2cpp_base + p->target_rva;
             uint32_t w = 0, tw = 0;
             if (read_word(at, &w) != 0 || read_word(to, &tw) != 0) continue;
             if (w != p->expect || tw != p->target_expect) continue; // not decoded yet (or a different build)
             uint32_t insn = cnr_encode_branch(at, to);
-            if (insn == 0) { LOGE("gate: %s not encodable", p->name); done[i] = 1; left--; continue; }
+            if (insn == 0) { LOGE("gate: %s not encodable", p->name); bdone[i] = 1; left--; continue; }
             int rc = write_word(at, insn);
             if (rc == 0) LOGI("gate: %s @%p b=%08x (was %08x) after %d ms", p->name, (void *)at, insn, w, tick * 10);
             else         LOGW("gate: %s @%p FAILED (mprotect errno=%d)", p->name, (void *)at, -rc);
-            done[i] = 1; left--;
+            bdone[i] = 1; left--;
+        }
+        for (int i = 0; i < N_EARLY_STUBS; i++) {
+            if (sdone[i]) continue;
+            const cnr_early_stub_t *p = &EARLY_STUBS[i];
+            uintptr_t at = g_il2cpp_base + p->rva;
+            uint32_t w = 0;
+            if (read_word(at, &w) != 0) continue;
+            if (w != p->expect) continue; // not decoded yet (or a different build)
+            int rc = write_stub(at, p->ret_val); // movz w0,#ret_val ; ret
+            if (rc == 0) LOGI("gate: %s @%p ret=%d (was %08x) after %d ms", p->name, (void *)at, p->ret_val, w, tick * 10);
+            else         LOGW("gate: %s @%p FAILED (mprotect errno=%d)", p->name, (void *)at, -rc);
+            sdone[i] = 1; left--;
         }
         if (left > 0) usleep(10 * 1000);
     }
     for (int i = 0; i < N_GATE_PATCHES; i++) {
-        if (done[i]) continue;
+        if (bdone[i]) continue;
         uint32_t w = 0, tw = 0;
         read_word(g_il2cpp_base + GATE_PATCHES[i].rva, &w);
         read_word(g_il2cpp_base + GATE_PATCHES[i].target_rva, &tw);
         LOGW("gate: %s NOT applied: first words %08x/%08x, expected %08x/%08x",
              GATE_PATCHES[i].name, w, tw, GATE_PATCHES[i].expect, GATE_PATCHES[i].target_expect);
+    }
+    for (int i = 0; i < N_EARLY_STUBS; i++) {
+        if (sdone[i]) continue;
+        uint32_t w = 0;
+        read_word(g_il2cpp_base + EARLY_STUBS[i].rva, &w);
+        LOGW("gate: %s NOT applied: first word %08x, expected %08x",
+             EARLY_STUBS[i].name, w, EARLY_STUBS[i].expect);
     }
     return 0;
 }

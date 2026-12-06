@@ -67,3 +67,17 @@ catalog/data edit. `GetAssetPackPath` lives in the cleartext `UnityEngine.Androi
 `ProbePackBundleFiles`, `TryRegisterPackPathFromDevice`) is in the HTProtect-encrypted
 `AddressablesExtends.Runtime`. Candidate fixes: an in-process hook on `GetAssetPackPath`, or an IFix
 hot-patch served by our server (works with the protection). To be chosen with server-side logs.
+
+
+## Fix (emb15, 2026-12-06): stub IsPackInBuild -> true, confirmed from server+device logs
+
+The emb14 device log settled it: `AssetPackServiceImpl : startDownload([ff_late])` → `onError(-15)`
+(`APP_NOT_OWNED`, sideloaded) looping in the hall, driven by `Game.Pad.PadDownloadService`. The decision point
+is `QueryAndroidPackState(pack)`: it calls `IsPackInBuild(pack)` first and, if true, returns state `3`
+("ready/in build") **without** ever calling `GetAssetPackPath`/Play Core (disasm: `bl IsPackInBuild;
+tbz w0 -> ...; mov w0,#3`). Every gate (`GetState`, `PadModuleGate`, `EnsureLateSharedAsync`,
+`WaitUntilPackBundlesReadyAsync`) flows from that state. For `ff_late` the honest answer is "yes, it is in the
+build" (all 53 bundles are in the APK), so `libcnrboot` forces `IsPackInBuild` (RVA 0x2FF9520, cleartext
+`Assembly-CSharp`) to return `true`. The download loop never starts and the bundles load from their local
+Addressables ids. Patched early by the gate thread (the first `QueryAndroidPackState` is ~2 s in, before the
++8 s store settle). Expected; to be confirmed on a device.

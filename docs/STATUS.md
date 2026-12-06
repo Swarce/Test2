@@ -185,3 +185,13 @@ answered with `data_server_reconnect` and looped every ~3 s (the offline/wifi ic
 with the same framing as 301 and routes it through the same handler, so the version report is logged and
 ignored and the connection stays up. Rebuilt `libcnrsrv.so` + emb13b `libcnrboot.so`; same cert. Expected: the
 hall stays connected; to be confirmed on a device.
+
+**emb14 device result (2026-12-06):** reconnect loop **fixed** — zero `302`/`data_server_reconnect`, KBE
+stable, ~29 s in the hall. But the app still terminates (no crash/ANR in the app-scoped log). Root cause found:
+Play Asset Delivery. In the hall the game calls `PadDownloadService` → `startDownload([ff_late])`; because the
+copy is sideloaded, Play returns `onError(-15)` (`APP_NOT_OWNED`) in a loop, and opening a force-shown item
+whose asset is in that pack takes the process down. The 53 `ff_late` bundles are already in the APK. **emb15**
+stubs `PadDownloadService.IsPackInBuild("ff_late") -> true`; `QueryAndroidPackState` then returns state 3
+(ready) without calling Play Core, so no download loop and the bundles load from the APK. Applied early (before
+the ~2 s first call) by the gate thread. Only `libcnrboot.so` changed. Expected: no `-15` loop, hall stays up;
+to be confirmed on a device.
