@@ -349,6 +349,71 @@ static int write_word(uintptr_t addr, uint32_t insn) {
     return 0;
 }
 
+// Read one 8-byte pointer safely (same EFAULT-tolerant path as read_word). Returns -1 if unreadable.
+static int read_ptr(uintptr_t addr, uintptr_t *out) {
+    if (g_vm_readv_ok) {
+        struct iovec local = { out, sizeof(*out) }, remote = { (void *)addr, sizeof(*out) };
+        ssize_t n = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
+        if (n == (ssize_t)sizeof(*out)) return 0;
+        if (n < 0 && errno == EFAULT) return -1;
+        g_vm_readv_ok = 0;
+    }
+    if (!mapping_readable(addr)) return -1;
+    *out = *(volatile uintptr_t *)addr;
+    return 0;
+}
+
+// --- inventory diagnostic (read-only): why is the warehouse empty? ---------------------------------
+// Static analysis kept being wrong, and the device cannot run Frida, so we read the live il2cpp objects
+// straight from our own process (pointer reads only — no managed calls, no thread attach, EFAULT-safe) and
+// log two counts to logcat so a normal capture answers it:
+//   (A) OWNED map: NewUserDataPrefs singleton -> AvatarData -> systemWeapons Dictionary count. If 0, the
+//       server's onConnectInitSuccessNew(datas) is NOT landing in the map (KBE/parse issue). If >0, the data
+//       is there and the warehouse display is the problem.
+//   (B) CATALOG: IWeaponIOAccess singleton -> warehouse weapon-list Dictionary count. If 0, InitWeaponDataList
+//       built nothing (catalog problem); if ~615, the catalog is fine.
+// Deref chains are taken verbatim from GetWeaponExtraData @0x33CD404 and GetWarehouseWeaponNameListWithType
+// @0x347E2C4. il2cpp Dictionary<K,V>: count is an int a little past the header; we log a window of int32s so
+// the exact field is unambiguous from the log. Static-field page bases (0x72f0000 / 0x72f3000) are il2cpp RVAs.
+static void diag_dump_dict(const char *tag, uintptr_t dict) {
+    uint32_t w[10]; for (int i = 0; i < 10; i++) w[i] = 0xFFFFFFFFu;
+    for (int i = 0; i < 10; i++) read_word(dict + 0x10 + 4 * i, &w[i]); // header is 0x10; fields follow
+    LOGI("DIAG %s dict=%p ints[0x10..0x38]= %u %u %u %u %u %u %u %u %u %u", tag, (void *)dict,
+         w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9]);
+}
+static void *diag_thread(void *_unused) {
+    (void)_unused;
+    for (int i = 0; i < 600 && g_il2cpp_base == 0; i++) { dl_iterate_phdr(find_il2cpp_cb, 0); if (g_il2cpp_base) break; usleep(100 * 1000); }
+    if (!g_il2cpp_base) return 0;
+    int owned_logged = 0, cat_logged = 0;
+    for (int tick = 0; tick < 25 && (!owned_logged || !cat_logged); tick++) {
+        sleep(3); // first read ~13 s in, then every 3 s, up to ~75 s — covers login + reaching home
+        // (A) OWNED: slot(base+0x72f0858) -> SF -> *SF=prefs -> +0xb8 -> +0x30 = AvatarData -> +0x10 = systemWeapons
+        uintptr_t sf = 0, prefs = 0, f = 0, avatar = 0, sysw = 0;
+        if (read_ptr(g_il2cpp_base + 0x72f0858, &sf) == 0 && sf &&
+            read_ptr(sf, &prefs) == 0 && prefs &&
+            read_ptr(prefs + 0xb8, &f) == 0 && f &&
+            read_ptr(f + 0x30, &avatar) == 0) {
+            if (!avatar) { LOGI("DIAG owned: AvatarData not set yet (tick %d)", tick); }
+            else if (read_ptr(avatar + 0x10, &sysw) == 0 && sysw) {
+                diag_dump_dict("owned-systemWeapons", sysw);
+                owned_logged = 1;
+            } else { LOGI("DIAG owned: systemWeapons dict null (AvatarData=%p)", (void *)avatar); }
+        }
+        // (B) CATALOG: slot(base+0x72f37b0) -> SF2 -> *SF2=holder -> +0xb8 -> +0x18 = catalog dict
+        uintptr_t sf2 = 0, holder = 0, g = 0, cat = 0;
+        if (read_ptr(g_il2cpp_base + 0x72f37b0, &sf2) == 0 && sf2 &&
+            read_ptr(sf2, &holder) == 0 && holder &&
+            read_ptr(holder + 0xb8, &g) == 0 && g &&
+            read_ptr(g + 0x18, &cat) == 0 && cat) {
+            diag_dump_dict("warehouse-catalog", cat);
+            cat_logged = 1;
+        } else { LOGI("DIAG catalog: not built yet (tick %d)", tick); }
+    }
+    LOGI("DIAG: done (owned_logged=%d cat_logged=%d)", owned_logged, cat_logged);
+    return 0;
+}
+
 static void *gate_thread(void *_unused) {
     (void)_unused;
     for (int i = 0; i < 2000 && g_il2cpp_base == 0; i++) { // up to ~20 s
@@ -808,5 +873,6 @@ static void cnr_boot_init(void) {
     pthread_create(&t, 0, server_thread, 0);
     pthread_create(&t, 0, patch_thread, 0);
     pthread_create(&t, 0, gate_thread, 0);
+    pthread_create(&t, 0, diag_thread, 0); // read-only inventory diagnostic -> logcat (remove once resolved)
 #endif
 }
