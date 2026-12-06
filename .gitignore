@@ -49,3 +49,4 @@ svcmap.txt
 endpoints.json
 cpp2il_dll/
 ff_late*
+WeaponGrades.g.cs

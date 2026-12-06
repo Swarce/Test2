@@ -21,25 +21,30 @@ public static class AvatarDataBuilder
     private const int FSystemWeaponSkins = 14;// repeated uint32 (packed)
 
     // WeaponExtraData field numbers.
-    private const int FWeaponLevel = 2;       // uint32
+    private const int FWeaponGrade = 1;       // GradeType enum (varint); 0 = Grade_Empty, which the inventory
+                                              // treats as not-owned, so a newly-owned weapon MUST carry its
+                                              // config grade (defaultGrade), exactly as the client's own buy
+                                              // handler sets it from GetSystemWeaponProps.
+    private const int FWeaponLevel = 2;       // uint32 (the weapon's minimum level, from GetSystemWeaponMinLv)
 
     // AvatarPropsData field numbers.
     private const int FWeaponEffects = 8;     // map<uint32, uint32>
 
-    // The level we stamp on a newly-owned system weapon. The client, when it adds a bought weapon locally,
-    // builds a WeaponExtraData at the weapon's minimum level; we do not have that config server-side, so we
-    // use 1 (a valid, owned, lowest-grade weapon). Cosmetic only — ownership is what the inventory checks.
-    private const uint DefaultWeaponLevel = 1;
+    public static byte[] Build(LocalAccount a) => Build(a, WeaponGrades.For);
 
-    public static byte[] Build(LocalAccount a)
+    /// <param name="weaponInfo">Resolves a weapon id to its (grade, level) as the client would stamp on a
+    /// freshly-owned weapon. Injectable for tests; production uses the config table in <see cref="WeaponGrades"/>.</param>
+    public static byte[] Build(LocalAccount a, Func<uint, (uint grade, uint level)> weaponInfo)
     {
         var w = new ProtoWriter();
 
-        // field 1: systemWeapons map<uint32 weaponId, WeaponExtraData{level}>
+        // field 1: systemWeapons map<uint32 weaponId, WeaponExtraData{grade, level}>
         foreach (var id in a.SystemWeapons)
         {
+            var (grade, level) = weaponInfo(id);
             var value = new ProtoWriter();
-            value.VarintField(FWeaponLevel, DefaultWeaponLevel);
+            value.VarintField(FWeaponGrade, grade);   // non-zero so the inventory counts it as owned
+            value.VarintField(FWeaponLevel, level);
             var entry = new ProtoWriter();
             entry.VarintField(1, id);                 // map key
             entry.LenField(2, value.ToArray());       // map value (always present)

@@ -19,11 +19,23 @@ public sealed class AvatarDataBuilderTests
     public void Empty_account_is_empty_bytes()
         => Assert.Equal("", Hex(AvatarDataBuilder.Build(Acc())));
 
+    // A fixed resolver so the weapon tests don't depend on the generated config table.
+    private static (uint, uint) Fixed(uint _) => (5, 7); // Grade_S, level 7
+
     [Fact]
-    public void One_system_weapon_level1()
+    public void One_system_weapon_grade_and_level()
     {
         var a = Acc(); a.SystemWeapons.Add(483);
-        Assert.Equal("0a0708e30312021001", Hex(AvatarDataBuilder.Build(a)));
+        Assert.Equal("0a0908e303120408051007", Hex(AvatarDataBuilder.Build(a, Fixed)));
+    }
+
+    [Fact]
+    public void Weapon_grade_falls_back_to_valid_lowest_when_unknown()
+    {
+        // An id missing from the config table must still get a non-Empty grade (else the inventory hides it).
+        var (g, l) = WeaponGrades.For(0xFFFFFFFF);
+        Assert.True(g >= 1, "fallback grade must not be Grade_Empty(0)");
+        Assert.True(l >= 1);
     }
 
     [Fact]
@@ -61,6 +73,6 @@ public sealed class AvatarDataBuilderTests
         a.SystemWeapons.Add(483);
         a.SystemSkins.Add(100);
         a.TexturePkgs.Add(7);
-        Assert.Equal("0a0708e303120210011201643a0107", Hex(AvatarDataBuilder.Build(a)));
+        Assert.Equal("0a0908e3031204080510071201643a0107", Hex(AvatarDataBuilder.Build(a, Fixed)));
     }
 }
