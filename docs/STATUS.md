@@ -696,3 +696,13 @@ and `owned-innerdict`. Loader-only change (boot.c diag); libcnrsrv.so unchanged 
 cert bfa12fc0…c43928. Delivered; awaiting device log. The real count decides the next move: 18 ⇒ parse works,
 pivot to the warehouse DISPLAY path (IFix patch on GetWarehouseWeaponNameListByType/DisplayWeapons bypassing
 the native show-all NOP); 0 ⇒ genuine datas-parse bug.
+
+**embINV6 DEVICE RESULT (2026-12-06): owned map = 18 — the parse WORKS; this is a DISPLAY bug.**
+Corrected diag on device: `DIAG owned-innerdict ... ints[0x10..0x38]= ... 18 ...` (inner Dictionary count = 18) and
+`warehouse-catalog ... 1195`. So onConnectInitSuccessNew(datas) DOES populate AvatarData.systemWeapons with all
+18 owned weapons; the prior "empty map" was purely the MapField-vs-Dictionary diag misread. The warehouse still
+renders empty with the map full, the catalog built, and the get_IsEnabled owned-filter NOP applied — so the fault
+is in the WarehouseWeaponListCtrl display path (or its name-list source), NOT in parse/persistence/delivery.
+Store/shop show-all is unaffected (different class, StoreWeaponListCtrl). Investigation workflow
+wf_25c94038-df9 running: IFix-on-warehouse-methods, DisplayWeapons drop-everything, caller/args + data source,
+GetWarehouseWeaponNameListByType builder, and get_IsEnabled/GetWeaponLevel reality (+ NOP polarity).
