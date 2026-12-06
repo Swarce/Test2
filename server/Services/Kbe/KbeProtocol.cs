@@ -154,4 +154,43 @@ public static class KbeMsg
         w.Raw(args);
         return w.ToArray();
     }
+
+    /// <summary>
+    /// A default (empty) KBEngine GUILD_INFOS FIXED_DICT. The 18 fields and their wire order/types are taken
+    /// from the client's own serializer, <c>DATATYPE_GUILD_INFOS::addToStreamEx</c>, disassembled from the
+    /// decrypted libil2cpp.so (every string field is a KBEngine <b>UNICODE</b>, i.e. uint32 length + UTF-8 —
+    /// NOT a NUL-terminated STRING — confirmed against the matching createFromStreamEx reader). KBEngine reads
+    /// the whole dict off the wire even when onEnterGuildResult's result says "no guild" and the values are
+    /// then ignored, so this must be present and correctly framed to keep the stream aligned.
+    /// Order: u64 dbid, unicode name, i32 lv/avatarNum/iconId, unicode icon/declaration/bulletin, u64 regtime,
+    /// i32 atp/coins, unicode captain, i32 state, u64 last/extraId/extraId2, i32 renameCount, u32 lockTime.
+    /// </summary>
+    public static void GuildInfosEmpty(KbeWriter w)
+    {
+        w.U64(0);                                  // dbid
+        w.Unicode("");                             // name
+        w.I32(0); w.I32(0); w.I32(0);              // lv, avatarNum, iconId
+        w.Unicode(""); w.Unicode(""); w.Unicode(""); // icon, declaration, bulletin
+        w.U64(0);                                  // regtime
+        w.I32(0); w.I32(0);                        // atp, coins
+        w.Unicode("");                             // captain
+        w.I32(0);                                  // state
+        w.U64(0); w.U64(0); w.U64(0);              // last, extraId, extraId2
+        w.I32(0);                                  // renameCount
+        w.U32(0);                                  // lockTime
+    }
+
+    /// <summary>
+    /// Args for <c>Avatar.onEnterGuildResult(int result, GUILD_INFOS infos, uint64 lastLeftTime)</c>. With a
+    /// non-200 <paramref name="result"/> the client ignores <c>infos</c> (it marks guild-init done), but the
+    /// FIXED_DICT is still read off the wire, so a well-formed empty one is written between the two integers.
+    /// </summary>
+    public static byte[] EnterGuildResultArgs(int result, ulong lastLeftTime)
+    {
+        var w = new KbeWriter();
+        w.I32(result);
+        GuildInfosEmpty(w);
+        w.U64(lastLeftTime);
+        return w.ToArray();
+    }
 }

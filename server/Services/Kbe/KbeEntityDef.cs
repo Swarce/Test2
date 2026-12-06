@@ -59,6 +59,23 @@ public static class AvatarDef
     public const int SuccessCode = 200;
 
     /// <summary>
+    /// Guild init. A few frames after login-complete the lobby registers a GuildInitStateChanged callback and
+    /// then <b>waits</b> for it before it finishes loading; the real server pushes
+    /// <c>Avatar.onEnterGuildResult(result, GUILD_INFOS, lastLeftTime)</c> once (~1 s in) to release it. The
+    /// client's handler (disassembled from the decrypted libil2cpp.so: <c>SocialService::OnEnterGuildResult</c>
+    /// does <c>cmp result,#0xc8; b.ne</c>) treats any <c>result != 200</c> as "not in a guild": it clears the
+    /// guild data <b>without reading GUILD_INFOS</b> and sets <c>CurGuildInitState = Inited(2)</c>, firing the
+    /// callback. The real server sends <b>-105</b> (its "no guild" code — seen in the GOOD trace as
+    /// <c>OnEnterGuildResult(-105)</c>), so we mirror it. Alias id 29, methodUtype 135. The trailing uint64 is
+    /// passed to <c>NewUserDataPrefs::SetLastLeftGuildTime</c>; 0 (never left a guild) is correct for a fresh
+    /// offline avatar. See docs/research/04-kbengine.md.
+    /// </summary>
+    public const byte Method_onEnterGuildResult = 29;
+
+    /// <summary>The real server's "avatar is not in any guild" result code for onEnterGuildResult.</summary>
+    public const int GuildNotInAnyResult = -105;
+
+    /// <summary>
     /// Avatar <b>base</b> method utypes the client sends in Base::onRemoteMethodCall(301). Base methods carry
     /// no alias (all aliasID = -1), so the wire method id is the full uint16 utype. Values recovered from the
     /// live entitydef (idbase_methods).

@@ -12,7 +12,10 @@ namespace Cnr.Services.Kbe;
 /// hello and, for loginBaseapp, drive the full login-complete sequence: onCreatedProxies, onUpdatePropertys
 /// (base stats), onEntityEnterWorld, then onConnectInitSuccessNew via onRemoteMethodCall(506) which fires the
 /// client's onLoginSuccessfully. The alias ids come from AvatarDef (recovered at runtime). Heartbeat ticks are
-/// answered with onAppActiveTickCB(47) so the client does not time out and close itself. Once in the world, the client's store "buy" requests arrive as Base::onRemoteMethodCall(301); we
+/// answered with onAppActiveTickCB(47) so the client does not time out and close itself. Shortly after
+/// login-complete we also push onEnterGuildResult(-105) once, which sets the client's guild-init state to
+/// Inited and releases the lobby (without it the lobby's ~30 s watchdog shows a "network error" even though the
+/// link is up). Once in the world, the client's store "buy" requests arrive as Base::onRemoteMethodCall(301); we
 /// answer each with result=200 so the client grants the item locally, letting the player spend the (effectively
 /// infinite) currency offline with no server-side inventory.
 /// Unknown messages are logged as hex and stop that connection's parse (we cannot frame an id whose length rule
@@ -25,6 +28,16 @@ public sealed class KbeListener : IAsyncDisposable
     private Task? _loop;
 
     public int Port { get; private set; }
+
+    /// <summary>
+    /// How long after the baseapp login-complete burst to push the guild-init release (onEnterGuildResult). It
+    /// must land <b>after</b> the client registers its GuildInitStateChanged callback (a few frames later;
+    /// RegisterGuildInitStateChangedCallback only hooks future changes, it does not read the current state), and
+    /// well before the lobby's own ~30 s "network error" watchdog. The real server sends it ~1 s in; 1.5 s is a
+    /// safe middle. Internal so tests can shorten it (and the other in-world tests lengthen it to stay
+    /// deterministic). See docs/research/04-kbengine.md.
+    /// </summary>
+    internal static int GuildInitDelayMs = 1500;
 
     public int Start(string bindAddress, int port)
     {
@@ -81,7 +94,17 @@ public sealed class KbeListener : IAsyncDisposable
         Log.Info("kbe", $"client disconnected ({conn.App})");
     }
 
-    private sealed class Conn { public string App = "?"; }
+    private sealed class Conn
+    {
+        public string App = "?";
+
+        /// <summary>
+        /// Serialises every write to this connection's stream. The read loop sends inline during dispatch, but
+        /// the guild-init release is pushed from a delayed background task, so two writers can target the same
+        /// NetworkStream; KBEngine frames must not interleave, so all sends take this lock.
+        /// </summary>
+        public readonly SemaphoreSlim SendLock = new(1, 1);
+    }
 
     /// <summary>Try to pull one whole message out of the buffer using the per-id length rule.</summary>
     private static bool TryFrame(List<byte> acc, out ushort id, out byte[] body, out int consumed)
@@ -107,14 +130,21 @@ public sealed class KbeListener : IAsyncDisposable
         return true;
     }
 
-    private static Task Send(NetworkStream s, ushort id, byte[] payload)
+    /// <summary>Write whole, pre-framed bytes under the connection's send lock so two writers never interleave.</summary>
+    private static async Task WriteRaw(Conn conn, NetworkStream s, byte[] bytes)
+    {
+        await conn.SendLock.WaitAsync();
+        try { await s.WriteAsync(bytes, 0, bytes.Length); }
+        finally { conn.SendLock.Release(); }
+    }
+
+    private static Task Send(Conn conn, NetworkStream s, ushort id, byte[] payload)
     {
         var w = new KbeWriter();
         w.U16(id);
         w.U16((ushort)payload.Length); // our variable-length Client_* replies (msglen -1)
         w.Raw(payload);
-        var bytes = w.ToArray();
-        return s.WriteAsync(bytes, 0, bytes.Length);
+        return WriteRaw(conn, s, w.ToArray());
     }
 
     /// <summary>
@@ -122,15 +152,12 @@ public sealed class KbeListener : IAsyncDisposable
     /// Used for Client_onAppActiveTickCB (msglen 0). The client's MessageReader dispatches a msglen==0 message
     /// the instant it reads the id, so appending anything (even a zero length) would be parsed as the next id.
     /// </summary>
-    private static Task SendBare(NetworkStream s, ushort id)
-    {
-        var bytes = new[] { (byte)(id & 0xff), (byte)(id >> 8) };
-        return s.WriteAsync(bytes, 0, bytes.Length);
-    }
+    private static Task SendBare(Conn conn, NetworkStream s, ushort id)
+        => WriteRaw(conn, s, new[] { (byte)(id & 0xff), (byte)(id >> 8) });
 
     /// <summary>Send a server-&gt;client Avatar method (onRemoteMethodCall 506) carrying a buy result, by alias id.</summary>
-    private static Task SendResult(NetworkStream s, int eid, byte aliasId, KbeWriter args)
-        => Send(s, KbeMsg.Client_onRemoteMethodCall,
+    private static Task SendResult(Conn conn, NetworkStream s, int eid, byte aliasId, KbeWriter args)
+        => Send(conn, s, KbeMsg.Client_onRemoteMethodCall,
                 KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, aliasId, args.ToArray()));
 
     /// <summary>Handle one framed message. Returns false to close the connection.</summary>
@@ -145,7 +172,7 @@ public sealed class KbeListener : IAsyncDisposable
                 var r = new KbeReader(body, 0, body.Length);
                 string ver = r.Str(), script = r.Str();
                 Log.Info("kbe", $"<- {conn.App} hello ver={ver} script={script}");
-                await Send(s, KbeMsg.Client_onHelloCB, KbeMsg.HelloCb(ver, script, conn.App == "loginapp" ? 3 : 5));
+                await Send(conn, s, KbeMsg.Client_onHelloCB, KbeMsg.HelloCb(ver, script, conn.App == "loginapp" ? 3 : 5));
                 return true;
             }
             case KbeMsg.Loginapp_login:
@@ -157,7 +184,7 @@ public sealed class KbeListener : IAsyncDisposable
                 r.Str();                        // password (unused offline)
                 var account = string.IsNullOrEmpty(user) ? "10000001" : user;
                 Log.Info("kbe", $"<- loginapp login ctype={ctype} user={account} -> onLoginSuccessfully baseapp=127.0.0.1:{Ports.Kbe}");
-                await Send(s, KbeMsg.Client_onLoginSuccessfully, KbeMsg.LoginSuccess(account, "127.0.0.1", Ports.Kbe));
+                await Send(conn, s, KbeMsg.Client_onLoginSuccessfully, KbeMsg.LoginSuccess(account, "127.0.0.1", Ports.Kbe));
                 return true;
             }
             case KbeMsg.Baseapp_loginBaseapp:
@@ -179,26 +206,48 @@ public sealed class KbeListener : IAsyncDisposable
                 const ulong avatarId = 10_000_001UL;
                 var now = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
-                await Send(s, KbeMsg.Client_onCreatedProxies, KbeMsg.CreatedProxies(uuid, eid, "Avatar"));
+                await Send(conn, s, KbeMsg.Client_onCreatedProxies, KbeMsg.CreatedProxies(uuid, eid, "Avatar"));
 
                 var props = new List<(ushort, byte[])>(AvatarDef.Int32Props.Length);
                 foreach (var (alias, _, def) in AvatarDef.Int32Props)
                 {
                     var vw = new KbeWriter(); vw.I32(def); props.Add((alias, vw.ToArray()));
                 }
-                await Send(s, KbeMsg.Client_onUpdatePropertys, KbeMsg.UpdatePropertys(eid, AvatarDef.UsePropertyAlias, props));
+                await Send(conn, s, KbeMsg.Client_onUpdatePropertys, KbeMsg.UpdatePropertys(eid, AvatarDef.UsePropertyAlias, props));
 
-                await Send(s, KbeMsg.Client_onEntityEnterWorld, KbeMsg.EntityEnterWorld(eid, AvatarDef.ModuleId));
+                await Send(conn, s, KbeMsg.Client_onEntityEnterWorld, KbeMsg.EntityEnterWorld(eid, AvatarDef.ModuleId));
 
                 var a = new KbeWriter();
                 a.U64(avatarId);                 // avatarId -> MineAvatarId
                 a.U64(now);                      // now (server time, unix seconds) -> TimeFixer
                 a.Blob(Array.Empty<byte>());     // datas:  AvatarData protobuf (empty = defaults)
                 a.Blob(Array.Empty<byte>());     // extra:  LoginExtraData protobuf (empty = defaults)
-                await Send(s, KbeMsg.Client_onRemoteMethodCall,
+                await Send(conn, s, KbeMsg.Client_onRemoteMethodCall,
                     KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, AvatarDef.Method_onConnectInitSuccessNew, a.ToArray()));
 
                 Log.Info("kbe", $"<- baseapp loginBaseapp account={account} -> Avatar eid={eid} props={props.Count} onConnectInitSuccessNew(avatarId={avatarId},now={now})");
+
+                // Guild-init release. After login-complete the lobby registers a GuildInitStateChanged callback
+                // and WAITS on it (a device trace shows it never resolves offline, then a ~30 s watchdog raises
+                // the "network error" popup even though the KBE link stays up). The real server pushes
+                // onEnterGuildResult(-105, {}, 0) ~1 s in; the client's handler sets CurGuildInitState=Inited and
+                // releases the lobby. We push the same, from a short-delayed background task so it lands after
+                // the client has registered its callback (which only hooks future changes). Writes go through
+                // the connection's send lock, so this never interleaves with a buy reply or tick callback. If the
+                // connection has closed by then, the write throws and is swallowed. See docs/research/04-kbengine.md.
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await Task.Delay(GuildInitDelayMs);
+                        await Send(conn, s, KbeMsg.Client_onRemoteMethodCall,
+                            KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, AvatarDef.Method_onEnterGuildResult,
+                                KbeMsg.EnterGuildResultArgs(AvatarDef.GuildNotInAnyResult, 0)));
+                        Log.Info("kbe", $"-> onEnterGuildResult(result={AvatarDef.GuildNotInAnyResult} no-guild) eid={eid} — guild-init released");
+                    }
+                    catch (Exception e) when (e is IOException or ObjectDisposedException or OperationCanceledException or SocketException) { }
+                    catch (Exception e) { Log.Warn("kbe", $"guild-init push failed: {e.Message}"); }
+                });
                 return true;
             }
             case KbeMsg.Loginapp_onClientActiveTick:
@@ -207,7 +256,7 @@ public sealed class KbeListener : IAsyncDisposable
                 // refreshes _lastTickCBTime within the interval, so we must answer. The callback id (47) was read
                 // from the live baked message map on a device; it is a bare 2-byte message (msglen 0, no body).
                 // The same Client_ callback answers both the loginapp and baseapp tick. See docs/research/04.
-                await SendBare(s, KbeMsg.Client_onAppActiveTickCB);
+                await SendBare(conn, s, KbeMsg.Client_onAppActiveTickCB);
                 return true;
             case KbeMsg.Base_onRemoteMethodCall:
             {
@@ -230,7 +279,7 @@ public sealed class KbeListener : IAsyncDisposable
                         {
                             uint itemId = r.U32();              // weaponId (remaining int32,uint8,uint8 unused here)
                             var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.I32(0);
-                            await SendResult(s, eid, AvatarDef.Res.BuySystemWeaponResult, a);
+                            await SendResult(conn, s, eid, AvatarDef.Res.BuySystemWeaponResult, a);
                             Log.Info("kbe", $"<- reqBuySystemWeapon(weaponId={itemId}) -> result=200 granted");
                             break;
                         }
@@ -238,7 +287,7 @@ public sealed class KbeListener : IAsyncDisposable
                         {
                             uint itemId = r.U32();
                             var a = new KbeWriter(); a.I32(ok); a.U32(itemId);
-                            await SendResult(s, eid, AvatarDef.Res.BuySystemSkinResult, a);
+                            await SendResult(conn, s, eid, AvatarDef.Res.BuySystemSkinResult, a);
                             Log.Info("kbe", $"<- reqBuySystemSkin(skinId={itemId}) -> result=200 granted");
                             break;
                         }
@@ -246,7 +295,7 @@ public sealed class KbeListener : IAsyncDisposable
                         {
                             uint itemId = r.U32();
                             var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.Blob(Array.Empty<byte>());
-                            await SendResult(s, eid, AvatarDef.Res.BuySystemArmorResult, a);
+                            await SendResult(conn, s, eid, AvatarDef.Res.BuySystemArmorResult, a);
                             Log.Info("kbe", $"<- reqBuySystemArmor(armorId={itemId}) -> result=200 granted");
                             break;
                         }
@@ -256,7 +305,7 @@ public sealed class KbeListener : IAsyncDisposable
                             var a = new KbeWriter();
                             a.I32(ok); a.U32List(l1); a.U32List(l2); a.U32List(l3); a.U32List(l4);
                             a.BlobList(Array.Empty<byte[]>());
-                            await SendResult(s, eid, AvatarDef.Res.BuySystemItemGroupResult, a);
+                            await SendResult(conn, s, eid, AvatarDef.Res.BuySystemItemGroupResult, a);
                             Log.Info("kbe", $"<- reqBuySystemItemGroup({l1.Length},{l2.Length},{l3.Length},{l4.Length}) -> result=200 granted");
                             break;
                         }
@@ -264,7 +313,7 @@ public sealed class KbeListener : IAsyncDisposable
                         {
                             uint itemId = r.U32();              // itemId (trailing uint8 flag unused)
                             var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.U8(1); // flag must be non-zero
-                            await SendResult(s, eid, AvatarDef.Res.BuySpecialStoreItemResult, a);
+                            await SendResult(conn, s, eid, AvatarDef.Res.BuySpecialStoreItemResult, a);
                             Log.Info("kbe", $"<- reqBuySpecialStoreItem(id={itemId}) -> result=200 granted");
                             break;
                         }
@@ -272,7 +321,7 @@ public sealed class KbeListener : IAsyncDisposable
                         {
                             uint itemId = r.U32();
                             var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.I32(0);
-                            await SendResult(s, eid, AvatarDef.Res.BuyWeaponEffectResult, a);
+                            await SendResult(conn, s, eid, AvatarDef.Res.BuyWeaponEffectResult, a);
                             Log.Info("kbe", $"<- reqBuyWeaponEffect(id={itemId}) -> result=200 granted");
                             break;
                         }
@@ -280,7 +329,7 @@ public sealed class KbeListener : IAsyncDisposable
                         {
                             uint itemId = r.U32();
                             var a = new KbeWriter(); a.I32(ok); a.U32(itemId);
-                            await SendResult(s, eid, AvatarDef.Res.BuyTexturePkgResult, a);
+                            await SendResult(conn, s, eid, AvatarDef.Res.BuyTexturePkgResult, a);
                             Log.Info("kbe", $"<- reqBuyTexturePkg(id={itemId}) -> result=200 granted");
                             break;
                         }
@@ -288,7 +337,7 @@ public sealed class KbeListener : IAsyncDisposable
                         {
                             uint itemId = r.U32();
                             var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.Blob(Array.Empty<byte>());
-                            await SendResult(s, eid, AvatarDef.Res.BuyGuildItemResult, a);
+                            await SendResult(conn, s, eid, AvatarDef.Res.BuyGuildItemResult, a);
                             Log.Info("kbe", $"<- reqBuyGuildItem(id={itemId}) -> result=200 granted");
                             break;
                         }
@@ -296,7 +345,7 @@ public sealed class KbeListener : IAsyncDisposable
                         {
                             uint itemId = r.U32();
                             var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.Blob(Array.Empty<byte>());
-                            await SendResult(s, eid, AvatarDef.Res.BuyLimitedPurchase, a);
+                            await SendResult(conn, s, eid, AvatarDef.Res.BuyLimitedPurchase, a);
                             Log.Info("kbe", $"<- reqBuyLimitedPurchase(id={itemId}) -> result=200 granted");
                             break;
                         }

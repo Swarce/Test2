@@ -387,3 +387,70 @@ With the id known, the correct fix is server-side, and the earlier client-patch 
   the four store-visibility patches only.
 
 **Expected to hold the baseapp connection open and let the lobby finish loading; to be confirmed on a device.**
+
+## The lobby "network error" is a client watchdog, not a disconnect (emb11 → emb12)
+
+emb11 held the connection open (device-confirmed: no self-close, no re-login, hall loads), **but the
+"Network error" popup still appeared ~30 s after the hall loaded.** A read-only client-side Frida trace
+captured the same login both online (GOOD) and against our server (OFFLINE) and diffed them:
+
+- The KBE link never disconnects offline — it is `valid` for the whole capture — so the popup is a
+  **client watchdog**, not a dropped socket.
+- The real server pushes four kinds of **server→client entity calls** after enter-world that ours did not:
+
+  | client callback (trace) | KBE delivery | GOOD | OFFLINE |
+  | --- | --- | --- | --- |
+  | `SocialService::OnEnterGuildResult(-105)` → `set_CurGuildInitState` | `onRemoteMethodCall(506)` alias 29 | 1 | 0 |
+  | `TaskService::OnTasksNotified` (task list) | `onRemoteMethodCall(506)` | 258 | 0 |
+  | `UgcService::OnServerNotify` | `onRemoteMethodCall(506)` | 27 | 0 |
+  | `BattlePassService::OnConfigChangeNotified` | `onRemoteMethodCall(506)` | 27 | 0 |
+
+  The lobby registers a `GuildInitStateChanged` callback a few frames after login-complete and then waits on
+  it; `set_CurGuildInitState` never fires offline, and ~30 s later the watchdog raises the popup.
+
+### Guild-init: the wire facts (recovered statically, no device round-trip)
+
+`Avatar.onEnterGuildResult(int result, GUILD_INFOS infos, uint64 lastLeftTime)` — client-method **alias 29**,
+`methodUtype 135` (from the runtime entitydef dump). The handler was read from the **decrypted** `libil2cpp.so`
+(`SocialService::OnEnterGuildResult`, RVA `0x3DF9288`):
+
+```
+cmp  w21, #0xc8          ; result == 200 ?
+b.ne <no-guild branch>   ; any non-200: clear guild data, set CurGuildInitState = Inited(2)
+```
+
+So **any `result != 200` marks guild-init done without reading `GUILD_INFOS`**; the real server sends
+**`-105`** ("not in any guild", seen in the GOOD trace), which we mirror. `RegisterGuildInitStateChangedCallback`
+(RVA `0x3DF1920`) is just a `Delegate.Combine` — it does **not** read the current state — so the push must
+arrive *after* the client registers (the real server sends it ~1 s in; we delay ~1.5 s). The trailing `uint64`
+is passed to `NewUserDataPrefs::SetLastLeftGuildTime`; `0` is correct for a fresh avatar.
+
+`GUILD_INFOS` is a FIXED_DICT. Its exact wire shape came from disassembling the client's own serializer
+`DATATYPE_GUILD_INFOS::addToStreamEx` (RVA `0x2DC5EF0`) in the decrypted image and cross-checking
+`createFromStreamEx` (RVA `0x2DC5D30`). **18 fields, in this order; every string is KBEngine `UNICODE`
+(uint32 length + UTF-8), NOT a NUL-terminated `STRING`:**
+
+```
+u64 dbid | unicode name | i32 lv | i32 avatarNum | i32 iconId |
+unicode icon | unicode declaration | unicode bulletin | u64 regtime |
+i32 atp | i32 coins | unicode captain | i32 state |
+u64 last | u64 extraId | u64 extraId2 | i32 renameCount | u32 lockTime
+```
+
+KBEngine reads the whole dict off the wire even for a non-200 result, so it must be present and correctly
+framed (an empty dict = all zeros / empty UNICODEs) to keep the stream aligned.
+
+### The fix (emb12): the server pushes the guild-init release
+
+- `AvatarDef.Method_onEnterGuildResult = 29`, `AvatarDef.GuildNotInAnyResult = -105`.
+- `KbeProtocol.GuildInfosEmpty` / `EnterGuildResultArgs` encode the empty dict and the method args.
+- `KbeListener`, ~1.5 s after the login-complete burst (`GuildInitDelayMs`, tunable for tests), pushes
+  `onEnterGuildResult(-105, {}, 0)` via `onRemoteMethodCall(506)`. All sends now take a per-connection
+  `SendLock` so the delayed push never interleaves with a buy reply or tick callback.
+- Unit-tested (`KbeHandshakeTests.Guild_init_is_pushed_after_login_to_release_the_lobby`): the 5th baseapp
+  frame is id 506, entity 1, alias 29, result -105, a byte-exact empty `GUILD_INFOS`, then `u64 0`.
+
+**Expected to clear the lobby "network error"; to be confirmed on a device.** If the popup persists, the task
+list / server-notify pushes are the next candidates; their payloads are game content (a 257-task list, config
+blobs), so they need a one-off capture of the real server's `onRemoteMethodCall(506)` bytes to replay, rather
+than a static reconstruction like guild-init.

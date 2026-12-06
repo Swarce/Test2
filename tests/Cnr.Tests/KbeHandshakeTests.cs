@@ -51,6 +51,7 @@ public sealed class KbeHandshakeTests
     [Fact]
     public async Task Baseapp_login_puts_the_avatar_into_the_world()
     {
+        KbeListener.GuildInitDelayMs = 60_000; // keep the delayed guild-init push out of this test's frames
         await using var kbe = new KbeListener();
         int port = kbe.Start("127.0.0.1", 0);
         using var c = new TcpClient();
@@ -99,8 +100,56 @@ public sealed class KbeHandshakeTests
     }
 
     [Fact]
+    public async Task Guild_init_is_pushed_after_login_to_release_the_lobby()
+    {
+        // The lobby registers a GuildInitStateChanged callback after login-complete and waits on it; the server
+        // must push Avatar.onEnterGuildResult(result, GUILD_INFOS, lastLeftTime) to release it. A non-200 result
+        // (-105, "no guild") makes the client clear guild data and mark init done. Shorten the push delay so the
+        // test does not wait the production 1.5 s.
+        KbeListener.GuildInitDelayMs = 50;
+        await using var kbe = new KbeListener();
+        int port = kbe.Start("127.0.0.1", 0);
+        using var c = new TcpClient();
+        await c.ConnectAsync("127.0.0.1", port);
+        var s = c.GetStream();
+
+        await SendVar(s, KbeMsg.Baseapp_hello, b => { b.Str("1.1.10"); b.Str("0.1.0"); b.Blob(Array.Empty<byte>()); });
+        await ReadVar(s);                                   // onHelloCB
+        await SendVar(s, KbeMsg.Baseapp_loginBaseapp, b => { b.Str("Riovox"); b.Str(""); });
+        for (int i = 0; i < 4; i++) await ReadVar(s);       // proxies, propertys, enterWorld, onConnectInitSuccessNew
+        const int eid = 1;
+
+        // The 5th frame is the delayed guild-init release.
+        var (gId, g) = await ReadVar(s);
+        Assert.Equal(KbeMsg.Client_onRemoteMethodCall, gId);
+        Assert.Equal(eid, g.I32());
+        Assert.Equal(AvatarDef.Method_onEnterGuildResult, g.U8());  // uint8 method alias 29
+        Assert.Equal(AvatarDef.GuildNotInAnyResult, g.I32());       // result = -105 (not in any guild)
+
+        // GUILD_INFOS, in the exact wire order of DATATYPE_GUILD_INFOS::addToStreamEx. Every string field is a
+        // KBEngine UNICODE (uint32 length + UTF-8) — same framing as Blob — so an empty one is a uint32 zero.
+        Assert.Equal(0ul, g.U64());                                 // dbid
+        Assert.Empty(g.Blob());                                     // name
+        Assert.Equal(0, g.I32()); Assert.Equal(0, g.I32()); Assert.Equal(0, g.I32()); // lv, avatarNum, iconId
+        Assert.Empty(g.Blob());                                     // icon
+        Assert.Empty(g.Blob());                                     // declaration
+        Assert.Empty(g.Blob());                                     // bulletin
+        Assert.Equal(0ul, g.U64());                                 // regtime
+        Assert.Equal(0, g.I32()); Assert.Equal(0, g.I32());         // atp, coins
+        Assert.Empty(g.Blob());                                     // captain
+        Assert.Equal(0, g.I32());                                   // state
+        Assert.Equal(0ul, g.U64()); Assert.Equal(0ul, g.U64()); Assert.Equal(0ul, g.U64()); // last, extraId, extraId2
+        Assert.Equal(0, g.I32());                                   // renameCount
+        Assert.Equal(0u, g.U32());                                  // lockTime
+
+        Assert.Equal(0ul, g.U64());                                 // lastLeftTime (trailing uint64)
+        Assert.Equal(g.End, g.Pos);                                 // consumed exactly
+    }
+
+    [Fact]
     public async Task Store_buys_are_answered_with_success_so_the_client_grants_offline()
     {
+        KbeListener.GuildInitDelayMs = 60_000; // keep the delayed guild-init push out of this test's frames
         await using var kbe = new KbeListener();
         int port = kbe.Start("127.0.0.1", 0);
         using var c = new TcpClient();
@@ -183,6 +232,7 @@ public sealed class KbeHandshakeTests
     [Fact]
     public async Task Heartbeat_tick_is_answered_with_a_bare_onAppActiveTickCB()
     {
+        KbeListener.GuildInitDelayMs = 60_000; // keep the delayed guild-init push out of this test's frames
         await using var kbe = new KbeListener();
         int port = kbe.Start("127.0.0.1", 0);
         using var c = new TcpClient();

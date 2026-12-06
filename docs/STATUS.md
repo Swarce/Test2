@@ -132,5 +132,29 @@ self-closes — KBEngine's heartbeat works as designed. The emb10 `sendTick` stu
 back to the four store-visibility patches (byte-identical to the emb8 loader). Unit-tested end to end
 (`KbeHandshakeTests`). Config split re-cut and re-signed (same cert `bfa12fc0…3928`, base unchanged — installs
 over emb8/emb10); `libcnrsrv.so` (heartbeat reply) and `libcnrboot.so` (stub removed) changed, every other
-entry byte-identical to emb8. **Expected to clear the lobby network error and finish loading; to be confirmed
-on the next device run.**
+entry byte-identical to emb8.
+
+**emb11 device result:** the heartbeat fix works — the KBE link stays up the whole session (no self-close, no
+re-login), login completes and the hall loads fully. But the **"Network error" popup still appears ~30 s after
+the hall loads.** A GOOD-vs-OFFLINE Frida trace (client-side, read-only) pinned the cause: the KBE connection
+never disconnects, so it is a **client watchdog**, not a drop. The real server pushes four kinds of
+server→client entity calls after enter-world that ours did not — guild-init (`onEnterGuildResult(-105)` →
+`set_CurGuildInitState`), the task list (`OnTasksNotified`), and `OnServerNotify`/`OnConfigChangeNotified`.
+Offline, the lobby registers a `GuildInitStateChanged` callback and waits; `set_CurGuildInitState` never fires,
+and ~30 s later the watchdog raises the popup.
+
+**emb12 (current, 2026-12-06):** pushes the **guild-init release**. ~1.5 s after the login-complete burst (after
+the client has registered its callback — `RegisterGuildInitStateChangedCallback` only hooks future changes, it
+does not read current state), the embedded server sends `Avatar.onEnterGuildResult(-105, {}, 0)` through
+`onRemoteMethodCall(506)`, alias 29. The client's handler (disassembled from the decrypted `libil2cpp.so`:
+`SocialService::OnEnterGuildResult` does `cmp result,#0xc8; b.ne`) treats any non-200 result as "not in a
+guild", clears guild data and sets `CurGuildInitState = Inited(2)`, which fires the callback and releases the
+lobby. The `GUILD_INFOS` FIXED_DICT is encoded byte-exactly from the client's own `addToStreamEx` serializer
+(18 fields; every string is KBEngine **UNICODE**, not STRING) so the stream stays aligned even though the
+values are ignored for a non-200 result. All sends now go through a per-connection send lock so the delayed
+push never interleaves with a buy reply or tick callback. Unit-tested
+(`KbeHandshakeTests.Guild_init_is_pushed_after_login_to_release_the_lobby`, full suite 73 pass / 2 skip).
+Config split re-cut and re-signed (same cert, base unchanged — installs over emb11); only `libcnrsrv.so`
+changed, `libcnrboot.so` and every other entry byte-identical to emb11. **Expected to clear the lobby network
+error; to be confirmed on the next device run.** If it persists, the next step is to push the task-list and
+server-notify entity calls the same way (their payloads need a one-off capture of the real server's bytes).
