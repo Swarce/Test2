@@ -684,3 +684,15 @@ cnr_inventory_probe.js, or a logcat captured while opening the warehouse) — de
 Persistence/grade/ItemGroup server work remains correct; it is the datas-delivery-into-the-live-map that is the
 unresolved wall. Gamemodes restored (embINV4). anti-tamper physically removed + workarounds dropped (htC, canary
 re-added as the real ff_late lever).
+
+**embINV6 (2026-12-06): diagnostic correction — the "empty owned map" was a diag artifact.**
+AvatarData.systemWeapons is a Google.Protobuf `MapField<uint,WeaponExtraData>`, which holds its backing
+`Dictionary` **by reference at MapField+0x10** (confirmed: GetWeaponExtraData's TryGetValue @0x4db00b4 does
+`ldr x0,[x0,#0x10]` before touching the dict). The embDIAG reader dumped the MapField's own fields as if it
+were a raw `Dictionary`, so its "count" (read at MapField+0x20) was meaningless — the prior "owned count = 0"
+tells us nothing. (The warehouse-catalog read WAS correct: that one is a raw Dictionary, count=1195 at +0x20.)
+embINV6 derefs one level deeper (`*(MapField+0x10)` then +0x20 = real count) and logs both `owned-mapfield`
+and `owned-innerdict`. Loader-only change (boot.c diag); libcnrsrv.so unchanged vs embINV5; apksigner PASS,
+cert bfa12fc0…c43928. Delivered; awaiting device log. The real count decides the next move: 18 ⇒ parse works,
+pivot to the warehouse DISPLAY path (IFix patch on GetWarehouseWeaponNameListByType/DisplayWeapons bypassing
+the native show-all NOP); 0 ⇒ genuine datas-parse bug.

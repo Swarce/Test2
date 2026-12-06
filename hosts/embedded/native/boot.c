@@ -396,9 +396,18 @@ static void *diag_thread(void *_unused) {
             read_ptr(f + 0x30, &avatar) == 0) {
             if (!avatar) { LOGI("DIAG owned: AvatarData not set yet (tick %d)", tick); }
             else if (read_ptr(avatar + 0x10, &sysw) == 0 && sysw) {
-                diag_dump_dict("owned-systemWeapons", sysw);
+                // AvatarData+0x10 = MapField<uint,WeaponExtraData> (NOT a raw Dictionary): its real
+                // backing Dictionary is a POINTER at MapField+0x10 (confirmed: GetWeaponExtraData's
+                // TryGetValue @0x4db00b4 does `ldr x0,[x0,#0x10]` before touching the dict). So the
+                // count lives at (*(MapField+0x10))+0x20, not MapField+0x20. Dump both to be sure.
+                diag_dump_dict("owned-mapfield", sysw);
+                uintptr_t inner = 0;
+                if (read_ptr(sysw + 0x10, &inner) == 0 && inner)
+                    diag_dump_dict("owned-innerdict", inner);
+                else
+                    LOGI("DIAG owned: MapField inner dict null (MapField=%p)", (void *)sysw);
                 owned_logged = 1;
-            } else { LOGI("DIAG owned: systemWeapons dict null (AvatarData=%p)", (void *)avatar); }
+            } else { LOGI("DIAG owned: systemWeapons MapField null (AvatarData=%p)", (void *)avatar); }
         }
         // (B) CATALOG: slot(base+0x72f37b0) -> SF2 -> *SF2=holder -> +0xb8 -> +0x18 = catalog dict
         uintptr_t sf2 = 0, holder = 0, g = 0, cat = 0;
