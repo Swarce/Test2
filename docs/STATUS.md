@@ -413,3 +413,14 @@ asset-pack slice; the manifest was built with pyaxml). Reliable fixes: (a) use t
 split APK as the drop-in (guaranteed-correct), or (b) build the slice with aapt2/bundletool (download was
 blocked by the oversight guard; needs the user to permit it). Revert-to-stable = reinstall b02-nopad base +
 emb22 (modes locked but boots).
+
+**b05 success-log analysis (2026-12-06): local-testing tolerated, not solved.**
+The first-run "success" log (data cleared + ff_late.apk in local_testing/) reaches enter_home ~6 s in and runs
+~2.5 min to a normal onDestroy — but FakeAssetPackService.startDownload([ff_late]) loops the ENTIRE time and
+never completes. So ff_late is not served even in the success run; the game merely tolerated the unresolved
+pack and proceeded (same as plain emb22). The reopen-hang is the second-launch intolerance of that same
+half-state. Conclusion: the fake service does not accept the minimal hand-built ff_late.apk, so local testing
+did not unlock the modes. Both reachable routes are walled: native patch (HTProtect) and pack provisioning
+(Play Core won't serve on sideload; the fake service needs a properly built asset-pack slice, which requires
+aapt2/bundletool — blocked by the oversight guard). Stable bootable setup remains b02-nopad base + emb22
+(modes locked). Next decision with user: permit aapt2/bundletool to build a correct slice, or stop at stable.
