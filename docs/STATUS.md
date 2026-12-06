@@ -424,3 +424,15 @@ did not unlock the modes. Both reachable routes are walled: native patch (HTProt
 (Play Core won't serve on sideload; the fake service needs a properly built asset-pack slice, which requires
 aapt2/bundletool — blocked by the oversight guard). Stable bootable setup remains b02-nopad base + emb22
 (modes locked). Next decision with user: permit aapt2/bundletool to build a correct slice, or stop at stable.
+
+**b05b (2026-12-06): proper bundletool ff_late asset-pack slice.**
+Root cause of the fake service never completing: the earlier hand-built ff_late.apk had only split="ff_late",
+no asset-pack markers, so FakeAssetPackService recognized but could not complete it. Built the real slice with
+the toolchain (user-authorized download of aapt2 8.5.2 + bundletool 1.17.2 + android.jar API34): minimal AAB
+(stub base + ff_late asset-pack module), aapt2 --proto-format manifests, hand-typed dist:include to a boolean
+in the proto (aapt2 without AGP leaves it a string), stripped <application>/<uses-sdk>/resources.pb from the
+asset-pack module (bundletool rejects them), build-bundle -> build-apks --local-testing signed with our key.
+Result asset-slices/ff_late-master.apk: split=ff_late, isFeatureSplit=true, dist:module type=asset-pack,
+fast-follow, pkg com.joydo.minestrikenew, cert bfa12fc0…c43928. Drop-in for /files/local_testing/ (replace the
+old minimal pack). Still device-unverified: whether a proper slice both completes AND survives reopen.
+tools/pad/axml_inject.py unchanged; AAB build steps in scratchpad (not committed; game-content-adjacent).
