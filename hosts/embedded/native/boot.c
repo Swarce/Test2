@@ -257,7 +257,11 @@ static void *gate_thread(void *_unused) {
 
     int bdone[N_GATE_PATCHES]; memset(bdone, 0, sizeof(bdone));
     int sdone[N_EARLY_STUBS]; memset(sdone, 0, sizeof(sdone));
+#ifdef CNR_MINIMAL
+    int left = N_GATE_PATCHES; // minimal: only the sign-in gate branch; no anti-cheat/ff_late stubs
+#else
     int left = N_GATE_PATCHES + N_EARLY_STUBS;
+#endif
     for (int tick = 0; tick < 3000 && left > 0; tick++) { // poll every 10 ms, up to ~30 s
         for (int i = 0; i < N_GATE_PATCHES; i++) {
             if (bdone[i]) continue;
@@ -273,6 +277,7 @@ static void *gate_thread(void *_unused) {
             else         LOGW("gate: %s @%p FAILED (mprotect errno=%d)", p->name, (void *)at, -rc);
             bdone[i] = 1; left--;
         }
+#ifndef CNR_MINIMAL
         for (int i = 0; i < N_EARLY_STUBS; i++) {
             if (sdone[i]) continue;
             const cnr_early_stub_t *p = &EARLY_STUBS[i];
@@ -285,6 +290,7 @@ static void *gate_thread(void *_unused) {
             else         LOGW("gate: %s @%p FAILED (mprotect errno=%d)", p->name, (void *)at, -rc);
             sdone[i] = 1; left--;
         }
+#endif
         if (left > 0) usleep(10 * 1000);
     }
     for (int i = 0; i < N_GATE_PATCHES; i++) {
@@ -295,6 +301,7 @@ static void *gate_thread(void *_unused) {
         LOGW("gate: %s NOT applied: first words %08x/%08x, expected %08x/%08x",
              GATE_PATCHES[i].name, w, tw, GATE_PATCHES[i].expect, GATE_PATCHES[i].target_expect);
     }
+#ifndef CNR_MINIMAL
     for (int i = 0; i < N_EARLY_STUBS; i++) {
         if (sdone[i]) continue;
         uint32_t w = 0;
@@ -302,6 +309,8 @@ static void *gate_thread(void *_unused) {
         LOGW("gate: %s NOT applied: first word %08x, expected %08x",
              EARLY_STUBS[i].name, w, EARLY_STUBS[i].expect);
     }
+#endif
+    (void)sdone;
     return 0;
 }
 
@@ -621,10 +630,16 @@ __attribute__((constructor))
 static void cnr_boot_init(void) {
     LOGI("constructor; pid=%d spawning boot threads", getpid());
     install_crash_reporter();
-    install_antikill_seccomp();
     pthread_t t;
+#ifdef CNR_MINIMAL
+    LOGI("MINIMAL build: server + sign-in gate only (no seccomp/guard/store/anti-cheat patches)");
+    pthread_create(&t, 0, server_thread, 0);
+    pthread_create(&t, 0, gate_thread, 0);
+#else
+    install_antikill_seccomp();
     pthread_create(&t, 0, guard_thread, 0);
     pthread_create(&t, 0, server_thread, 0);
     pthread_create(&t, 0, patch_thread, 0);
     pthread_create(&t, 0, gate_thread, 0);
+#endif
 }
