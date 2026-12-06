@@ -183,3 +183,74 @@ Approach (to execute after shop):
 4. Once HTProtect CRC is confirmed dead on-device: make the ff_late PAD methods patchable again and remove the
    late-seccomp workaround.
 This is a multi-build effort; libhtp2cppdecode stays, everything else is a removal candidate.
+
+## Native load graph + decode isolation (RESOLVED, static, 2026-12-06)
+
+Full `readelf -d` / dyn-sym / strings survey of every arm64 `.so` in the config split settles step 1 (does
+removing the detector break decode?) **statically, with high confidence: it does not.**
+
+Load graph:
+- OS auto-loads (DT_NEEDED): `libmain.so` -> libc/m/dl/log (+ our injected `libcnrboot.so`); `libunity.so` ->
+  libmain; `libil2cpp.so` -> **`libhtp2cppdecode.so`** (first NEEDED) + system libs.
+- Decode chain (LOAD-BEARING, KEEP): `libil2cpp.so` --DT_NEEDED--> `libhtp2cppdecode.so` --dlopen-->
+  `libhtpseek.so`. The decoder's own strings prove the chain: it opens `/proc/self/maps`, parses module
+  bases (`%zx-%zx %*4s %*x %*x:%*x %*d%n`), `strstr`-matches names, resolves `il2cpp_image_get_name`,
+  `mprotect`s, and dlopens `libhtpseek.so`. **Revision to the inventory above: `libhtpseek.so` is part of the
+  decode path, NOT a detector — KEEP it too. The keep-set is two libs, not one.**
+- Detectors (all loaded explicitly; NONE is a DT_NEEDED of any load-bearing lib, and no load-bearing lib names
+  any of them by string): `libNetHTProtect.so`, `libpglarmor.so`+`libbuffer_pgl.so`+`libfile_lock_pgl.so`
+  (PGL armor), `libhtpcrash.so`+`libhtpcrash_dumper.so`, `libnms.so`, `libapminsighta/b.so`.
+
+Isolation proof: none of `libil2cpp.so`, `libhtp2cppdecode.so`, `libhtpseek.so` contains the string
+`NetHTProtect` (0 hits each); `libhtpseek`/`libhtp2cppdecode` DT_NEEDED is only libc/m/dl/log/(android,stdc++).
+So the decryptor pulls in `libhtpseek` and nothing else — removing or neutralizing `libNetHTProtect` and the
+other detectors cannot sever the decode path by construction. JNI_OnLoad present on libNetHTProtect, libnms,
+libhtpcrash, libapminsighta (=> `System.loadLibrary`); absent on the pgl trio + dumper + apminsightb (dlopened
+or constructor-run, likely spawned by a sibling via runtime-built strings — libNetHTProtect references
+`/libart.so` and `liblzma.so` and hooks ART).
+
+## The enforcement is managed-configurable (KEY lever, 2026-12-06)
+
+HTProtect is booted from ONE cleartext managed entry: `NetEase.NetSecProtect::init(String, HTPCallback,
+HTProtectConfig)` @0x3D7995C (real, large native-init method). It reads `getAndroidConfig(HTProtectConfig)`
+@0x3D79494 and hands the flags to native. The kill/crash behaviour is gated by config flags, all in cleartext
+Assembly-CSharp (0x3D77xxx/0x3D78xxx = the proven-patchable region, same class as the store patches):
+- `HTProtectConfig::getInitThreadExit()` @0x3D78008 = `ldrb w0,[x0,#0x49]; ret`  (thread EXITS on detection)
+- `HTProtectConfig::getInitThreadCrash()` @0x3D7801C = `ldrb w0,[x0,#0x4a]; ret` (thread CRASHES on detection)
+- `HTProtectConfig::get_ie()` @0x3D77A00, `get_ic()` @0x3D77A98 (static init-exit/init-crash flags)
+- `NetEase.AndroidCallback::onReceive(Int32,String)` @0x3D784CC = native->managed detection callback.
+A second SDK layer exists: `NTESHTPSec.NTESRiskSecProtect::init(String,InitCallback)` @0x3D77440 (+ getToken/
+safeComm*/getDataSign — risk-token + "safe comm" to the dun-163 service we already drop at the network).
+
+`libNetHTProtect`'s `JNI_OnLoad` @0x388490 is OLLVM-obfuscated (control-flow flattening via `br x0` dispatch,
+XOR-computed constants, junk SP slides), so surgical patching INSIDE the native lib is impractical. The two
+realistic removal levers are therefore (a) the cleartext managed flags/entry above, and (b) wholesale physical
+replacement of the detector `.so` with a symbol-complete inert stub (System.loadLibrary still succeeds; no
+detector bytes map). Both leave the (isolated) decode chain untouched.
+
+## Staged removal plan (recon complete; build after emb28 shop is device-confirmed)
+
+**Stage A — managed defang (first build, lowest risk, highest immediate payoff).** Add return-stubs in
+libcnrboot's PATCHES[] (same mechanism as the store patches, cleartext region, device-proven stable):
+`getInitThreadExit -> 0`, `getInitThreadCrash -> 0`, `get_ie -> 0`, `get_ic -> 0`; optionally neuter
+`NetSecProtect::init`/`NTESRiskSecProtect::init` bodies if the flag stubs prove insufficient. This disables the
+tamper RESPONSE (exit/crash) at its managed source while the detector still loads and (harmlessly) reports to
+onReceive. Pre-check in design/review: confirm `getAndroidConfig` consumes the property getters (not direct
+field `ldrb`), else stub the field-read sites instead. **Acceptance test on device (the real success
+criterion):** re-introduce a previously-FATAL PAD-method byte-patch (e.g. `PadDownloadService::QueryAndroidPackState`
+@0x2FF8580 -> 0, which wedged file-check in emb23) alongside the defang. If file-check now SURVIVES, HTProtect
+integrity enforcement is effectively removed -> ff_late PAD methods become patchable and the late-seccomp
+anti-kill (and GOT kill-swallow) can be dropped. If it still wedges, the CRC-kill is a separate hardcoded path
+and we escalate to Stage B.
+
+**Stage B — physical removal (later builds).** Replace `libNetHTProtect.so` (5.7 MB) with a tiny inert stub
+that exports `JNI_OnLoad` (return JNI_VERSION_1_6) + the 25 obfuscated P/Invoke symbols (`O0O0...`, return 0)
++ the two `ndk1_basic_string_thread_c_num_x_/y_` data syms, so `System.loadLibrary("NetHTProtect")` succeeds
+and no detector maps; pair with the Stage-A managed init stub so the C# side never P/Invokes into the hollow
+lib. Removing the root likely cascades to the pgl trio (spawned by libNetHTProtect). Then give libnms /
+libhtpcrash(_dumper) / libapminsighta/b the same inert-stub treatment (telemetry/crash reporters, already
+network-dropped, lowest coupling). Acceptance each step: boot + decode intact + the Stage-A PAD-patch test
+still passes. KEEP `libhtp2cppdecode.so` and `libhtpseek.so` byte-for-byte.
+
+Sequencing note: builds are serialized (one at a time). Stage A is cut as the next build only after the emb28
+shop fix is confirmed on-device, so an unverified shop change is not stacked under the anti-tamper work.
