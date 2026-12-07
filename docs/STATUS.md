@@ -812,3 +812,18 @@ capstone-verified; trampoline allocated within ADRP range. Self-verifying via th
 wh-subscribe should read "OnAddListener RAN" and wh-handler "INVOKED", and the grid should show the 18 owned
 weapons. Loader-only; libcnrsrv.so unchanged; apksigner PASS, cert bfa12fc0…c43928. First FIX build (not a probe);
 awaiting device confirmation.
+
+**embEQ (2026-12-07): inventory fix confirmed + diagnostics stripped + weapon EQUIP implemented.** Inventory shows
+all 18 owned weapons on device (embINV14 force-OnAddListener fix confirmed). This build: (1) boot.c diagnostics
+removed (the capture hooks / diag thread), keeping only the force-fix — quiet logs. (2) Weapon equip via the
+client's generic CommonRequest channel (base utype=126): KbeListener parses CommonRequest{CallId,Method,Content:Any}
+-> EquipWeaponRequest{Index,WeaponId,IsSystem}/UnEquipWeaponRequest{Index}, updates+persists the account loadout,
+replies onCommonResponse (alias 21, ErrorCode=Success(1), Content=Any{(Un)EquipWeaponResponse{Code=Success(1)}}),
+and pushes onEquippedListChanged (alias 30, itemType=Weapon(4), bare EquippedList) for the in-session refresh.
+AvatarData now always carries equippeds (field 6 = EquippedData{weaponLimitNum, weapons=EquippedList{EquippedItem
+{id,isSystem}}}) so the loadout persists and slots are unlocked. New ProtoReader + EquipCodec; protocol recovered
+by workflow wf_a14d5917-8be, two-reviewer pass wf_c317c4aa-5b1 (both ship_with_fixes; fixes applied: always-emit
+equippeds, ProtoReader.Skip bounds). Byte-exact tests; full suite green (2 env-gated skipped). Both libs rebuilt
+(libcnrboot.so cleaned, libcnrsrv.so new); apksigner PASS, cert bfa12fc0…c43928. Delivered; awaiting device.
+Open items to confirm on device: equip visually applies; the derived type_url (onEquippedListChanged is the
+fallback if it's off); slot/Index semantics for non-contiguous loadouts.
