@@ -979,6 +979,10 @@ static int install_spawn_fallback(uintptr_t base) {
     LOGI("spawnfb: OnlinePlayerSpawn(2) empty NoTeam_Spawn -> all_Spawn @%p (tramp %p)", (void *)site, (void *)t);
     return 1;
 }
+
+// embMATCH6: Tier 3 bot behaviour (peek state machine, LOS cover, last-seen search, strafe/backpedal legs) plus
+// the Tier 1/2 AI word patches. See ai_hooks.c and docs/design/ai-behaviour.md.
+#include "ai_hooks.c"
 #endif
 
 static void *gate_thread(void *_unused) {
@@ -995,10 +999,11 @@ static void *gate_thread(void *_unused) {
     int wdone[N_EARLY_WORD_PATCHES]; memset(wdone, 0, sizeof(wdone));
     int tdone[N_TRACE_TARGETS]; memset(tdone, 0, sizeof(tdone));
     int fbdone = 0;
+    int aiw = 1, t3done = 0;
 #ifdef CNR_MINIMAL
     int left = N_GATE_PATCHES; // minimal: only the sign-in gate branch; no anti-cheat/ff_late stubs
 #else
-    int left = N_GATE_PATCHES + N_EARLY_STUBS + N_EARLY_WORD_PATCHES + N_TRACE_TARGETS + 1; // +1 spawn fallback
+    int left = N_GATE_PATCHES + N_EARLY_STUBS + N_EARLY_WORD_PATCHES + N_TRACE_TARGETS + 1 + 2; // +1 spawn fallback, +2 AI words/T3 hooks
 #endif
     for (int tick = 0; tick < 3000 && left > 0; tick++) { // poll every 10 ms, up to ~30 s
         for (int i = 0; i < N_GATE_PATCHES; i++) {
@@ -1041,6 +1046,8 @@ static void *gate_thread(void *_unused) {
             wdone[i] = 1; left--;
         }
         if (!fbdone && install_spawn_fallback(g_il2cpp_base) != 0) { fbdone = 1; left--; }
+        if (aiw && apply_ai_word_patches(g_il2cpp_base) == 0) { aiw = 0; left--; }
+        if (!t3done && install_ai_hooks(g_il2cpp_base) != 0) { t3done = 1; left--; }
         // Entry-trace hooks go last in the tick, so a stub/word patch at the same site is already in place.
         for (int i = 0; i < N_TRACE_TARGETS; i++) {
             if (tdone[i]) continue;
@@ -1085,8 +1092,10 @@ static void *gate_thread(void *_unused) {
         read_word(g_il2cpp_base + SPAWN_CASE3_RVA, &w3);
         LOGW("spawnfb: NOT applied: words %08x/%08x/%08x, expected F9403A61/B9401828/F9405261", w, wc, w3);
     }
+    if (aiw) ai_words_log_pending(g_il2cpp_base);
+    if (!t3done) t3_log_pending(g_il2cpp_base);
 #endif
-    (void)sdone; (void)wdone; (void)tdone; (void)fbdone;
+    (void)sdone; (void)wdone; (void)tdone; (void)fbdone; (void)aiw; (void)t3done;
     return 0;
 }
 
