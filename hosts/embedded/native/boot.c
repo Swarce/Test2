@@ -342,45 +342,8 @@ static int write_word(uintptr_t addr, uint32_t insn) {
     return 0;
 }
 
-// Read one 8-byte pointer safely (same EFAULT-tolerant path as read_word). Returns -1 if unreadable.
-static int read_ptr(uintptr_t addr, uintptr_t *out) {
-    if (g_vm_readv_ok) {
-        struct iovec local = { out, sizeof(*out) }, remote = { (void *)addr, sizeof(*out) };
-        ssize_t n = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
-        if (n == (ssize_t)sizeof(*out)) return 0;
-        if (n < 0 && errno == EFAULT) return -1;
-        g_vm_readv_ok = 0;
-    }
-    if (!mapping_readable(addr)) return -1;
-    *out = *(volatile uintptr_t *)addr;
-    return 0;
-}
-
-// --- capture hook: grab WarehouseWeaponListCtrl 'this' so the diag can read its built list ----------
-// The inventory Weapon grid is fed by WarehouseWeaponListCtrl::DisplayWeapons(WeaponType,Boolean) @0x3FE25CC,
-// which builds List<WeaponDatas> into [this+0x38] and broadcasts it (event 0x5A6) to WarehouseWindow. The grid
-// is empty + "Count: ???" (the untouched UI-prefab placeholder), which means the window handler received a
-// null/empty list OR DisplayWeapons never ran. To settle it WITHOUT a debugger, we inline-hook the method's
-// entry to stash x0 (=this) into a global; the read-only diag then inspects [this+0x38] (list) / +0x68
-// (isCollectionPage) / +0x6c (curWeaponType). The hook does NOTHING but store a pointer (no managed calls, no
-// logging in the hot path). The 4-word prologue (sub sp; stp x29,x30; stp x28,x27; stp x26,x25) is all
-// position-independent, so it is copied verbatim into the trampoline. Patched once at the boot settle window,
-// long before any UI loads DisplayWeapons, so the 16-byte site rewrite is never torn by a concurrent call.
-static volatile uintptr_t g_wh_ctrl;          // DisplayWeapons ENTRY: 'this' (x0) — proves the method runs
-static volatile uintptr_t g_wh_disp_list;     // DisplayWeapons DISPATCH (0x3FE2FE4): broadcast list (x19) — proves
-                                              // the 0x5A6 event is actually raised (vs a silent throw in phase-2)
-static volatile uintptr_t g_wh_window;        // WarehouseWindow::OnRefreshList_Weapon ENTRY (window 'this')
-static volatile uintptr_t g_wh_subscribed;    // WarehouseWindow::OnAddListener ENTRY ('this') — proves the window
-                                              // actually runs its listener registration (incl. the 0x5A6 one)
-static volatile uintptr_t g_wc_list;          // WarehouseWeaponController::OnRefreshList_Weapon ENTRY (list arg) —
-                                              // the OTHER candidate 0x5A6 receiver; proves who the broadcast reaches
-static volatile uintptr_t g_wh_onenable;      // WarehouseWindow::OnEnable ENTRY ('this') — does the window enable on open?
-static volatile uintptr_t g_wh_removed;       // WarehouseWindow::OnRemoveListener ENTRY ('this') — is 0x5A6 being stripped?
-#define WH_DISPLAYWEAPONS_RVA 0x3FE25CCULL
-#define WH_DISPATCH_RVA       0x3FE2FE4ULL
-#define WH_ONREFRESH_RVA      0x4553D5CULL  // one past the prologue adrp (all 4 words here are position-independent)
-#define WH_ONADDLISTENER_RVA  0x454F4A0ULL  // WarehouseWindow::OnAddListener (natural entry; adrp relocated)
-#define WC_ONREFRESH_RVA      0x37374F8ULL  // WarehouseWeaponController::OnRefreshList_Weapon (natural entry)
+// Set by the inventory fix's OnEnable hook to the last WarehouseWindow 'this' seen (diagnostic breadcrumb only).
+static volatile uintptr_t g_wh_onenable;
 // Relocate one instruction word from oldpc to newpc, fixing up a PC-relative ADRP. Non-ADRP words are
 // position-independent and copied as-is. *ok is cleared if an ADRP fixup would exceed ADRP's +/-4GB range
 // (the trampoline must then be allocated nearer the code, see alloc_exec_near).
@@ -434,37 +397,6 @@ static void *alloc_exec_near(uintptr_t near) {
 // Generic entry/point capture hook: at `site_rva` (4 position-independent words), stash register `src` into
 // `*gp`, run the 4 original words, return to site+16. `str_insn` is `str x<src>,[x17]` pre-encoded. `expect0`
 // is the decoded first word (0 = don't check). Patched at the boot settle window, before any UI call.
-static void install_capture_hook(uintptr_t base, uintptr_t site_rva, uint32_t expect0, uint32_t str_insn,
-                                 volatile uintptr_t *gp, const char *tag) {
-    uintptr_t site = base + site_rva;
-    uint32_t orig[4];
-    for (int i = 0; i < 4; i++) {
-        if (read_word(site + 4 * i, &orig[i]) != 0) { LOGW("caphook[%s]: site not readable yet @%p", tag, (void *)site); return; }
-    }
-    if (expect0 && orig[0] != expect0) { LOGW("caphook[%s]: word0 %08x != expect %08x; skipped", tag, orig[0], expect0); return; }
-    uint32_t *tr = (uint32_t *)alloc_exec_near(site);
-    if (!tr) { LOGW("caphook[%s]: alloc failed", tag); return; }
-    uintptr_t ret = site + 16, gptr = (uintptr_t)gp;
-    tr[0] = 0x58000151u;            // ldr x17, #0x28  -> gptr (slots 10/11)
-    tr[1] = str_insn;               // str x<src>, [x17]
-    // Relocate the 4 original words (slots 2..5), fixing up any PC-relative ADRP for its new location.
-    int ok = 1;
-    for (int i = 0; i < 4; i++)
-        tr[2 + i] = reloc_word(orig[i], site + 4 * i, (uintptr_t)&tr[2 + i], &ok);
-    if (!ok) { LOGW("caphook[%s]: ADRP out of range @%p; skipped", tag, (void *)site); munmap(tr, 4096); return; }
-    tr[6] = 0x58000051u;            // ldr x17, #8     -> ret (slots 8/9)
-    tr[7] = 0xD61F0220u;            // br x17
-    memcpy(&tr[8], &ret, 8);
-    memcpy(&tr[10], &gptr, 8);
-    __builtin___clear_cache((char *)tr, (char *)tr + 48);
-    uintptr_t tra = (uintptr_t)tr;
-    uint32_t lo = (uint32_t)tra, hi = (uint32_t)(tra >> 32);
-    if (write_word(site + 8, lo) != 0 || write_word(site + 12, hi) != 0 ||
-        write_word(site + 4, 0xD61F0220u) != 0 || write_word(site + 0, 0x58000051u) != 0) {
-        LOGW("caphook[%s]: site patch failed", tag); return;
-    }
-    LOGI("caphook[%s]: hooked @%p -> tramp %p", tag, (void *)site, (void *)tr);
-}
 // THE FIX: WarehouseWindow::OnEnable runs on open but the base lifecycle never calls the window's
 // OnAddListener, so its 0x5A6 weapon-list listener is never registered and the broadcast is dropped (device-
 // proven: OnEnable RAN, OnAddListener never ran, OnRemoveListener never ran, broadcast count=18). We hook
@@ -516,119 +448,12 @@ static void install_force_onaddlistener_hook(uintptr_t base) {
     }
     LOGI("forcehook: WarehouseWindow::OnEnable -> force OnAddListener @%p (tramp %p)", (void *)site, (void *)tr);
 }
-static void install_capture_hooks(uintptr_t base) {
-    // Entry: store x0 (this) -> g_wh_ctrl. str x0,[x17] = 0xF9000220. expect sub sp,sp,#0xc0 = 0xD10303FF.
-    install_capture_hook(base, WH_DISPLAYWEAPONS_RVA, 0xD10303FFu, 0xF9000220u, &g_wh_ctrl, "entry");
-    // Dispatch: store x19 (broadcast list) -> g_wh_disp_list. str x19,[x17] = 0xF9000233. expect movz w0,#0x5a6
-    // = 0x5280B4C0. If this global is set after opening the inventory, the 0x5A6 event IS raised (phase-2 did not
-    // throw); if it stays null while entry fired, DisplayWeapons returns before dispatch (silent phase-2 throw).
-    install_capture_hook(base, WH_DISPATCH_RVA, 0x5280B4C0u, 0xF9000233u, &g_wh_disp_list, "dispatch");
-    // Handler: WarehouseWindow::OnRefreshList_Weapon(this, PropsType, list). Hook one word past its prologue adrp
-    // (0x4553D5C, ldrb w8,[x22,#0xf49]) where x0 is still 'this' and the 4 words are position-independent. If
-    // g_wh_window is set after opening the inventory, the 0x5A6 listener IS invoked (=> fault is inside the
-    // handler); if it stays null while g_wh_disp_list is set, the broadcast found NO listener (OnAddListener/
-    // OnEnable didn't register for the open window) => fix is the subscription, not DisplayWeapons.
-    install_capture_hook(base, WH_ONREFRESH_RVA, 0x397D26C8u, 0xF9000220u, &g_wh_window, "handler");
-    // Does WarehouseWindow actually register its listeners (incl. 0x5A6)? store x0 (this) -> g_wh_subscribed.
-    install_capture_hook(base, WH_ONADDLISTENER_RVA, 0xF81D0FFEu, 0xF9000220u, &g_wh_subscribed, "subscribe");
-    // The OTHER candidate 0x5A6 receiver: WarehouseWeaponController::OnRefreshList_Weapon. store x2 (list) -> g_wc_list.
-    install_capture_hook(base, WC_ONREFRESH_RVA, 0xA9BD5FFEu, 0xF9000222u, &g_wc_list, "wc-handler");
-    // FIX: force the window's OnAddListener (registers its 0x5A6 weapon-list listener) from OnEnable.
+static void install_fix_hooks(uintptr_t base) {
+    // The inventory fix: force WarehouseWindow::OnAddListener from OnEnable so the window registers its 0x5A6
+    // weapon-list listener (the base lifecycle never calls it; device-confirmed). Diagnostic capture hooks that
+    // pinned this down (DisplayWeapons entry/dispatch, the handler, the subscribe/controller/lifecycle probes)
+    // were removed once the root cause was proven.
     install_force_onaddlistener_hook(base);
-    // Keep watching OnRemoveListener: it must stay not-run for the single forced registration to persist.
-    install_capture_hook(base, 0x454FF0CULL, 0xF81D0FFEu, 0xF9000220u, &g_wh_removed, "onremove");
-}
-
-// --- inventory diagnostic (read-only): why is the warehouse empty? ---------------------------------
-// Static analysis kept being wrong, and the device cannot run Frida, so we read the live il2cpp objects
-// straight from our own process (pointer reads only — no managed calls, no thread attach, EFAULT-safe) and
-// log two counts to logcat so a normal capture answers it:
-//   (A) OWNED map: NewUserDataPrefs singleton -> AvatarData -> systemWeapons Dictionary count. If 0, the
-//       server's onConnectInitSuccessNew(datas) is NOT landing in the map (KBE/parse issue). If >0, the data
-//       is there and the warehouse display is the problem.
-//   (B) CATALOG: IWeaponIOAccess singleton -> warehouse weapon-list Dictionary count. If 0, InitWeaponDataList
-//       built nothing (catalog problem); if ~615, the catalog is fine.
-// Deref chains are taken verbatim from GetWeaponExtraData @0x33CD404 and GetWarehouseWeaponNameListWithType
-// @0x347E2C4. il2cpp Dictionary<K,V>: count is an int a little past the header; we log a window of int32s so
-// the exact field is unambiguous from the log. Static-field page bases (0x72f0000 / 0x72f3000) are il2cpp RVAs.
-static void diag_dump_dict(const char *tag, uintptr_t dict) {
-    uint32_t w[10]; for (int i = 0; i < 10; i++) w[i] = 0xFFFFFFFFu;
-    for (int i = 0; i < 10; i++) read_word(dict + 0x10 + 4 * i, &w[i]); // header is 0x10; fields follow
-    LOGI("DIAG %s dict=%p ints[0x10..0x38]= %u %u %u %u %u %u %u %u %u %u", tag, (void *)dict,
-         w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9]);
-}
-static void *diag_thread(void *_unused) {
-    (void)_unused;
-    for (int i = 0; i < 600 && g_il2cpp_base == 0; i++) { dl_iterate_phdr(find_il2cpp_cb, 0); if (g_il2cpp_base) break; usleep(100 * 1000); }
-    if (!g_il2cpp_base) return 0;
-    int owned_logged = 0, cat_logged = 0;
-    // Run long enough to catch a late inventory-open: ~40 ticks x 3s = ~2 min. owned/catalog are logged once
-    // (guarded); the warehouse-ctrl probe (C) logs every tick so whenever the user opens the Weapon tab it is seen.
-    for (int tick = 0; tick < 40; tick++) {
-        sleep(3); // first read ~13 s in, then every 3 s — covers login, reaching home, and opening the inventory
-        // (A) OWNED: slot(base+0x72f0858) -> SF -> *SF=prefs -> +0xb8 -> +0x30 = AvatarData -> +0x10 = systemWeapons
-        uintptr_t sf = 0, prefs = 0, f = 0, avatar = 0, sysw = 0;
-        if (!owned_logged && read_ptr(g_il2cpp_base + 0x72f0858, &sf) == 0 && sf &&
-            read_ptr(sf, &prefs) == 0 && prefs &&
-            read_ptr(prefs + 0xb8, &f) == 0 && f &&
-            read_ptr(f + 0x30, &avatar) == 0) {
-            if (!avatar) { LOGI("DIAG owned: AvatarData not set yet (tick %d)", tick); }
-            else if (read_ptr(avatar + 0x10, &sysw) == 0 && sysw) {
-                // AvatarData+0x10 = MapField<uint,WeaponExtraData> (NOT a raw Dictionary): its real
-                // backing Dictionary is a POINTER at MapField+0x10 (confirmed: GetWeaponExtraData's
-                // TryGetValue @0x4db00b4 does `ldr x0,[x0,#0x10]` before touching the dict). So the
-                // count lives at (*(MapField+0x10))+0x20, not MapField+0x20. Dump both to be sure.
-                diag_dump_dict("owned-mapfield", sysw);
-                uintptr_t inner = 0;
-                if (read_ptr(sysw + 0x10, &inner) == 0 && inner)
-                    diag_dump_dict("owned-innerdict", inner);
-                else
-                    LOGI("DIAG owned: MapField inner dict null (MapField=%p)", (void *)sysw);
-                owned_logged = 1;
-            } else { LOGI("DIAG owned: systemWeapons MapField null (AvatarData=%p)", (void *)avatar); }
-        } else if (!owned_logged && (tick % 5) == 0) { LOGI("DIAG owned: not ready (tick %d)", tick); }
-        // (B) CATALOG: slot(base+0x72f37b0) -> SF2 -> *SF2=holder -> +0xb8 -> +0x18 = catalog dict
-        uintptr_t sf2 = 0, holder = 0, g = 0, cat = 0;
-        if (!cat_logged && read_ptr(g_il2cpp_base + 0x72f37b0, &sf2) == 0 && sf2 &&
-            read_ptr(sf2, &holder) == 0 && holder &&
-            read_ptr(holder + 0xb8, &g) == 0 && g &&
-            read_ptr(g + 0x18, &cat) == 0 && cat) {
-            diag_dump_dict("warehouse-catalog", cat);
-            cat_logged = 1;
-        } else if (!cat_logged && (tick % 5) == 0) { LOGI("DIAG catalog: not built yet (tick %d)", tick); }
-        // (C) WAREHOUSE CTRL (captured by the entry hook on DisplayWeapons): is it called, with what args, and
-        // does it build a non-empty list? ctrl+0x38 = List<WeaponDatas> (dispatched to the window); +0x68 =
-        // isCollectionPage (bool); +0x6c = curWeaponType. Keeps logging every tick so a late inventory-open is
-        // caught. list null -> DisplayWeapons threw before building / never ran; list count 0 vs N disambiguates.
-        uintptr_t ctrl = g_wh_ctrl, list = 0; uint32_t isColl = 0xFFFFFFFF, wtype = 0xFFFFFFFF, lcount = 0xFFFFFFFF;
-        if (ctrl) {
-            read_word(ctrl + 0x68, &isColl); read_word(ctrl + 0x6c, &wtype);
-            if (read_ptr(ctrl + 0x38, &list) == 0 && list) read_word(list + 0x18, &lcount);
-            LOGI("DIAG wh-ctrl=%p isCollection=%u curType=%u list=%p listCount=%d (tick %d)",
-                 (void *)ctrl, isColl, wtype, (void *)list, (int)lcount, tick);
-        } else { LOGI("DIAG wh-ctrl: DisplayWeapons not called yet (tick %d)", tick); }
-        // (D) DISPATCH reached? g_wh_disp_list set by the 0x3FE2FE4 hook = the 0x5A6 broadcast list. If entry
-        // fired (ctrl set) but this stays null, DisplayWeapons returns before the broadcast (silent phase-2
-        // throw on the All path) => fix is in DisplayWeapons. If this is set, the event IS raised but the
-        // WarehouseWindow handler never rendered it (no throw seen) => the fault is event delivery / subscription.
-        uintptr_t dl = g_wh_disp_list; uint32_t dcount = 0xFFFFFFFF;
-        if (dl) { read_word(dl + 0x18, &dcount); LOGI("DIAG wh-dispatch list=%p count=%d (tick %d)", (void *)dl, (int)dcount, tick); }
-        else { LOGI("DIAG wh-dispatch: 0x5A6 broadcast NOT reached yet (tick %d)", tick); }
-        // (E) HANDLER invoked? g_wh_window set by the OnRefreshList_Weapon hook. set => the 0x5A6 listener fires
-        // (fault inside the handler); null while dispatch set => broadcast found no listener (subscription bug).
-        uintptr_t win = g_wh_window;
-        if (win) LOGI("DIAG wh-handler=%p OnRefreshList_Weapon INVOKED (tick %d)", (void *)win, tick);
-        else LOGI("DIAG wh-handler: OnRefreshList_Weapon NOT invoked yet (tick %d)", tick);
-        // (F) subscription + alternate receiver
-        LOGI("DIAG wh-subscribe=%p (OnAddListener %s) | wc-handler list=%p (%s) (tick %d)",
-             (void *)g_wh_subscribed, g_wh_subscribed ? "RAN" : "not-run",
-             (void *)g_wc_list, g_wc_list ? "INVOKED" : "not-invoked", tick);
-        LOGI("DIAG wh-lifecycle: OnEnable %s (%p) | OnRemoveListener %s (%p) (tick %d)",
-             g_wh_onenable ? "RAN" : "not-run", (void *)g_wh_onenable,
-             g_wh_removed ? "RAN" : "not-run", (void *)g_wh_removed, tick);
-    }
-    LOGI("DIAG: done (owned_logged=%d cat_logged=%d)", owned_logged, cat_logged);
-    return 0;
 }
 
 static void *gate_thread(void *_unused) {
@@ -763,7 +588,7 @@ static void *patch_thread(void *_unused) {
         else LOGW("showall: %s @%p FAILED (mprotect errno=%d)", WORD_PATCHES[i].name, (void *)at, -rc);
     }
     LOGI("showall: applied %d/%d store-list show-all patches", wok, N_WORD_PATCHES);
-    install_capture_hooks(g_il2cpp_base); // probe: capture DisplayWeapons entry + dispatch (remove once resolved)
+    install_fix_hooks(g_il2cpp_base); // install the inventory fix (force WarehouseWindow::OnAddListener)
     return 0;
 }
 
@@ -1091,6 +916,5 @@ static void cnr_boot_init(void) {
     pthread_create(&t, 0, server_thread, 0);
     pthread_create(&t, 0, patch_thread, 0);
     pthread_create(&t, 0, gate_thread, 0);
-    pthread_create(&t, 0, diag_thread, 0); // read-only inventory diagnostic -> logcat (remove once resolved)
 #endif
 }
