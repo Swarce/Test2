@@ -312,6 +312,34 @@ static const cnr_early_stub_t EARLY_STUBS[] = {
 static const cnr_word_patch_t EARLY_WORD_PATCHES[] = {
     { "NetSecProtect::init InitThreadExit=0 (defang watchdog)",  0x3D79B20ULL, 0x394126D7u, 0x52800017u },
     { "NetSecProtect::init InitThreadCrash=0 (defang watchdog)", 0x3D79B58ULL, 0x39412AD7u, 0x52800017u },
+    // Offline bot match (offline-matches P1a, lever L2; runtime trace af8a9081426516c66, every word re-verified
+    // against the decrypted dump). The SHIPPED bot deathmatch is entered from the classic lobby's Match button:
+    // LobbyMatchCtrl::MatchingJoinRoom(GameMode,bool) @0x3FAB9D8 -> (KillingCompetition only, rookie/low-record
+    // gated) sets the static NetworkSceneInfo AI flags, enters LobbyWaitingCtrl, then tail-calls
+    // LobbyManager::ConnectOfflineAsync @0x3161188. ConnectOfflineAsync is FRAGILE offline (Disconnect() then await
+    // OnDisconnectedFromPhoton: NRE if already offline, hangs forever if the peer is already Disconnected), so we
+    // redirect that tail-call to BattleBtnControl::MatchingAIBattle @0x35F71E0, which reaches the same end state
+    // (flags + Photon gameVersion + set_offlineMode(true)) from ANY peer state and never dereferences `this`.
+    // set_offlineMode(true) then synchronously fires OnConnectedToMaster into the ACTIVE LobbyManager — the real
+    // context (the embDBG3 attempt called MatchingAIBattle on the HOME screen, where no LobbyManager was listening,
+    // so it was inert) — whose mIsAIBattle branch does CreateRoom(12,"",name,mSearchGameModeTag,AIMapId[..],...) ->
+    // CreateRoomAddShadowFileFinshed (synchronous for a system map) -> PhotonNetwork.CreateRoom -> local offline room
+    // -> OnJoinedRoom -> battle scene -> NetworkLogic spawns AIPlayerNum(=11) AILogic bots. No server dependency.
+    // The two gate patches make EVERY classic-lobby mode tab (mode = the selected mSearchGameModeTag) and EVERY
+    // level/record take the AI branch; stock behaviour limits it to KillingCompetition for rookies. Side effects:
+    // rookie flags set (rookie tips/report); map is AIMapId[record<3?0:1], not the selected map; bots in modes other
+    // than the deathmatch tab are unverified gameplay. Required state: offlineMode false beforehand (true in a fresh
+    // session — set_offlineMode(true) is a silent no-op if already true), LobbyManager.mInstance active (it is, in
+    // the classic lobby), MapEditModel.isChangingToMultiplayerBuild==false. Region is HTProtect-encrypted at rest, so
+    // the expects are the runtime-decoded words and the gate thread polls until they appear. Mode-select menu and the
+    // ranked BattleWindow path are untouched (ranked = lever L1, later). Device breadcrumbs: these three "gate:" lines
+    // at boot, then — on Match in the classic lobby — the battle scene with no CNR server traffic.
+    { "LobbyMatchCtrl::MatchingJoinRoom: b ConnectOfflineAsync -> b MatchingAIBattle (offline bot match)",
+      0x3FABE70ULL, 0x17C6D4C6u, 0x17D92CDCu },
+    { "LobbyMatchCtrl::MatchingJoinRoom: drop gamemode==KillingCompetition gate (AI path for every lobby mode)",
+      0x3FABB60ULL, 0x540018A1u, 0xD503201Fu },
+    { "LobbyMatchCtrl::MatchingJoinRoom: always take the AI branch (set mIsAIBattle regardless of level/record)",
+      0x3FABB6CULL, 0x360001C0u, 0x1400000Eu },
 };
 #define N_EARLY_WORD_PATCHES ((int)(sizeof(EARLY_WORD_PATCHES) / sizeof(EARLY_WORD_PATCHES[0])))
 

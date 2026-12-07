@@ -98,6 +98,16 @@ public static class AvatarDef
     /// <summary>onMatchBattleResult(int32, uint64, int32, int32, uint32, int32, uint8) — utype 190. END-of-match
     /// rewards (coins/exp/rank/score/doubleReward...), not a start signal.</summary>
     public const byte Method_onMatchBattleResult = 40;
+    // Single-mode callbacks (ids from the extraction; recorded for completeness, no handler yet):
+    /// <summary>onSingleModeActionResult(int32, int32, int32) — utype for notifySingleModeAction(81).</summary>
+    public const byte Method_onSingleModeActionResult = 80;
+    /// <summary>onSingleModeCashGiftboxResult(int32) — reply to reqSingleModeCashGiftbox(82).</summary>
+    public const byte Method_onSingleModeCashGiftboxResult = 81;
+    /// <summary>notifyAvatarRecord(uint32 key, uint32 value) — server pushes a record counter (e.g. key 10 = matches
+    /// played, read by GetAvatarRecord(10) in the AI-battle gating).</summary>
+    public const byte Method_notifyAvatarRecord = 0;
+    /// <summary>onUpdateAvatarRecordResult(int32, uint32, uint32).</summary>
+    public const byte Method_onUpdateAvatarRecordResult = 93;
 
     /// <summary>The real server's "avatar is not in any guild" result code for onEnterGuildResult.</summary>
     public const int GuildNotInAnyResult = -105;
@@ -125,6 +135,10 @@ public static class AvatarDef
         public const ushort ReqMatch           = 91;  // (int32 region, uint32 mode, int32, unicode version) — online matchmaking
         public const ushort ReqCancelMatch     = 95;  // () — no reply callback
         public const ushort NotifyLeaveMatchBattle = 96; // () — no reply callback
+        public const ushort NotifySingleModeAction = 81; // (int32, int32) — single-mode progress ping; reply alias 80. Seen on
+                                                         // device (×5 per story match) and dropped harmlessly: NOT handled.
+        public const ushort ReqSingleModeCashGiftbox = 82; // () — single-mode reward box; reply alias 81. Dropped today = no
+                                                           // reward granted (implement with the box's content when wanted).
     }
 
     /// <summary>

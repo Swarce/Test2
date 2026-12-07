@@ -976,3 +976,10 @@ Tests: 3 new — single-mode byte-exact reply (alias 39, 200 + echo), endpoint-t
 (skips when not embedded) — 99 total, 97 pass, 2 env-gated. libcnrsrv.so dd8e03ea… (handler + table literals
 confirmed in-image via UTF-16/UTF-8 grep). apksigner PASS, cert bfa12fc0…c43928. Expected: Single mode → pick a
 difficulty → the local match loads; lobby/store/inventory unchanged — to be confirmed on a device.
+**DEVICE-CONFIRMED (2026-12-07, log dada4257): story mode works as intended.** Breadcrumbs: `endpoint table: 129 entries
+from embedded resource` at startup; `reqLoadSingleGame(useRecord=0, level=1) -> onLoadSingleGameResult(200)` on the
+difficulty pick; no crash. The first offline-match milestone is landed — via one server reply, zero native change.
+Side-findings: a new unhandled base utype 81 (×5) = `notifySingleModeAction(int32,int32)` (fire-and-forget progress
+ping; reply alias 80 `onSingleModeActionResult`) — benign (the match played through); `reqSingleModeCashGiftbox` (82 →
+alias 81) is the single-mode reward box and WOULD be a dropped reward if opened — ids recorded in KbeEntityDef, no
+handler yet. 866 ad/analytics SDK log lines in this one run → motivation for the SDK-removal milestone (requested).

@@ -219,3 +219,58 @@ Photon, zero native change. Expected: picking a difficulty in Single mode loads 
 `reqMatch` is deliberately still NOT answered with success: on `onMatchResult(200)` the client runs
 `JoinMathBattle → GameMatchMgr::MatchBattle → a LIVE Photon connect`, which hangs offline. The match ids are
 recorded so the bot-match (P1a) lever can use them once the runtime connect chokepoint is mapped.
+
+## P1a: the runtime connect chokepoint (trace af8a9081426516c66, all words read from the decrypted dump)
+
+**Why embDBG3 was inert — the real mechanics.** `PhotonNetwork::set_offlineMode(true)` @0x2EEF11C is a **silent no-op
+when offlineMode is already true**, and otherwise fires `OnConnectedToMaster` synchronously via `SendMonoMessage`,
+which reaches only *active* MonoBehaviours. On the HOME screen no `LobbyManager` is active, so a cold
+`MatchingAIBattle` had no listener (plus `LobbyMatchCtrl.mSearchGameModeTag` defaults to 0 and
+`HomeWindow::InitWidget` @0x431a7d0 resets `mIsAIBattle` to 0). Separately, `PhotonNetwork::ConnectUsingSettings(String)`
+@0x2EF0DEC **undoes a pre-set offline mode** (`if isOfflineMode → set_offlineMode(false)` and goes live) — UNLESS
+`PhotonServerSettings.HostType == 3 (OfflineMode)`, in which case it calls `set_offlineMode(true)` itself and returns.
+Corrections to earlier notes: `LobbyManager::OnConnectedToMaster`'s `mov w1,#0xc` is maxPlayers=12, not GameMode (mode
+comes from `LobbyMatchCtrl.mSearchGameModeTag` @+0x10; map from `LobbyMatchCtrl.AIMapId`={0x21,1}); in offline mode
+`JoinRoom`/`JoinOrCreateRoom` both CREATE the local room (`EnterOfflineRoom` @0x2EF2BA4) — no create-vs-join problem.
+**The single bot gate** is static `NetworkSceneInfo.mIsAIBattle==1` at battle-scene start (`NetworkLogic::Start`
+@0x3309888 and `NewRoundInitPlayer` @0x3314b58 read it → `InitAllAIPlayer`). Writers: `MatchingAIBattle`,
+`LobbyMatchCtrl::MatchingJoinRoom`, `FriendRoomJoinMgr`, `AIBattleTest`; resetters: `HomeWindow::InitWidget`,
+`LobbyRoomWindow::OnEnable`, `MutationModeRoomListWindow::OnEnable`.
+
+**The shipped bot match's real entry** is `LobbyMatchCtrl::MatchingJoinRoom(GameMode,bool)` @0x3FAB9D8 (classic-lobby
+"Match" button via `LobbyMatchWindow::MatchingGame` @0x43FE914, also `RandomMatchRoom`, Chaos/Entertainment match
+buttons): for `KillingCompetition(2)` it gates on rookie state/level/record, sets the three AI flags, enters
+`LobbyWaitingCtrl`, then tail-calls `LobbyManager::ConnectOfflineAsync` @0x3161188 (b @0x3fabe70). ConnectOfflineAsync
+itself is FRAGILE offline (it `Disconnect()`s and awaits `OnDisconnectedFromPhoton`: NRE if already offline, hangs if the
+peer is already Disconnected) — but `MatchingAIBattle` @0x35F71E0 reaches the same end state (flags + gameVersion +
+`set_offlineMode(true)`) from any peer state, and never dereferences `this`. After that: `LobbyManager::
+OnConnectedToMaster` AI branch → `CreateRoom(12,"",name,mSearchGameModeTag,AIMapId[..],…)` → for a system map
+`CreateRoomAddShadowFileFinshed` runs synchronously → `PhotonNetwork.CreateRoom` → local room → `OnJoinedRoom`
+@0x315CD74 → scene → 11 AILogic bots. No server dependency.
+
+**Lever L2 (first attempt, embMATCH1) — classic lobby, 3 word patches, no server change, no hook:**
+| RVA | runtime word | new | effect |
+|---|---|---|---|
+| 0x3fabe70 | `17c6d4c6` (`b ConnectOfflineAsync`) | `17d92cdc` (`b MatchingAIBattle` 0x35f71e0) | robust offline entry from the real context |
+| 0x3fabb60 | `540018a1` (`b.ne` on gamemode==2) | `d503201f` NOP | AI path for every classic-lobby mode, not only KillingCompetition |
+| 0x3fabb6c | `360001c0` (`tbz` rookie-finished) | `1400000e` (`b 0x3fabba4`) | always set `mIsAIBattle` (+rookie flags) regardless of level/record |
+Required state: offlineMode false beforehand (true in a fresh session), `LobbyManager.mInstance` active (it is, in the
+classic lobby), `MapEditModel.isChangingToMultiplayerBuild==false`. Side effects: rookie flags set (rookie tips/report;
+clearable via hook later); map is `AIMapId[record<3?0:1]` not the selected map. Covers `LobbyMatchWindow`/
+`RandomMatchRoom` callers (the classic lobby), NOT the ranked `BattleWindow`. Preserves the mode-select menu untouched.
+
+**Lever L1 (ranked Battle flow, later):** the live connect is `GameMatchMgr.<InternalMatchBattle>b__0` @0x314E0C4, which
+stores `PhotonServerSettings.HostType=2` (@0x314e1a4 `52800048` `mov w8,#2`) then `ConnectUsingSettings`. Patch to `mov
+w8,#3` (`52800068`) → the same flow enters offline mode itself → `GameMatchMgr::OnConnectedToMaster` @0x3144818 (needs
+`isMatching==1`, `matchMode==9`, both set by `InternalMatchBattle`) → `JoinOrCreateRoom(gameId)` with proper room props →
+`OnJoinedRoom` → scene. Also NOP the 20 s `GameMatchTimeout` `Invoke` @0x314e2dc (`94ee3b08`) — the synchronous chain
+can run `OnJoinedRoom`'s `CancelInvoke` BEFORE the Invoke is scheduled, and the timeout would `PhotonDisconnect` the
+offline room. Server must answer `reqMatch` with `onReqMatchResult(200,0)` + `onMatchResult(200, region, gameId)` where
+`AccountServiceKit.GetPhotonServerAddress(region)` @0x3DA38E8 is non-null (populated from our router's service group —
+verify a Photon address is present per region, else the lambda fails fast with callback(0xffff)). Bots need
+`mIsAIBattle=1` set by our il2cpp hook after the room exists and before scene start (nothing in the ranked path sets it).
+Unverified: whether `MatchBattleMode` (season ranked rules) plays sensibly with only AILogic bots — the shipped bot match
+is KillingCompetition via `LobbyManager` (L2's path). Not recommended: pre-setting offlineMode (undone by
+ConnectUsingSettings), NOP of `cbz` @0x315e3d4 alone (no bots), relying on ConnectOfflineAsync, or touching
+`OnBattleBtnClick`. Tools added by the trace: `dis/dg5.py` (no-stop disasm), `dis/scan_static.py` (static-field
+reader/writer scan).
