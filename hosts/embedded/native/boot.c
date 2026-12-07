@@ -344,6 +344,55 @@ static int write_word(uintptr_t addr, uint32_t insn) {
 
 // Set by the inventory fix's OnEnable hook to the last WarehouseWindow 'this' seen (diagnostic breadcrumb only).
 static volatile uintptr_t g_wh_onenable;
+
+// Read one 8-byte pointer safely (EFAULT-tolerant), for the read-only equip-state probe below.
+static int read_ptr(uintptr_t addr, uintptr_t *out) {
+    if (g_vm_readv_ok) {
+        struct iovec local = { out, sizeof(*out) }, remote = { (void *)addr, sizeof(*out) };
+        ssize_t n = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
+        if (n == (ssize_t)sizeof(*out)) return 0;
+        if (n < 0 && errno == EFAULT) return -1;
+        g_vm_readv_ok = 0;
+    }
+    if (!mapping_readable(addr)) return -1;
+    *out = *(volatile uintptr_t *)addr;
+    return 0;
+}
+
+// --- equip-state probe (read-only) ------------------------------------------------------------------
+// Determines why equip always targets slot 0 and why rarity is blank until an equip. Both hinge on whether the
+// login datas (AvatarData) actually populated NewUserDataPrefs. We read the live objects (pointer reads only):
+//   avatarData = singleton(base+0x72f0858) -> *SF -> +0xb8 -> +0x30
+//   equippeds  = avatarData + 0x38  (EquippedData; NULL => login datas.equippeds did NOT land)
+//   weaponLimitNum = equippeds + 0x10 (int)   ; weapons(EquippedList) = equippeds + 0x18
+//   systemWeapons MapField = avatarData + 0x10 ; inner dict = +0x10 ; count = +0x20
+// If equippeds is non-null with weaponLimitNum=3 -> datas landed (slot issue is level-gating; rarity is NGUI
+// timing). If equippeds is null -> datas is not landing and the warehouse runs purely off the buy-result replay.
+static void *equipdiag_thread(void *_unused) {
+    (void)_unused;
+    for (int i = 0; i < 600 && g_il2cpp_base == 0; i++) { dl_iterate_phdr(find_il2cpp_cb, 0); if (g_il2cpp_base) break; usleep(100 * 1000); }
+    if (!g_il2cpp_base) return 0;
+    int logged = 0;
+    for (int tick = 0; tick < 40 && !logged; tick++) {
+        sleep(3);
+        uintptr_t sf = 0, prefs = 0, holder = 0, av = 0;
+        if (read_ptr(g_il2cpp_base + 0x72f0858, &sf) != 0 || !sf) continue;
+        if (read_ptr(sf, &prefs) != 0 || !prefs) continue;
+        if (read_ptr(prefs + 0xb8, &holder) != 0 || !holder) continue;
+        if (read_ptr(holder + 0x30, &av) != 0 || !av) { continue; }
+        uintptr_t eq = 0, weapons = 0, sysw = 0, inner = 0;
+        uint32_t limit = 0xFFFFFFFF, syswCount = 0xFFFFFFFF;
+        read_ptr(av + 0x38, &eq);
+        if (eq) { read_word(eq + 0x10, &limit); read_ptr(eq + 0x18, &weapons); }
+        if (read_ptr(av + 0x10, &sysw) == 0 && sysw && read_ptr(sysw + 0x10, &inner) == 0 && inner)
+            read_word(inner + 0x20, &syswCount);
+        LOGI("EQUIPDIAG avatarData=%p equippeds=%p weaponLimitNum=%d weapons=%p systemWeapons=%d (tick %d)",
+             (void *)av, (void *)eq, (int)limit, (void *)weapons, (int)syswCount, tick);
+        logged = 1;
+    }
+    LOGI("EQUIPDIAG: done");
+    return 0;
+}
 // Relocate one instruction word from oldpc to newpc, fixing up a PC-relative ADRP. Non-ADRP words are
 // position-independent and copied as-is. *ok is cleared if an ADRP fixup would exceed ADRP's +/-4GB range
 // (the trampoline must then be allocated nearer the code, see alloc_exec_near).
@@ -916,5 +965,6 @@ static void cnr_boot_init(void) {
     pthread_create(&t, 0, server_thread, 0);
     pthread_create(&t, 0, patch_thread, 0);
     pthread_create(&t, 0, gate_thread, 0);
+    pthread_create(&t, 0, equipdiag_thread, 0); // read-only equip-state probe -> logcat (remove once resolved)
 #endif
 }
