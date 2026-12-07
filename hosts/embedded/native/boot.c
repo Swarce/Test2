@@ -369,6 +369,32 @@ static const cnr_word_patch_t EARLY_WORD_PATCHES[] = {
       0x3FABB60ULL, 0x540018A1u, 0xD503201Fu },
     { "LobbyMatchCtrl::MatchingJoinRoom: always take the AI branch (set mIsAIBattle regardless of level/record)",
       0x3FABB6CULL, 0x360001C0u, 0x1400000Eu },
+    // embMATCH5: spawn points in NO-TEAM modes (device: mode 3 put everyone outside the map). Bots and the player
+    // are team 1 (noteam) in modes 3/4/7/8/10/13/14 (GameModeConfigManager::CheckIsNoteam bitmask 0xCB3). The offline
+    // bot maps (33, 1: the only maps with nav assets) have cop (0x8001) and robber (0x8002) birth blocks but NO solo
+    // (0x8003) blocks. So:
+    //  - AILogic::GetSpawnPosition(Team) 0x322DEB0 handles only cop (index 0) and robber (index 1) and returns
+    //    {Vector3.zero, zero} for any other team: all 11 bots appeared at world (0,0,0), and InitPlayerParam's
+    //    AddComponent<NavMeshAgent> logged "Failed to create agent because it is not close enough to the NavMesh".
+    //  - Player_Base::GetSpawnPoint maps team<2 to SpawnPositionManager.OnlinePlayerSpawn(2) = NoTeam_Spawn, empty on
+    //    these maps, so it returned the ctor default spawnPoint (0,3,0): the map corner.
+    // Route every non-cop/robber team to OnlinePlayerSpawn(3) = all_Spawn (every birth block of the loaded map: 20 on
+    // map 33, 28 on map 1; DetectGround raycasts to the floor). Cop/robber paths are byte-identical, so mode 2 is
+    // unchanged. The player patch covers Player_Classic (modes 2/3/13/14/16/18); Peace/HideNSeek/Survival/Parkour keep
+    // their own GetSpawnPoint overrides. Mode 3 stays a free-for-all (CheckIfInOneTeam returns false for mode 3).
+    // All three sites are HTProtect-encrypted at rest; the expect words are the decoded ones (polled until decoded).
+    // The two AILogic words belong together, but each partial state is also safe: only the mov -> non-cop teams use
+    // the cop block (index 0); only the csel -> w9 is the array length 2 -> NoTeam -> the old fallback.
+    // 0x322DFB8 b.ne 0x322E008 (zero-vector return) -> mov w9,#3 (flags from cmp w8,#2 @0x322DFB4 survive: the
+    // adrp/ldr/cbz in between do not write NZCV).
+    { "AILogic::GetSpawnPosition: non-cop/robber no longer returns zero (mov w9,#3)",
+      0x322DFB8ULL, 0x54000281u, 0x52800069u },
+    // 0x322DFD4 mov w1,wzr -> csel w1,wzr,w9,eq: cop (eq) -> 0 as before, every other non-robber team -> 3 (all_Spawn).
+    { "AILogic::GetSpawnPosition: csel index cop->0 else->3 (all_Spawn)",
+      0x322DFD4ULL, 0x2A1F03E1u, 0x1A8903E1u },
+    // 0x3256618 mov w1,#2 (NoTeam_Spawn) -> mov w1,#3 (all_Spawn) in Player_Base::GetSpawnPoint's team<2 block.
+    { "Player_Base::GetSpawnPoint: team<2 spawns from all_Spawn instead of the empty NoTeam_Spawn",
+      0x3256618ULL, 0x52800041u, 0x52800061u },
     // Companion fixes for PhotonNetwork::set_offlineMode(Boolean) @0x2EEF11C. Its head is
     //   0x2EEF19C ldrb w8,[statics,#0x61] (isOfflineMode) ; 0x2EEF1A0 cmp w8,w21 (w21 = value&1)
     //   0x2EEF1A4 b.ne 0x2EEF1B4 (continue) ; 0x2EEF1A8 ldp ; ldp ; ret   <- early return is the FALL-THROUGH

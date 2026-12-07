@@ -1100,3 +1100,26 @@ ReqUpdateAvatarRecord and AddOrUpdateCustomFlag (the server also logs base utype
 If the player has no equipped weapons, the client's own empty-loadout auto-fill should arm them (unverified).
 Follow-ups noted by the audit (not in this build): the server models equip slots by Slot, the client by list
 position; validate equipped weapon ids against owned weapons; skin equipping (base utype 48) is not modelled.
+
+**embMATCH4 DEVICE RESULT (2026-12-07): bots spawn and play.** The player reports the match starts with bots
+that move and fight, so the GetEquippedSkin NRE is gone. Two new problems: in some matches everyone spawns outside
+the map, and at the end the result screen spins forever.
+
+**embMATCH5 (2026-12-07): spawn + result screen — expected; to be confirmed on a device.**
+Spawn: no-team modes (CheckIsNoteam mask 0xCB3 → modes 3,4,7,8,10,13,14; everyone on team 1, noteam) ask
+the SpawnPositionManager for list 2 (NoTeam_Spawn, birth blocks 0x8003). The offline AI maps 33 and 1 have no 0x8003
+blocks, so the list is empty. Bots got AILogic::GetSpawnPosition's zero-vector fallback (world origin, off the
+NavMesh: "Failed to create agent") and the player the default spawnPoint (0,3,0), the map corner. Three loader word patches
+make both callers use list 3 (all_Spawn) instead: AILogic::GetSpawnPosition 0x322DFB8 `b.ne` → `mov w9,#3` and
+0x322DFD4 `mov w1,wzr` → `csel w1,wzr,w9,eq` (cop → 0, robber keeps its own branch, any other team → 3), and
+Player_Base::GetSpawnPoint 0x3256618 `mov w1,#2` → `mov w1,#3` (team<2 → all_Spawn: 20 birth blocks on map 33, 28 on map 1). Cop/robber paths are
+byte-identical, so mode 2 is unchanged.
+Result screen: MutiplayResultWindow sends CommonRequest `CompetitionResultRequest` and resends every 5 s (12 times)
+until a CompetitionResultResponse with Rewards arrives. The server now answers every request: errorCode Success,
+rating S on a win / C on a loss, Rewards = Coin (100 + 10·kills + 5·assists + 100 on a win) and Exp
+(50 + 5·kills + 50 on a win), each capped at 2000. These rewards are display-only, because the client's
+AddRewardsToUserData skips Coin and Exp. An unreadable request still gets Success with an empty RewardList.
+`TryAddWeaponRelationRequest` gets an empty response. New ResultCodec.cs; EquipCodec.CommonResponse is the generic
+wrapper, and equip bytes are unchanged (tested). Tests: 106 pass, 3 skip.
+Breadcrumbs: the loader logs gate lines for the three spawn patches; the server logs
+`<- CompetitionResultRequest(win=…, kills=…, assists=…) -> Success coins=… exp=…`.

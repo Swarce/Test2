@@ -248,6 +248,22 @@ public sealed class KbeListener : IAsyncDisposable
                 Log.Info("kbe", $"<- UnEquipWeaponRequest(slot={slot}) -> Success");
                 break;
             }
+            case "CompetitionResultRequest":
+            {
+                // The result screen spins until this arrives; the client resends every 5 s, and each resend gets
+                // its own answer (same body), so a retry is harmless. Unreadable bodies still answer Success.
+                var result = ResultCodec.ParseRequest(anyValue);
+                await SendCommonResponse(conn, s, eid, callId, ResultCodec.ResultResponseType, ResultCodec.ResultResponse(result));
+                Log.Info("kbe", result is { } r
+                    ? $"<- CompetitionResultRequest(win={r.IsWin}, kills={r.Kills}, assists={r.Assists}) -> Success coins={ResultCodec.Coins(r)} exp={ResultCodec.Exp(r)}"
+                    : "<- CompetitionResultRequest malformed -> Success (empty rewards)");
+                break;
+            }
+            case "TryAddWeaponRelationRequest":
+                // Sent from the same result flow; an empty TryAddWeaponRelationResponse (no relations) is enough.
+                await SendCommonResponse(conn, s, eid, callId, ResultCodec.WeaponRelationResponseType, Array.Empty<byte>());
+                Log.Info("kbe", "<- TryAddWeaponRelationRequest -> Success (no relations)");
+                break;
             default:
                 // Another generic request we do not model (e.g. UpdateEquippedWeapons_2_Request). Logging keeps
                 // the connection up; the client's callback will time out, which is benign for an unmodelled op.
@@ -257,9 +273,15 @@ public sealed class KbeListener : IAsyncDisposable
     }
 
     private static Task SendCommonResponse(Conn conn, NetworkStream s, int eid, ulong callId, string responseTypeUrl)
+        => SendCommonBlob(conn, s, eid, EquipCodec.CommonResponseSuccess(callId, responseTypeUrl));
+
+    private static Task SendCommonResponse(Conn conn, NetworkStream s, int eid, ulong callId, string responseTypeUrl, byte[] value)
+        => SendCommonBlob(conn, s, eid, EquipCodec.CommonResponse(callId, responseTypeUrl, value));
+
+    private static Task SendCommonBlob(Conn conn, NetworkStream s, int eid, byte[] blob)
     {
         var a = new KbeWriter();
-        a.Blob(EquipCodec.CommonResponseSuccess(callId, responseTypeUrl)); // onCommonResponse(blob)
+        a.Blob(blob); // onCommonResponse(blob)
         return SendResult(conn, s, eid, AvatarDef.Method_onCommonResponse, a);
     }
 

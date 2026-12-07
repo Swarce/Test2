@@ -25,7 +25,7 @@ public static class EquipCodec
     /// <summary>PropsType.Weapon — the itemType arg of onEquippedListChanged for a weapon-list change.</summary>
     public const int PropsTypeWeapon = 4;
 
-    private const string TypeUrlPrefix = "type.googleapis.com/riovox.protocol.kbe.client.";
+    internal const string TypeUrlPrefix = "type.googleapis.com/riovox.protocol.kbe.client.";
     public const string EquipResponseType = TypeUrlPrefix + "EquipWeaponResponse";
     public const string UnEquipResponseType = TypeUrlPrefix + "UnEquipWeaponResponse";
 
@@ -78,9 +78,16 @@ public static class EquipCodec
     {
         var code = new ProtoWriter();
         code.VarintField(1, 1);                       // (Un)EquipWeaponResponse.Code = Success(1)
+        return CommonResponse(callId, responseTypeUrl, code.ToArray());
+    }
+
+    /// <summary>CommonResponse{ CallId=1, ErrorCode=2 Success, Content=3 Any{type_url=1, value=2} } around an
+    /// already-serialized response message.</summary>
+    public static byte[] CommonResponse(ulong callId, string responseTypeUrl, byte[] value)
+    {
         var any = new ProtoWriter();
         any.LenField(1, System.Text.Encoding.UTF8.GetBytes(responseTypeUrl)); // Any.type_url
-        any.LenField(2, code.ToArray());              // Any.value = serialized response
+        any.LenField(2, value);                       // Any.value = serialized response
         var resp = new ProtoWriter();
         resp.VarintField(1, callId);                  // CommonResponse.CallId
         resp.VarintField(2, 1);                        // CommonResponse.ErrorCode = Success(1)
