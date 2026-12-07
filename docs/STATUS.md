@@ -776,3 +776,15 @@ alloc_exec_near, so prologue adrp's relocate): WarehouseWindow::OnAddListener (d
 New diag `wh-subscribe`/`wc-handler` line. Reveals: window-not-subscribed (lifecycle) vs delivery mismatch vs
 wrong-receiver. Added reloc_word ADRP range check + alloc_exec_near. Loader-only; apksigner PASS, cert
 bfa12fc0…c43928. Diagnostic build.
+
+**embINV12 (2026-12-07): root cause = no 0x5A6 listener registered; fix the near-alloc so the subscribe probe
+installs.** embINV11's broadcast disasm (0x485E288) is decisive: it does TryGetValue(listenerDict, eventId) at
+0x485E324 and `tbz w0,#0,#0x485E374` — i.e. if no listener for 0x5A6, it returns WITHOUT dispatching. So the
+18-item list is broadcast but no 0x5A6 listener exists in the dict (the store's 0x56A does — store works). So
+WarehouseWindow never registers 0x5A6. embINV11's subscribe/wc-handler hooks didn't install ("ADRP out of
+range") because alloc_exec_near's fixed hints found no in-range page. embINV12 rewrites alloc_exec_near to scan
+/proc/self/maps for a real free gap within ADRP +/-4GB and MAP_FIXED_NOREPLACE there, so the two natural-entry
+hooks (WarehouseWindow::OnAddListener, WarehouseWeaponController::OnRefreshList_Weapon) install. New wh-subscribe/
+wc-handler readings become meaningful: OnAddListener not-run => the open "Inventory" is not WarehouseWindow (or its
+lifecycle is skipped); RAN => registration goes to a different dict/key (delivery mismatch). Loader-only;
+apksigner PASS, cert bfa12fc0…c43928. Diagnostic build.

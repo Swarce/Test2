@@ -400,17 +400,31 @@ static uint32_t reloc_word(uint32_t w, uintptr_t oldpc, uintptr_t newpc, int *ok
 // sites whose relocated words contain no ADRP).
 static void *alloc_exec_near(uintptr_t near) {
     long ps = sysconf(_SC_PAGESIZE);
-    for (int64_t off = 0x2000000; off <= 0x40000000LL; off += 0x2000000) {
-        for (int sign = -1; sign <= 1; sign += 2) {
-            uintptr_t hint = (near + (uintptr_t)(sign * off)) & ~((uintptr_t)ps - 1);
-            void *p = mmap((void *)hint, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
-                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-            if (p != MAP_FAILED) {
-                int64_t d = (int64_t)((uintptr_t)p) - (int64_t)near;
-                if (d > -(1LL << 32) && d < (1LL << 32)) return p;
-                munmap(p, 4096);
+    uintptr_t lo = near > (3ULL << 30) ? near - (3ULL << 30) : (uintptr_t)ps;
+    uintptr_t hi = near + (3ULL << 30);
+    FILE *f = fopen("/proc/self/maps", "r");
+    if (f) {
+        char line[256]; uintptr_t prev = 0;
+        while (fgets(line, sizeof(line), f)) {
+            unsigned long s, e;
+            if (sscanf(line, "%lx-%lx", &s, &e) != 2) continue;
+            if (prev && s > prev) {                    // free gap [prev, s)
+                uintptr_t glo = prev > lo ? prev : lo;
+                uintptr_t ghi = s < hi ? s : hi;
+                if (ghi >= glo + (uintptr_t)ps) {
+                    uintptr_t a = (near >= glo && near + ps <= ghi) ? (near & ~((uintptr_t)ps - 1)) : glo;
+                    void *p = mmap((void *)a, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+                                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+                    if (p != MAP_FAILED) {
+                        int64_t d = (int64_t)((uintptr_t)p) - (int64_t)near;
+                        if (d > -(1LL << 32) && d < (1LL << 32)) { fclose(f); return p; }
+                        munmap(p, 4096);
+                    }
+                }
             }
+            prev = e;
         }
+        fclose(f);
     }
     void *p = mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     return p == MAP_FAILED ? 0 : p;
