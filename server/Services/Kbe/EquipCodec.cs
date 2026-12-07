@@ -1,0 +1,79 @@
+using Cnr.Services.Account;
+
+namespace Cnr.Services.Kbe;
+
+/// <summary>
+/// Encoders for the weapon-equip RPC. Equipping goes through the client's generic request channel: the client
+/// sends <c>reqCommonRequest</c> (base method utype 126) carrying a <c>CommonRequest{CallId, Method, Content:Any}</c>
+/// whose Method is "EquipWeaponRequest"/"UnEquipWeaponRequest" and whose Any wraps the typed request. It then
+/// waits for <c>onCommonResponse(CommonResponse{CallId, ErrorCode, Content:Any})</c>, matched by CallId, and the
+/// success lambda requires ErrorCode==Success(1) AND the unpacked response's Code==Success(1). Separately the
+/// equipped loadout the client reads lives in <c>AvatarData.equippeds</c> (EquippedData.weapons = EquippedList of
+/// EquippedItem{id,isSystem}); an in-session change is pushed via <c>onEquippedListChanged(itemType, data)</c>
+/// where data is a bare EquippedList that replaces weapons wholesale. All field numbers, the Success=1 values,
+/// and the type_url package (riovox.protocol.kbe.client) were recovered from the client (workflow wf_a14d5917-8be,
+/// cross-validated against the captured request wire). See docs/research/04-kbengine.md.
+/// </summary>
+public static class EquipCodec
+{
+    /// <summary>Weapon slots we report as unlocked at login (EquippedData.weaponLimitNum). The real cap is config-
+    /// driven (SystemConfig.GetMaxWeaponEquippedSlotNum); 3 is the conventional loadout size and safely within it.
+    /// The handler grants whatever slot index the client sends regardless, so this only sizes the UI.</summary>
+    public const uint DefaultWeaponSlots = 3;
+
+    /// <summary>PropsType.Weapon — the itemType arg of onEquippedListChanged for a weapon-list change.</summary>
+    public const int PropsTypeWeapon = 4;
+
+    private const string TypeUrlPrefix = "type.googleapis.com/riovox.protocol.kbe.client.";
+    public const string EquipResponseType = TypeUrlPrefix + "EquipWeaponResponse";
+    public const string UnEquipResponseType = TypeUrlPrefix + "UnEquipWeaponResponse";
+
+    // EquippedItem field numbers / EquippedList field number.
+    private const int FItemId = 1;        // uint32
+    private const int FItemIsSystem = 2;  // bool
+    private const int FListItems = 1;     // repeated EquippedItem
+    // EquippedData field numbers.
+    private const int FEqLimit = 1;       // uint32 weaponLimitNum
+    private const int FEqWeapons = 2;     // EquippedList
+
+    /// <summary>EquippedList{ repeated EquippedItem{ id, isSystem } equippeds=1 }. The payload of
+    /// onEquippedListChanged and the inner message of EquippedData.weapons. Slot = position (ascending by Slot).</summary>
+    public static byte[] EquippedList(IEnumerable<EquippedWeapon> weapons)
+    {
+        var list = new ProtoWriter();
+        foreach (var ew in weapons.OrderBy(x => x.Slot))
+        {
+            var item = new ProtoWriter();
+            item.VarintField(FItemId, ew.WeaponId);
+            if (ew.IsSystem) item.VarintField(FItemIsSystem, 1); // proto3 omits a false bool
+            list.LenField(FListItems, item.ToArray());
+        }
+        return list.ToArray();
+    }
+
+    /// <summary>EquippedData{ weaponLimitNum, weapons=EquippedList }. The AvatarData.equippeds sub-message.</summary>
+    public static byte[] EquippedData(uint weaponLimitNum, IReadOnlyCollection<EquippedWeapon> weapons)
+    {
+        var eq = new ProtoWriter();
+        eq.VarintField(FEqLimit, weaponLimitNum);
+        if (weapons.Count > 0) eq.LenField(FEqWeapons, EquippedList(weapons));
+        return eq.ToArray();
+    }
+
+    /// <summary>CommonResponse{ CallId(echo), ErrorCode=Success(1), Content=Any{type_url, (Un)EquipWeaponResponse{Code=Success(1)}} }.
+    /// Both the transport ErrorCode and the unpacked response Code must read Success(1), and Content is mandatory
+    /// (the client downgrades to failure if the Any is missing or its type_url does not match).</summary>
+    public static byte[] CommonResponseSuccess(ulong callId, string responseTypeUrl)
+    {
+        var code = new ProtoWriter();
+        code.VarintField(1, 1);                       // (Un)EquipWeaponResponse.Code = Success(1)
+        var any = new ProtoWriter();
+        any.LenField(1, System.Text.Encoding.UTF8.GetBytes(responseTypeUrl)); // Any.type_url
+        any.LenField(2, code.ToArray());              // Any.value = serialized response
+        var resp = new ProtoWriter();
+        resp.VarintField(1, callId);                  // CommonResponse.CallId
+        resp.VarintField(2, 1);                        // CommonResponse.ErrorCode = Success(1)
+        resp.LenField(3, any.ToArray());              // CommonResponse.Content
+        return resp.ToArray();
+    }
+}

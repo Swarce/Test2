@@ -72,6 +72,15 @@ public static class AvatarDef
     /// </summary>
     public const byte Method_onEnterGuildResult = 29;
 
+    /// <summary>onCommonResponse(blob) — the ack for the generic reqCommonRequest channel (equip/unequip, ...),
+    /// correlated by the CommonRequest.CallId echoed in the CommonResponse. Alias 21 (methodUtype 227), from the
+    /// recovered Avatar idmethods table (same source as the ids above).</summary>
+    public const byte Method_onCommonResponse = 21;
+
+    /// <summary>onEquippedListChanged(int32 itemType, blob data) — pushes a loadout change in-session. itemType is
+    /// a PropsType (Weapon=4); data is a bare EquippedList that replaces the equipped list for that type. Alias 30.</summary>
+    public const byte Method_onEquippedListChanged = 30;
+
     /// <summary>The real server's "avatar is not in any guild" result code for onEnterGuildResult.</summary>
     public const int GuildNotInAnyResult = -105;
 
@@ -92,6 +101,7 @@ public static class AvatarDef
         public const ushort AddProps           = 77;  // (int32, int32, int32, int32) — admin/debug add
         public const ushort BuyLimitedPurchase = 88;  // (uint32 id)
         public const ushort BuySpecialStoreItem = 124; // (uint32 id, uint8)
+        public const ushort ReqCommonRequest   = 126; // (blob CommonRequest) — generic request RPC (equip/unequip)
     }
 
     /// <summary>

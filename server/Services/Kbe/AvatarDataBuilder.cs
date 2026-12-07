@@ -16,6 +16,7 @@ public static class AvatarDataBuilder
     private const int FSystemWeapons = 1;     // map<uint32, WeaponExtraData>
     private const int FSystemSkins = 2;       // repeated uint32 (packed)
     private const int FProps = 3;             // AvatarPropsData
+    private const int FEquippeds = 6;         // EquippedData (equipped loadout)
     private const int FTexturePkgs = 7;       // repeated uint32 (packed)
     private const int FSystemArmors = 10;     // map<uint32, SystemArmorExtraData>
     private const int FSystemWeaponSkins = 14;// repeated uint32 (packed)
@@ -66,6 +67,17 @@ public static class AvatarDataBuilder
                 props.LenField(FWeaponEffects, entry.ToArray());
             }
             w.LenField(FProps, props.ToArray());
+        }
+
+        // field 6: equippeds (EquippedData{weaponLimitNum, weapons=EquippedList{repeated EquippedItem{id,isSystem}}})
+        // so the equipped loadout the player set survives relogin. Emitted only when the player has equipped
+        // something (the client computes its own unlocked-slot count, so a fresh account needs no weaponLimitNum
+        // to attempt an equip). weaponLimitNum is reported as at least the number of equipped weapons.
+        if (a.EquippedWeapons.Count > 0)
+        {
+            uint limit = a.WeaponLimitNum != 0 ? a.WeaponLimitNum
+                       : Math.Max(EquipCodec.DefaultWeaponSlots, (uint)a.EquippedWeapons.Count);
+            w.LenField(FEquippeds, EquipCodec.EquippedData(limit, a.EquippedWeapons));
         }
 
         // field 7: texturePkgs (packed uint32)

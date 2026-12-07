@@ -28,6 +28,11 @@ public sealed class LocalAccount
     public List<uint> TexturePkgs { get; set; } = [];       // texture package ids
     public List<uint> WeaponEffects { get; set; } = [];     // weapon-effect ids (AvatarData.props.weaponEffects)
 
+    // Equipped weapon loadout, ordered by slot. Unlike the owned lists this is positional: EquipWeaponRequest
+    // carries a slot Index and the client renders the equipped list in slot order (AvatarData.equippeds.weapons).
+    public List<EquippedWeapon> EquippedWeapons { get; set; } = [];
+    public uint WeaponLimitNum { get; set; }                // unlocked weapon slots (0 = use EquipCodec default)
+
     // A MemberwiseClone is shallow, so the lists would be shared with the stored instance; clone them too so a
     // snapshot handed outside the lock cannot mutate (or be mutated by) the live account.
     public LocalAccount Snapshot()
@@ -39,8 +44,22 @@ public sealed class LocalAccount
         c.SystemWeaponSkins = [.. SystemWeaponSkins];
         c.TexturePkgs = [.. TexturePkgs];
         c.WeaponEffects = [.. WeaponEffects];
+        // EquippedWeapon is a reference type, so clone each element (a shallow list copy would share them).
+        c.EquippedWeapons = EquippedWeapons
+            .Select(e => new EquippedWeapon { Slot = e.Slot, WeaponId = e.WeaponId, IsSystem = e.IsSystem })
+            .ToList();
         return c;
     }
+}
+
+/// <summary>One equipped weapon in a loadout slot. Slot is the position the client sends in EquipWeaponRequest
+/// and reads back positionally; IsSystem distinguishes a system (catalog) weapon from a custom one — it MUST be
+/// true for a system weapon or the client's IsEquippedWeapon test fails and the weapon shows as not equipped.</summary>
+public sealed class EquippedWeapon
+{
+    public int Slot { get; set; }
+    public uint WeaponId { get; set; }
+    public bool IsSystem { get; set; }
 }
 
 /// <summary>Which owned-item collection a purchase lands in.</summary>
@@ -190,6 +209,44 @@ public sealed class AccountStore
             Save();
             return true;
         }
+    }
+
+    /// <summary>Equip <paramref name="weaponId"/> into loadout slot <paramref name="slot"/> (replacing whatever
+    /// was there), persisting immediately. Returns false only for an unknown account id. The caller verifies
+    /// ownership before calling.</summary>
+    public bool SetEquippedWeapon(ulong accountId, int slot, uint weaponId, bool isSystem)
+    {
+        lock (_gate)
+        {
+            var acc = _file.Accounts.FirstOrDefault(a => a.AccountId == accountId);
+            if (acc == null) return false;
+            var e = acc.EquippedWeapons.FirstOrDefault(x => x.Slot == slot);
+            if (e == null) { e = new EquippedWeapon { Slot = slot }; acc.EquippedWeapons.Add(e); }
+            e.WeaponId = weaponId;
+            e.IsSystem = isSystem;
+            acc.EquippedWeapons.Sort((x, y) => x.Slot.CompareTo(y.Slot));
+            Save();
+            return true;
+        }
+    }
+
+    /// <summary>Clear loadout slot <paramref name="slot"/>. Returns true if a weapon was removed.</summary>
+    public bool ClearEquippedWeapon(ulong accountId, int slot)
+    {
+        lock (_gate)
+        {
+            var acc = _file.Accounts.FirstOrDefault(a => a.AccountId == accountId);
+            if (acc == null) return false;
+            int n = acc.EquippedWeapons.RemoveAll(x => x.Slot == slot);
+            if (n > 0) Save();
+            return n > 0;
+        }
+    }
+
+    /// <summary>A snapshot of the account by id (read outside the lock), or null if unknown.</summary>
+    public LocalAccount? Get(ulong accountId)
+    {
+        lock (_gate) return _file.Accounts.FirstOrDefault(a => a.AccountId == accountId)?.Snapshot();
     }
 
     private void Save() => AtomicFile.Write(_path, JsonSerializer.SerializeToUtf8Bytes(_file, AccountJson.Default.AccountFile));

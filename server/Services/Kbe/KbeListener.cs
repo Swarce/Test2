@@ -169,6 +169,110 @@ public sealed class KbeListener : IAsyncDisposable
         => Send(conn, s, KbeMsg.Client_onRemoteMethodCall,
                 KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, aliasId, args.ToArray()));
 
+    /// <summary>
+    /// Parse and route one <c>CommonRequest{CallId, Method, Content:Any}</c> from the generic reqCommonRequest
+    /// channel. Equip/unequip mutate the account's loadout, then we reply onCommonResponse (so the client's
+    /// per-CallId callback resolves with success) and push onEquippedListChanged (so the loadout updates
+    /// in-session). The parse is synchronous (no ProtoReader held across an await); only the sends are async.
+    /// A malformed body is logged and ignored, like a short KBE frame.
+    /// </summary>
+    private async Task HandleCommonRequest(Conn conn, NetworkStream s, int eid, byte[] reqBlob)
+    {
+        ulong callId = 0;
+        string method = "";
+        byte[] anyValue = Array.Empty<byte>();
+        try
+        {
+            var pr = new ProtoReader(reqBlob);
+            while (pr.ReadTag(out int f, out int wire))
+            {
+                if (f == 1 && wire == 0) callId = pr.Varint();        // CommonRequest.CallId
+                else if (f == 2 && wire == 2) method = pr.Str();      // CommonRequest.Method
+                else if (f == 3 && wire == 2)                         // CommonRequest.Content (Any{type_url=1, value=2})
+                {
+                    var any = new ProtoReader(pr.Bytes());
+                    while (any.ReadTag(out int af, out int aw))
+                    {
+                        if (af == 2 && aw == 2) anyValue = any.Bytes();
+                        else any.Skip(aw);
+                    }
+                }
+                else pr.Skip(wire);
+            }
+        }
+        catch (FormatException) { Log.Warn("kbe", "<- reqCommonRequest malformed; ignored"); return; }
+
+        switch (method)
+        {
+            case "EquipWeaponRequest":
+            {
+                // EquipWeaponRequest{ Index=1 int32 (slot), WeaponId=2 uint32, IsSystem=3 bool }
+                int slot = 0; uint weaponId = 0; bool isSystem = false;
+                try
+                {
+                    var pr = new ProtoReader(anyValue);
+                    while (pr.ReadTag(out int f, out int wire))
+                    {
+                        if (f == 1 && wire == 0) slot = (int)(long)pr.Varint();
+                        else if (f == 2 && wire == 0) weaponId = (uint)pr.Varint();
+                        else if (f == 3 && wire == 0) isSystem = pr.Varint() != 0;
+                        else pr.Skip(wire);
+                    }
+                }
+                catch (FormatException) { Log.Warn("kbe", "<- EquipWeaponRequest malformed; ignored"); return; }
+
+                _store.SetEquippedWeapon(conn.AccountId, slot, weaponId, isSystem);
+                await SendCommonResponse(conn, s, eid, callId, EquipCodec.EquipResponseType);
+                await PushEquippedList(conn, s, eid);
+                Log.Info("kbe", $"<- EquipWeaponRequest(slot={slot}, weapon={weaponId}, sys={isSystem}) -> Success");
+                break;
+            }
+            case "UnEquipWeaponRequest":
+            {
+                // UnEquipWeaponRequest{ Index=1 int32 (slot) }
+                int slot = 0;
+                try
+                {
+                    var pr = new ProtoReader(anyValue);
+                    while (pr.ReadTag(out int f, out int wire))
+                    {
+                        if (f == 1 && wire == 0) slot = (int)(long)pr.Varint();
+                        else pr.Skip(wire);
+                    }
+                }
+                catch (FormatException) { Log.Warn("kbe", "<- UnEquipWeaponRequest malformed; ignored"); return; }
+
+                _store.ClearEquippedWeapon(conn.AccountId, slot);
+                await SendCommonResponse(conn, s, eid, callId, EquipCodec.UnEquipResponseType);
+                await PushEquippedList(conn, s, eid);
+                Log.Info("kbe", $"<- UnEquipWeaponRequest(slot={slot}) -> Success");
+                break;
+            }
+            default:
+                // Another generic request we do not model (e.g. UpdateEquippedWeapons_2_Request). Logging keeps
+                // the connection up; the client's callback will time out, which is benign for an unmodelled op.
+                Log.Info("kbe", $"<- reqCommonRequest method=\"{method}\" callId={callId} (unhandled)");
+                break;
+        }
+    }
+
+    private static Task SendCommonResponse(Conn conn, NetworkStream s, int eid, ulong callId, string responseTypeUrl)
+    {
+        var a = new KbeWriter();
+        a.Blob(EquipCodec.CommonResponseSuccess(callId, responseTypeUrl)); // onCommonResponse(blob)
+        return SendResult(conn, s, eid, AvatarDef.Method_onCommonResponse, a);
+    }
+
+    private Task PushEquippedList(Conn conn, NetworkStream s, int eid)
+    {
+        var player = _store.Get(conn.AccountId);
+        if (player == null) return Task.CompletedTask;
+        var a = new KbeWriter();
+        a.I32(EquipCodec.PropsTypeWeapon);                            // onEquippedListChanged(int32 itemType, ...)
+        a.Blob(EquipCodec.EquippedList(player.EquippedWeapons));      // ... blob data = the full new EquippedList
+        return SendResult(conn, s, eid, AvatarDef.Method_onEquippedListChanged, a);
+    }
+
     /// <summary>Handle one framed message. Returns false to close the connection.</summary>
     private async Task<bool> Dispatch(NetworkStream s, Conn conn, ushort id, byte[] body)
     {
@@ -400,6 +504,14 @@ public sealed class KbeListener : IAsyncDisposable
                             var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.Blob(Array.Empty<byte>());
                             await SendResult(conn, s, eid, AvatarDef.Res.BuyLimitedPurchase, a);
                             Log.Info("kbe", $"<- reqBuyLimitedPurchase(id={itemId}) -> result=200 granted");
+                            break;
+                        }
+                        case AvatarDef.Req.ReqCommonRequest:
+                        {
+                            // Generic request channel (reqCommonRequest): a CommonRequest{CallId, Method, Content}
+                            // wrapped in a KBE blob. Used for equip/unequip. Parse + route + reply in a helper.
+                            byte[] reqBlob = r.Blob();
+                            await HandleCommonRequest(conn, s, eid, reqBlob);
                             break;
                         }
                         default:
