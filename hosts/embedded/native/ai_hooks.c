@@ -261,11 +261,11 @@ typedef struct {
     // last seen (written by H_EXEC, read by H_CLOSE)
     t3_v3 ls_pos; float ls_t; void *ls_target;
     // cover cache (cnr_find_cover)
-    float cc_t; t3_v3 cc_thr, cc_p; uint8_t cc_ok, cc_valid;
+    float cc_t; t3_v3 cc_thr, cc_p; uint8_t cc_ok, cc_valid, cc_fl;   // cc_fl: the flags the answer was computed under
     // search (H_CLOSE)
     void *lk_state; int32_t lk_last_add, lk_handled;
     // walk direction (sampled by H_TICK, returned by H_WALK)
-    t3_v3 wd_p; float wd_t, wd_ang, wd_still; t3_v2 wd_out; int32_t wd_frame; uint8_t wd_valid, wd_has;
+    t3_v3 wd_p; float wd_t, wd_ang, wd_still; t3_v2 wd_out; int32_t wd_frame; uint8_t wd_valid, wd_has, wd_reads;
 #if T3_ENABLE_HOP
     void *hop_tr; t3_v3 hop_base; float hop_t0; uint8_t hop_on;
 #endif
@@ -418,13 +418,21 @@ static float t3_cover_score(t3_v3 bot, t3_v3 thr, float d_bt, t3_v3 p) {   // < 
     if (dt < d_bt) c += 2.f * (d_bt - dt);
     return c;
 }
-static int t3_los_blocked(t3_v3 p, t3_v3 thr_eye, int32_t mask) {
-    t3_v3 a = t3v(p.x, p.y + CV_EYE_H, p.z), dl = t3_sub(thr_eye, a);
+#define CV_HEAD_H 1.6f   // head line (head ~1.7 m: IsHeadInWater 0x31F18C0, rodata 0x12643F8); review G1
+static int t3_lc_blocked_h(t3_v3 p, t3_v3 thr, float h, int32_t mask) {   // p+h -> thr+h, pulled back from thr
+    t3_v3 te = t3v(thr.x, thr.y + h, thr.z);
+    t3_v3 a = t3v(p.x, p.y + h, p.z), dl = t3_sub(te, a);
     float L = t3_len3(dl);
     if (L < 0.5f) return 0;
     float pb = CV_PULLBACK < 0.15f * L ? CV_PULLBACK : 0.15f * L;
-    t3_v3 b = t3v(thr_eye.x - dl.x / L * pb, thr_eye.y - dl.y / L * pb, thr_eye.z - dl.z / L * pb);
+    t3_v3 b = t3v(te.x - dl.x / L * pb, te.y - dl.y / L * pb, te.z - dl.z / L * pb);
     return T3C(t3_fn_lc, T3_RVA_LINECAST)(a, b, mask, CV_QTI, 0) & 1;
+}
+// Cover only if both the gun line (eye height) and the head line are blocked, so a waist-high crate does not count.
+static int t3_los_blocked(t3_v3 p, t3_v3 thr_eye, int32_t mask) {
+    t3_v3 thr = t3v(thr_eye.x, thr_eye.y - CV_EYE_H, thr_eye.z);
+    if (!t3_lc_blocked_h(p, thr, CV_EYE_H, mask)) return 0;
+    return t3_lc_blocked_h(p, thr, CV_HEAD_H, mask);
 }
 static uintptr_t g_t3_netlogic_klass;
 static void *t3_nav_points(void) {               // NetworkLogic.mInstance.navPoints (List<Transform>) or NULL
@@ -448,7 +456,8 @@ static void *t3_nav_points(void) {               // NetworkLogic.mInstance.navPo
 // 1 found (*out set, never exactly 0,0,0), 0 none, -1 frame budget exhausted (caller: stock / retry next frame).
 static int cnr_find_cover(t3_bot_t *e, void *ai, t3_v3 thr, t3_v3 *out, int flags) {
     float now = g_t3_now;
-    if (e->cc_valid && now >= e->cc_t && now - e->cc_t < CV_CACHE_S && t3_len3(t3_sub(thr, e->cc_thr)) < CV_CACHE_MOVE) {
+    if (e->cc_valid && e->cc_fl == (uint8_t)flags && now >= e->cc_t && now - e->cc_t < CV_CACHE_S &&
+        t3_len3(t3_sub(thr, e->cc_thr)) < CV_CACHE_MOVE) {   // review F1: a hold answer is not valid for CF_NO_HOLD
         if (e->cc_ok) *out = e->cc_p;
         return e->cc_ok;
     }
@@ -490,7 +499,7 @@ static int cnr_find_cover(t3_bot_t *e, void *ai, t3_v3 thr, t3_v3 *out, int flag
                     if (!t3_alive(t)) continue;
                     t3_v3 p = T3C(t3_fn_v3, T3_RVA_GETPOS)(t, 0);
                     float d = t3_dxz(p, bot);
-                    if (d < CV_NP_MIN || d > CV_NP_MAX || fabsf(p.y - bot.y) > 3.f) continue;
+                    if (d < CV_NP_MIN || d > CV_NP_MAX || fabsf(p.y - bot.y) > 1.5f) continue;   // same floor (review G6)
                     float s = t3_cover_score(bot, thr, d_bt, p);
                     if (s >= 0.f) t3_cand_push(np, &nn, CV_NP_KEEP, p, s);
                 }
@@ -524,7 +533,7 @@ static int cnr_find_cover(t3_bot_t *e, void *ai, t3_v3 thr, t3_v3 *out, int flag
     g_st_cover_lc += (uint32_t)lc;
     if (found) g_st_cover_hits++;
     if (found && best.x == 0.f && best.y == 0.f && best.z == 0.f) best.y = 0.001f;
-    e->cc_valid = 1; e->cc_t = now; e->cc_thr = thr; e->cc_p = best; e->cc_ok = (uint8_t)found;
+    e->cc_valid = 1; e->cc_fl = (uint8_t)flags; e->cc_t = now; e->cc_thr = thr; e->cc_p = best; e->cc_ok = (uint8_t)found;
     if (found) *out = best;
     return found;
 }
@@ -570,8 +579,8 @@ static void pk_engage(t3_bot_t *e, void *self) {
     e->t_until = g_t3_now + t3_rand(PK_ENGAGE_MIN, PK_ENGAGE_MAX);
     T3_RD(float, self, ST_NEXTTIME) = g_t3_now - PK_FORCE_TICK;   // one stock tick this frame
 }
-static void pk_hold(t3_bot_t *e, void *ai) {
-    T3C(t3_fn_setf, T3_RVA_SETSPEED)(ai, 0.f, 0);
+static void pk_hold(t3_bot_t *e, void *ai, t3_v3 me) {
+    if (t3_dxz(me, e->cover) <= 1.0f) T3C(t3_fn_setf, T3_RVA_SETSPEED)(ai, 0.f, 0);   // else keep walking in (review G5)
     pk_phase(e, PH_HOLD);
     e->t_until = g_t3_now + t3_rand(PK_HOLD_MIN, PK_HOLD_MAX);
 }
@@ -613,10 +622,10 @@ static int pk_pre(t3_bot_t *e, void *self, void *ai) {
         }
         break;
     case PH_DUCK:
-        if (t3_dxz(me, e->cover) < 0.7f || (!e->los_clear && t3_dxz(me, e->peek_spot) > 0.5f)) pk_hold(e, ai);
+        if (t3_dxz(me, e->cover) < 0.7f || (!e->los_clear && t3_dxz(me, e->peek_spot) > 0.5f)) pk_hold(e, ai, me);
         else if (now >= e->t_until) {
             if (e->los_clear) { e->no_cover_until = now + 1.5f; pk_engage(e, self); }
-            else pk_hold(e, ai);
+            else pk_hold(e, ai, me);
         } else if (move_tick) pk_go(ai, e->cover, t3_rand(4.5f, 5.5f));
         break;
     case PH_HOLD:
@@ -644,12 +653,19 @@ static int pk_pre(t3_bot_t *e, void *self, void *ai) {
     return e->phase == PH_REACT || e->phase == PH_DUCK || e->phase == PH_HOLD || e->phase == PH_PEEK;
 }
 
+// A suppress value (now+3600) left in AttackState.nextTime by a managed exception that unwound through o_exec must
+// never survive into a pass-through call, or that AttackState would never tick again (reviews F2/N1/G4).
+static void pk_heal(void *self) {
+    if (!self || !K_ATTACK.klass || T3_RD(uintptr_t, self, 0) != K_ATTACK.klass) return;
+    float t = T3C(t3_fn_f, T3_RVA_TIME)(0);
+    if (T3_RD(float, self, ST_NEXTTIME) > t + 60.f) T3_RD(float, self, ST_NEXTTIME) = t - PK_FORCE_TICK;
+}
 static void h_exec(void *self, void *ai, const void *mi) {
     g_st_exec++;
-    if (g_t3_kill || !self || !ai || !t3_main()) { o_exec(self, ai, mi); return; }
+    if (g_t3_kill || !self || !ai || !t3_main()) { if (g_t3_main_tid && gettid() == g_t3_main_tid) pk_heal(self); o_exec(self, ai, mi); return; }
     if (!t3_is(self, &K_ATTACK)) { t3_anomaly("AttackState klass mismatch"); o_exec(self, ai, mi); return; }
     t3_bot_t *e = t3_enter(ai, &g_busy_exec);
-    if (!e) { o_exec(self, ai, mi); return; }
+    if (!e) { pk_heal(self); o_exec(self, ai, mi); return; }
     g_busy_exec = g_t3_frame;
     int suppress = pk_pre(e, self, ai);
     g_busy_exec = INT32_MIN;                     // cleared BEFORE the original (it has 3 NRE throw sites)
@@ -705,6 +721,7 @@ static t3_v3 h_closest(void *ai, int32_t addtive, const void *mi) {
     if (age < 0.f || age >= LK_SWEEP_T) return o_closest(ai, eff, mi);
     e->lk_handled++;
     g_st_close_own++;
+    g_busy_close = g_t3_frame;                   // the C-only part below (o_closest calls are not re-entrant here)
     t3_v3 lk = e->ls_pos, out = lk;
     if (age < LK_GO_T) { out.x += t3_rand(-0.5f, 0.5f); out.z += t3_rand(-0.5f, 0.5f); }
     else {
@@ -721,15 +738,20 @@ static t3_v3 h_closest(void *ai, int32_t addtive, const void *mi) {
             float s, c, r = t3_rand(2.f, 4.f);
             t3_sincos(t3_rand(-3.14159f, 3.14159f), &s, &c);
             t3_v3 ring = t3v(lk.x + r * c, lk.y, lk.z + r * s);
+            // NavMeshAgent.Raycast traces from the BOT, so its hit is an edge between the bot and the ring point,
+            // not a snap of the ring point (review G2). SetDestination snaps the raw point itself; use the ray only
+            // to fall back to lk when the ring point is clearly unreachable in a straight line from lk's side.
             void *ag = T3_RD(void *, ai, AI_AGENT);
-            if (t3_alive(ag)) {
+            if (t3_alive(ag) && (T3C(t3_fn_b, T3_RVA_ENABLED)(ag, 0) & 1) && (T3C(t3_fn_b, T3_RVA_ONMESH)(ag, 0) & 1)) {
                 t3_navhit h; memset(&h, 0, sizeof h);
-                if ((T3C(t3_fn_navray, T3_RVA_NAVRAY)(ag, ring, &h, 0) & 1) && h.hit) ring = h.pos;
+                int hit = T3C(t3_fn_navray, T3_RVA_NAVRAY)(ag, ring, &h, 0) & 1;
+                if (hit && h.hit && t3_dxz(h.pos, ring) > 1.0f && t3_dxz(h.pos, lk) > 1.0f) ring = lk;
             }
             out = ring;
         }
     }
     if (t3_is_zero(out)) out.y += 0.01f;         // never hand back the "no destination" sentinel
+    g_busy_close = INT32_MIN;
     return out;
 }
 
@@ -742,6 +764,7 @@ static t3_v3 h_closest(void *ai, int32_t addtive, const void *mi) {
 #define WD_VMAX   15.0f     // m/s: faster = teleport
 #define WD_RATE   12.5f     // rad/s max turn of the leg direction (~720 deg/s)
 static void wd_sample(t3_bot_t *e, void *ai) {
+    e->wd_reads = 0;
     void *nc = T3_RD(void *, ai, AI_NC);
     if (!nc || nc != e->nc || !t3_alive(nc) || !T3_RD(uint8_t, nc, NC_ISAI)) { e->wd_has = e->wd_valid = 0; return; }
     t3_v2 sw = T3_RD(t3_v2, nc, NC_WALKDIR);     // what stock GetWalkDir returns (0x32A7278)
@@ -855,6 +878,8 @@ static t3_v2 h_walkdir(void *nc, const void *mi) {
         if (e->nc_native != nat || !T3_RD(uint8_t, nc, NC_ISAI)) return st;
         if (T3_IS_STALE(e->validated_frame, 30) || T3_IS_STALE(e->wd_frame, 2) || !e->wd_has) return st;
         if (g_t3_now - e->touched_t > 1.0f || g_t3_now < e->touched_t) return st;
+        if (e->wd_reads >= 8) return st;           // no H_TICK sample since 8 reads: clocks may be frozen (review N2)
+        e->wd_reads++;
         g_st_walk_own++;
         return e->wd_out;
     }
@@ -942,6 +967,12 @@ static int install_ai_hooks(uintptr_t base) {
     if (g_t3_install_state) return g_t3_install_state;
     if (access(T3_MARKER, F_OK) == 0) { LOGW("t3: disabled by marker %s; nothing installed", T3_MARKER); return g_t3_install_state = -1; }
     if (!t3_ready(base)) return 0;
+    {   // klass learning and every alive/table check read through process_vm_readv; without it, refuse the group
+        uint64_t probe = 0x5A5A5A5A5A5A5A5AULL, got = 0;   // (review F4: read_word has a maps fallback, we do not)
+        if (t3_safe_read((uintptr_t)&probe, &got, 8) != 0 || got != probe) {
+            LOGW("t3: process_vm_readv unavailable; group refused"); return g_t3_install_state = -1;
+        }
+    }
     g_t3_base = base;
     g_t3_rng ^= (uint32_t)base ^ (uint32_t)getpid();
     // ---- Phase A: build every slot; touch no site.
