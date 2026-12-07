@@ -148,11 +148,13 @@ static const cnr_word_patch_t WORD_PATCHES[] = {
 #define N_WORD_PATCHES ((int)(sizeof(WORD_PATCHES) / sizeof(WORD_PATCHES[0])))
 
 static uintptr_t g_il2cpp_base;
+static char g_il2cpp_path[512]; // full path the linker used, for a namespace-proof dlopen handle
 
 static int find_il2cpp_cb(struct dl_phdr_info *info, size_t size, void *data) {
     (void)size; (void)data;
     if (info->dlpi_name && strstr(info->dlpi_name, "libil2cpp.so")) {
         g_il2cpp_base = (uintptr_t)info->dlpi_addr;
+        if (!g_il2cpp_path[0]) { strncpy(g_il2cpp_path, info->dlpi_name, sizeof(g_il2cpp_path) - 1); }
         return 1; // stop
     }
     return 0;
@@ -468,8 +470,9 @@ static void install_force_onaddlistener_hook(uintptr_t base) {
 // production UI simply never attaches it. We attach it at runtime via the il2cpp C API that libil2cpp.so
 // exports. Unity rejects GameObject ops off the main thread, so this runs from the HomeWindow::OnEnable hook
 // below (called by the main thread when the lobby shows), once (g_dbg_injected guards re-entry). The il2cpp
-// symbols are dynamic exports of the already-loaded libil2cpp.so, resolved via dlsym(RTLD_DEFAULT). Every
-// runtime_invoke carries an exception out-param; we bail and log rather than ever let one propagate.
+// symbols are dynamic exports of the already-loaded libil2cpp.so, resolved through an explicit dlopen handle to
+// that lib (RTLD_DEFAULT cannot see them — it is not in the global group on Android). Every runtime_invoke
+// carries an exception out-param; we bail and log rather than ever let one propagate.
 static volatile int g_dbg_injected = 0; // set 1 only once the component is actually attached
 static volatile int g_dbg_tries = 0;    // bounded attempts across OnEnable fires (avoid a managed-call storm)
 static void cnr_inject_dbgmenu(void) {
@@ -477,22 +480,35 @@ static void cnr_inject_dbgmenu(void) {
     if (g_dbg_tries >= 5) return;        // a genuinely-broken resolve stops after 5 lobby entries
     g_dbg_tries++;                       // a transient early miss (late assembly/decode) still retries next OnEnable
 
-    void *(*dom_get)(void)              = (void *(*)(void))dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
-    void **(*dom_asm)(void *, size_t *) = (void **(*)(void *, size_t *))dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
-    void *(*asm_img)(void *)            = (void *(*)(void *))dlsym(RTLD_DEFAULT, "il2cpp_assembly_get_image");
-    const char *(*img_name)(void *)     = (const char *(*)(void *))dlsym(RTLD_DEFAULT, "il2cpp_image_get_name");
+    // RTLD_DEFAULT only searches the global symbol group, and libil2cpp.so is NOT loaded RTLD_GLOBAL on Android,
+    // so its exports are invisible that way (device-confirmed: "il2cpp API unresolved"). Get an explicit handle
+    // instead. The lib is already mapped (we are running its managed code), so RTLD_NOLOAD returns it without a
+    // reload; try its real path first (namespace-proof), then the soname; fall back to a load (idempotent) only
+    // if NOLOAD is refused. dlsym(handle,...) then resolves the lib's own exports regardless of global scope.
+    static void *h;
+    if (!h) {
+        if (g_il2cpp_path[0]) h = dlopen(g_il2cpp_path, RTLD_NOW | RTLD_NOLOAD);
+        if (!h)               h = dlopen("libil2cpp.so", RTLD_NOW | RTLD_NOLOAD);
+        if (!h && g_il2cpp_path[0]) h = dlopen(g_il2cpp_path, RTLD_NOW);
+        if (!h)               h = dlopen("libil2cpp.so", RTLD_NOW);
+        if (!h) { LOGW("dbgmenu: dlopen libil2cpp.so failed: %s", dlerror()); return; }
+    }
+    void *(*dom_get)(void)              = (void *(*)(void))dlsym(h, "il2cpp_domain_get");
+    void **(*dom_asm)(void *, size_t *) = (void **(*)(void *, size_t *))dlsym(h, "il2cpp_domain_get_assemblies");
+    void *(*asm_img)(void *)            = (void *(*)(void *))dlsym(h, "il2cpp_assembly_get_image");
+    const char *(*img_name)(void *)     = (const char *(*)(void *))dlsym(h, "il2cpp_image_get_name");
     void *(*cls_from_name)(void *, const char *, const char *) =
-        (void *(*)(void *, const char *, const char *))dlsym(RTLD_DEFAULT, "il2cpp_class_from_name");
+        (void *(*)(void *, const char *, const char *))dlsym(h, "il2cpp_class_from_name");
     void *(*cls_method)(void *, const char *, int) =
-        (void *(*)(void *, const char *, int))dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
-    void *(*cls_type)(void *)           = (void *(*)(void *))dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
-    void *(*type_obj)(void *)           = (void *(*)(void *))dlsym(RTLD_DEFAULT, "il2cpp_type_get_object");
-    void *(*obj_new)(void *)            = (void *(*)(void *))dlsym(RTLD_DEFAULT, "il2cpp_object_new");
-    void *(*str_new)(const char *)      = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "il2cpp_string_new");
+        (void *(*)(void *, const char *, int))dlsym(h, "il2cpp_class_get_method_from_name");
+    void *(*cls_type)(void *)           = (void *(*)(void *))dlsym(h, "il2cpp_class_get_type");
+    void *(*type_obj)(void *)           = (void *(*)(void *))dlsym(h, "il2cpp_type_get_object");
+    void *(*obj_new)(void *)            = (void *(*)(void *))dlsym(h, "il2cpp_object_new");
+    void *(*str_new)(const char *)      = (void *(*)(const char *))dlsym(h, "il2cpp_string_new");
     void *(*rt_invoke)(void *, void *, void **, void **) =
-        (void *(*)(void *, void *, void **, void **))dlsym(RTLD_DEFAULT, "il2cpp_runtime_invoke");
+        (void *(*)(void *, void *, void **, void **))dlsym(h, "il2cpp_runtime_invoke");
     if (!dom_get || !dom_asm || !asm_img || !img_name || !cls_from_name || !cls_method || !cls_type ||
-        !type_obj || !obj_new || !str_new || !rt_invoke) { LOGW("dbgmenu: il2cpp API unresolved"); return; }
+        !type_obj || !obj_new || !str_new || !rt_invoke) { LOGW("dbgmenu: il2cpp API unresolved via handle %p", h); return; }
 
     void *domain = dom_get();
     size_t nasm = 0; void **asms = domain ? dom_asm(domain, &nasm) : 0;

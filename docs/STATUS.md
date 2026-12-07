@@ -885,3 +885,13 @@ site patch + one-shot install timing accepted (identical to the proven forcehook
 only; libcnrsrv.so byte-identical to embEQ4. apksigner PASS, cert bfa12fc0…c43928. Expected: a plain IMGUI button
 on the lobby (and in-match, via DontDestroyOnLoad) that creates an offline bot match — to be confirmed on a device
 (watch logcat `dbgmenu:` for attach; visual for render + tap).
+
+**embDBG2 (2026-12-07): fix il2cpp symbol resolution (button didn't appear).** embDBG device log: the hook
+installed and fired (`dbgmenu: HomeWindow::OnEnable hooked`), but injection stopped at `dbgmenu: il2cpp API
+unresolved` — `dlsym(RTLD_DEFAULT, "il2cpp_*")` returned null because libil2cpp.so is not loaded RTLD_GLOBAL on
+Android, so its exports are not in the default global symbol group (the risk the review flagged, now observed).
+Fix: resolve through an explicit dlopen handle to libil2cpp.so instead. find_il2cpp_cb now also captures the
+lib's real path; cnr_inject_dbgmenu dlopens it (RTLD_NOLOAD by path, then soname; non-NOLOAD load as a last,
+idempotent resort) and dlsyms every il2cpp_* through that handle, which sees the lib's own exports regardless of
+global scope. The whole injection/trampoline path is otherwise unchanged and was proven to run on-device. Loader-
+only; libcnrsrv.so byte-identical to embEQ4. apksigner PASS, cert bfa12fc0…c43928. To be confirmed on a device.
