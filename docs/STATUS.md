@@ -827,3 +827,25 @@ equippeds, ProtoReader.Skip bounds). Byte-exact tests; full suite green (2 env-g
 (libcnrboot.so cleaned, libcnrsrv.so new); apksigner PASS, cert bfa12fc0…c43928. Delivered; awaiting device.
 Open items to confirm on device: equip visually applies; the derived type_url (onEquippedListChanged is the
 fallback if it's off); slot/Index semantics for non-contiguous loadouts.
+
+**embEQ2 (2026-12-07): read-only equip-state probe — all open items resolved on device.** A diagnostic-only
+loader (equipdiag_thread, pointer reads only, no behaviour change) logged `EQUIPDIAG avatarData=… equippeds=
+0x72a7d5a180 weaponLimitNum=3 weapons=… systemWeapons=18`. Conclusions: the login datas (AvatarData, incl. field 6
+equippeds and weapon grades) DOES land — equippeds is non-null, weaponLimitNum=3 drove exactly 3 usable slots,
+all 18 weapons present. On device the inventory showed every owned weapon WITH rarity, and equip targeted
+slots 0/1/2 correctly (multi-slot). The earlier polish complaints (equip→slot0, blank rarity, grid empty until
+"All Guns") were therefore timing/variance — interacting before login data settled — not persistent bugs. The
+client reads its unlocked-slot count directly from weaponLimitNum.
+
+**embEQ3 (2026-12-07): finalize — unlock all 8 weapon slots + remove the probe.** Server:
+EquipCodec.DefaultWeaponSlots 3→8, so AvatarData.equippeds.weaponLimitNum=8 at login and all 8 of the game's
+weapon slots are usable without the coin unlock (which the offline server does not model; the player has effectively
+infinite coins regardless). Field-6 default vector is now `32020808`; 8 test vectors updated; full suite green
+(94 pass, 2 env-gated skipped). Loader: the temporary equipdiag_thread probe + read_ptr removed (the force-
+OnAddListener inventory fix and all store/gate patches untouched; libmain.so DT_NEEDED libcnrboot.so intact).
+Both libs rebuilt (libcnrsrv.so b421ac3f…, libcnrboot.so 22576 B); repacked from the embEQ2 split, zipalign+
+apksigner PASS, cert bfa12fc0…c43928. Also fixed a stale cert digest in docs/design/embedded-server.md
+(`d16eddf5…`→ the real `bfa12fc0…c43928`). Delivered (config split; base unchanged); expected to give 8 usable
+slots with the inventory/equip behaviour unchanged — to be confirmed on a device. Deferred (not built, pending
+user call): forcing RefreshCurWeaponList on warehouse open to make the first-open render reliable without the
+"All Guns" nudge.

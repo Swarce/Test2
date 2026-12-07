@@ -16,10 +16,11 @@ namespace Cnr.Services.Kbe;
 /// </summary>
 public static class EquipCodec
 {
-    /// <summary>Weapon slots we report as unlocked at login (EquippedData.weaponLimitNum). The real cap is config-
-    /// driven (SystemConfig.GetMaxWeaponEquippedSlotNum); 3 is the conventional loadout size and safely within it.
-    /// The handler grants whatever slot index the client sends regardless, so this only sizes the UI.</summary>
-    public const uint DefaultWeaponSlots = 3;
+    /// <summary>Weapon slots we report as unlocked at login (EquippedData.weaponLimitNum). The game has 8 slots
+    /// (4 free + 4 coin-unlocked); since this is an offline build and the coin slot-unlock RPC is not modelled, we
+    /// unlock all 8 so the player can use every loadout slot. The client drives its unlocked-slot count directly
+    /// from this value (device-confirmed: weaponLimitNum=3 gave exactly 3 usable slots).</summary>
+    public const uint DefaultWeaponSlots = 8;
 
     /// <summary>PropsType.Weapon — the itemType arg of onEquippedListChanged for a weapon-list change.</summary>
     public const int PropsTypeWeapon = 4;

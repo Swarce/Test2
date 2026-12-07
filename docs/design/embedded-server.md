@@ -129,7 +129,8 @@ Output is `.../publish/Cnr.Embedded.so` (a stripped aarch64 ELF exporting `cnr_s
 NEEDED `libdl/libm/libc`; `liblog.so` is resolved lazily by the logcat `DllImport`). Package: `patchelf
 --set-soname libcnrsrv.so`, swap it into the arm64 config split (stored DEFLATE, next to `libmain.so`/
 `libcnrboot.so`), `zipalign -f -p 4`, then `apksigner` v1/v2/v3 with the dev key. The signer cert must stay
-`d16eddf5…cd7030` so the build installs over the player's copy and keeps their save. None of these artifacts
+`bfa12fc0…c43928` (the dev key in `~/.config/CNR/cnr-signing.p12`) so the build installs over the player's
+copy and keeps their save. None of these artifacts
 (NDK, packs, `.so`, `.apk`, key) live in the repo; `deliver/` is git-ignored and patched APKs go to the player
 privately.
 

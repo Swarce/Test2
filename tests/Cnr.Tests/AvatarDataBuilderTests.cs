@@ -17,7 +17,7 @@ public sealed class AvatarDataBuilderTests
 
     [Fact]
     public void Empty_account_emits_only_default_equippeds()
-        => Assert.Equal("32020803", Hex(AvatarDataBuilder.Build(Acc())));
+        => Assert.Equal("32020808", Hex(AvatarDataBuilder.Build(Acc())));
 
     // A fixed resolver so the weapon tests don't depend on the generated config table.
     private static (uint, uint) Fixed(uint _) => (5, 7); // Grade_S, level 7
@@ -26,7 +26,7 @@ public sealed class AvatarDataBuilderTests
     public void One_system_weapon_grade_and_level()
     {
         var a = Acc(); a.SystemWeapons.Add(483);
-        Assert.Equal("0a0908e30312040805100732020803", Hex(AvatarDataBuilder.Build(a, Fixed)));
+        Assert.Equal("0a0908e30312040805100732020808", Hex(AvatarDataBuilder.Build(a, Fixed)));
     }
 
     [Fact]
@@ -42,28 +42,28 @@ public sealed class AvatarDataBuilderTests
     public void System_skins_packed()
     {
         var a = Acc(); a.SystemSkins.AddRange([100u, 200u]);
-        Assert.Equal("120364c80132020803", Hex(AvatarDataBuilder.Build(a)));
+        Assert.Equal("120364c80132020808", Hex(AvatarDataBuilder.Build(a)));
     }
 
     [Fact]
     public void Texture_pkgs_packed()
     {
         var a = Acc(); a.TexturePkgs.Add(7);
-        Assert.Equal("320208033a0107", Hex(AvatarDataBuilder.Build(a)));
+        Assert.Equal("320208083a0107", Hex(AvatarDataBuilder.Build(a)));
     }
 
     [Fact]
     public void System_armor_empty_value()
     {
         var a = Acc(); a.SystemArmors.Add(5);
-        Assert.Equal("32020803520408051200", Hex(AvatarDataBuilder.Build(a)));
+        Assert.Equal("32020808520408051200", Hex(AvatarDataBuilder.Build(a)));
     }
 
     [Fact]
     public void Weapon_effect_in_props()
     {
         var a = Acc(); a.WeaponEffects.Add(9);
-        Assert.Equal("1a0642040809100132020803", Hex(AvatarDataBuilder.Build(a)));
+        Assert.Equal("1a0642040809100132020808", Hex(AvatarDataBuilder.Build(a)));
     }
 
     [Fact]
@@ -73,6 +73,6 @@ public sealed class AvatarDataBuilderTests
         a.SystemWeapons.Add(483);
         a.SystemSkins.Add(100);
         a.TexturePkgs.Add(7);
-        Assert.Equal("0a0908e303120408051007120164320208033a0107", Hex(AvatarDataBuilder.Build(a, Fixed)));
+        Assert.Equal("0a0908e303120408051007120164320208083a0107", Hex(AvatarDataBuilder.Build(a, Fixed)));
     }
 }
