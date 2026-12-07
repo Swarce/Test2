@@ -720,3 +720,19 @@ GetItemInfoByName. Decoded word 0x97C472CB -> 0x97C46FCB (hand-verified, decodes
 the now-moot 0x347E78C NOP (that function is no longer on the warehouse path). Loader-only change; libcnrsrv.so
 unchanged; apksigner PASS, cert bfa12fc0…c43928. Owned-map diag retained. Delivered; awaiting device. Trade-off:
 warehouse now shows all weapons of each type (owned included) like the store, not owned-only.
+
+**embINV8 (2026-12-07): inventory Weapon grid still empty on embINV7 — pivot to instrumentation.** Device
+(embINV7) confirmed the name-list redirect APPLIED (97c472cb->97c46fcb) yet the Inventory>Weapon grid stayed
+empty with "Count: ???". Two 5-agent workflows (wnjidbfbq, w5v7j6snv) + hand analysis established the full path:
+StoreWeaponSelector::OnChange_WeaponType (All=0) -> WarehouseWeaponListCtrl::DisplayWeapons(0x3FE25CC) -> builds
+List<WeaponDatas> into [ctrl+0x38] -> EventCenter 0x5A6 -> WarehouseWindow::OnRefreshList_Weapon(0x4553D4C) ->
+RefreshWeaponList(0x4552FDC) -> grid + count label. Unanimous agent findings: (1) event IS delivered and the
+window IS subscribed; (2) "Count: ???" is the untouched UI-prefab placeholder, proving OnRefreshList_Weapon's
+set_text never ran -> it received a NULL list (cbz x19 skip at 0x4553EF4) or DisplayWeapons never dispatched;
+(3) the redirect is downstream-inert and semantically wrong -> REVERTED this build. Instead of another blind
+patch, embINV8 installs a read-only inline entry-hook (install_capture_hook) on DisplayWeapons that stashes
+'this' (x0) into g_wh_ctrl; the diag now reads [ctrl+0x38] list count, +0x68 isCollection, +0x6c curType every
+tick for ~2 min. Trampoline ARM64 encodings capstone-verified; 4 position-independent prologue words copied
+verbatim; patched at boot settle before any UI loads DisplayWeapons. Loader-only; apksigner PASS, cert
+bfa12fc0…c43928. Diagnostic build — decides upstream (DisplayWeapons builds empty/throws/not-called) vs
+downstream (window sink) in one device log.

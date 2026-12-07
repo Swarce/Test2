@@ -124,25 +124,14 @@ static const cnr_word_patch_t WORD_PATCHES[] = {
     // reqBuySystemWeapon/reqExchangeSystemWeapon, which the server grants. Weapon-scoped by design (other tabs
     // have their own InitStore_* hasPrice site; extend the same way if they also hide buy). Game.PL region.
     { "InitStore_Weapon force hasPrice (show buy)", 0x37D83A0ULL, 0x2A0003F6u, 0x52800036u },
-    // Warehouse/backpack empty-fix: REDIRECT the warehouse's weapon-name-list source. REVISED root cause
-    // (device embINV6 + workflow wnjidbfbq, 5 agents, high confidence) — the earlier "owned map empty" was a
-    // diagnostic misread; the owned systemWeapons MapField actually holds all 18 owned weapons on-device, and
-    // get_IsEnabled passes for them, so the single get_IsEnabled NOP at 0x347E78C was never the real gate. The
-    // true cause: WarehouseWeaponListCtrl::DisplayWeapons (0x3FE25CC) sources its name list from
-    // WeaponConfigManager::GetWarehouseWeaponNameListByType (0x30FF384) -> IWeaponIOAccess::
-    // GetWarehouseWeaponNameListWithType (0x347E2C4), whose per-type grouping + type-keyed final-select
-    // (0x5768854) returns an EMPTY list for the displayed tab (more gating than the one owned-filter), so the
-    // per-item loop runs 0 times and the grid renders 0 cells. The WORKING store sources from
-    // GetSystemWeaponNameListByType (0x30FE784) -> GetStoreWeaponNameListWithType (0x347E1C0), a config-only
-    // path with no ownership gating (verified: store DisplayWeapons calls 0x30FE784 at 0x3FC94C8). Both are
-    // (WeaponType)->List<string> with identical ABI, and DisplayWeapons does its own per-name GetItemInfoByName
-    // lookup, so retargeting the call is a drop-in. Patch the `bl 0x30FF384` at 0x3FE2858 to `bl 0x30FE784`:
-    // the warehouse then lists the same per-type catalog the store already shows (owned weapons included).
-    // Encoding (hand-verified + decoded back to 0x30FE784): decoded bl->0x30FF384 = 0x97C472CB ->
-    // bl->0x30FE784 = 0x97C46FCB. HTProtect-ENCRYPTED at rest (raw 0xAA1F03E1) but decoded early on-device, same
-    // as the shop's show-all patches, so expect matches the decoded word. Trade-off (unchanged): unowned
-    // weapons also appear; an owned-only warehouse would need the 0x347E2C4 builder's remaining gates fixed.
-    { "Warehouse name-list -> store config source (bl 0x30FF384 -> 0x30FE784)", 0x3FE2858ULL, 0x97C472CBu, 0x97C46FCBu },
+    // (Warehouse name-list redirect REVERTED for embINV8: embINV7 redirected the bl at 0x3FE2858
+    // 0x30FF384 -> 0x30FE784, but on-device the inventory Weapon grid stayed empty with "Count: ???" and the
+    // symptom was byte-identical before/after — so the name source is NOT the cause. "Count: ???" is the
+    // untouched UI-prefab placeholder, meaning WarehouseWindow's weapon-refresh handler received a null/empty
+    // list or never ran (five-agent workflow w5v7j6snv, unanimous). The bug is downstream of DisplayWeapons'
+    // name list. This build removes the redirect (native source restored) and instead installs a read-only
+    // entry-capture hook on DisplayWeapons (install_capture_hook) so the diag can read the ctrl's built list
+    // [this+0x38] and settle whether DisplayWeapons runs / builds a list / dispatches null.)
 };
 #define N_WORD_PATCHES ((int)(sizeof(WORD_PATCHES) / sizeof(WORD_PATCHES[0])))
 
@@ -367,6 +356,49 @@ static int read_ptr(uintptr_t addr, uintptr_t *out) {
     return 0;
 }
 
+// --- capture hook: grab WarehouseWeaponListCtrl 'this' so the diag can read its built list ----------
+// The inventory Weapon grid is fed by WarehouseWeaponListCtrl::DisplayWeapons(WeaponType,Boolean) @0x3FE25CC,
+// which builds List<WeaponDatas> into [this+0x38] and broadcasts it (event 0x5A6) to WarehouseWindow. The grid
+// is empty + "Count: ???" (the untouched UI-prefab placeholder), which means the window handler received a
+// null/empty list OR DisplayWeapons never ran. To settle it WITHOUT a debugger, we inline-hook the method's
+// entry to stash x0 (=this) into a global; the read-only diag then inspects [this+0x38] (list) / +0x68
+// (isCollectionPage) / +0x6c (curWeaponType). The hook does NOTHING but store a pointer (no managed calls, no
+// logging in the hot path). The 4-word prologue (sub sp; stp x29,x30; stp x28,x27; stp x26,x25) is all
+// position-independent, so it is copied verbatim into the trampoline. Patched once at the boot settle window,
+// long before any UI loads DisplayWeapons, so the 16-byte site rewrite is never torn by a concurrent call.
+static volatile uintptr_t g_wh_ctrl;          // last WarehouseWeaponListCtrl 'this' seen by DisplayWeapons
+#define WH_DISPLAYWEAPONS_RVA 0x3FE25CCULL
+#define WH_PROLOGUE0 0xD10303FFu              // sub sp, sp, #0xc0 (decoded-at-runtime expect)
+static void install_capture_hook(uintptr_t base) {
+    uintptr_t site = base + WH_DISPLAYWEAPONS_RVA;
+    uint32_t orig[4];
+    for (int i = 0; i < 4; i++) {
+        if (read_word(site + 4 * i, &orig[i]) != 0) { LOGW("caphook: site not readable yet @%p", (void *)site); return; }
+    }
+    if (orig[0] != WH_PROLOGUE0) { LOGW("caphook: prologue %08x != expect %08x; skipped", orig[0], WH_PROLOGUE0); return; }
+    // Trampoline: ldr x17,#0x28; str x0,[x17]; <orig0..3>; ldr x17,#8; br x17; .quad ret; .quad &g_wh_ctrl
+    uint32_t *tr = (uint32_t *)mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (tr == MAP_FAILED) { LOGW("caphook: mmap failed errno=%d", errno); return; }
+    uintptr_t ret = site + 16, gptr = (uintptr_t)&g_wh_ctrl;
+    tr[0] = 0x58000151u;            // ldr x17, #0x28  -> gptr (slots 10/11)
+    tr[1] = 0xF9000220u;            // str x0, [x17]
+    tr[2] = orig[0]; tr[3] = orig[1]; tr[4] = orig[2]; tr[5] = orig[3];
+    tr[6] = 0x58000051u;            // ldr x17, #8     -> ret (slots 8/9)
+    tr[7] = 0xD61F0220u;            // br x17
+    memcpy(&tr[8], &ret, 8);
+    memcpy(&tr[10], &gptr, 8);
+    __builtin___clear_cache((char *)tr, (char *)tr + 48);
+    // Patch the site: ldr x17,#8; br x17; .quad trampoline. Write the far data words first, the entry word last,
+    // so a (theoretical) concurrent entry never sees a half-formed jump.
+    uintptr_t tra = (uintptr_t)tr;
+    uint32_t lo = (uint32_t)tra, hi = (uint32_t)(tra >> 32);
+    if (write_word(site + 8, lo) != 0 || write_word(site + 12, hi) != 0 ||
+        write_word(site + 4, 0xD61F0220u) != 0 || write_word(site + 0, 0x58000051u) != 0) {
+        LOGW("caphook: site patch failed"); return;
+    }
+    LOGI("caphook: WarehouseWeaponListCtrl::DisplayWeapons entry hooked @%p -> tramp %p", (void *)site, (void *)tr);
+}
+
 // --- inventory diagnostic (read-only): why is the warehouse empty? ---------------------------------
 // Static analysis kept being wrong, and the device cannot run Frida, so we read the live il2cpp objects
 // straight from our own process (pointer reads only — no managed calls, no thread attach, EFAULT-safe) and
@@ -390,11 +422,13 @@ static void *diag_thread(void *_unused) {
     for (int i = 0; i < 600 && g_il2cpp_base == 0; i++) { dl_iterate_phdr(find_il2cpp_cb, 0); if (g_il2cpp_base) break; usleep(100 * 1000); }
     if (!g_il2cpp_base) return 0;
     int owned_logged = 0, cat_logged = 0;
-    for (int tick = 0; tick < 25 && (!owned_logged || !cat_logged); tick++) {
-        sleep(3); // first read ~13 s in, then every 3 s, up to ~75 s — covers login + reaching home
+    // Run long enough to catch a late inventory-open: ~40 ticks x 3s = ~2 min. owned/catalog are logged once
+    // (guarded); the warehouse-ctrl probe (C) logs every tick so whenever the user opens the Weapon tab it is seen.
+    for (int tick = 0; tick < 40; tick++) {
+        sleep(3); // first read ~13 s in, then every 3 s — covers login, reaching home, and opening the inventory
         // (A) OWNED: slot(base+0x72f0858) -> SF -> *SF=prefs -> +0xb8 -> +0x30 = AvatarData -> +0x10 = systemWeapons
         uintptr_t sf = 0, prefs = 0, f = 0, avatar = 0, sysw = 0;
-        if (read_ptr(g_il2cpp_base + 0x72f0858, &sf) == 0 && sf &&
+        if (!owned_logged && read_ptr(g_il2cpp_base + 0x72f0858, &sf) == 0 && sf &&
             read_ptr(sf, &prefs) == 0 && prefs &&
             read_ptr(prefs + 0xb8, &f) == 0 && f &&
             read_ptr(f + 0x30, &avatar) == 0) {
@@ -412,16 +446,27 @@ static void *diag_thread(void *_unused) {
                     LOGI("DIAG owned: MapField inner dict null (MapField=%p)", (void *)sysw);
                 owned_logged = 1;
             } else { LOGI("DIAG owned: systemWeapons MapField null (AvatarData=%p)", (void *)avatar); }
-        }
+        } else if (!owned_logged && (tick % 5) == 0) { LOGI("DIAG owned: not ready (tick %d)", tick); }
         // (B) CATALOG: slot(base+0x72f37b0) -> SF2 -> *SF2=holder -> +0xb8 -> +0x18 = catalog dict
         uintptr_t sf2 = 0, holder = 0, g = 0, cat = 0;
-        if (read_ptr(g_il2cpp_base + 0x72f37b0, &sf2) == 0 && sf2 &&
+        if (!cat_logged && read_ptr(g_il2cpp_base + 0x72f37b0, &sf2) == 0 && sf2 &&
             read_ptr(sf2, &holder) == 0 && holder &&
             read_ptr(holder + 0xb8, &g) == 0 && g &&
             read_ptr(g + 0x18, &cat) == 0 && cat) {
             diag_dump_dict("warehouse-catalog", cat);
             cat_logged = 1;
-        } else { LOGI("DIAG catalog: not built yet (tick %d)", tick); }
+        } else if (!cat_logged && (tick % 5) == 0) { LOGI("DIAG catalog: not built yet (tick %d)", tick); }
+        // (C) WAREHOUSE CTRL (captured by the entry hook on DisplayWeapons): is it called, with what args, and
+        // does it build a non-empty list? ctrl+0x38 = List<WeaponDatas> (dispatched to the window); +0x68 =
+        // isCollectionPage (bool); +0x6c = curWeaponType. Keeps logging every tick so a late inventory-open is
+        // caught. list null -> DisplayWeapons threw before building / never ran; list count 0 vs N disambiguates.
+        uintptr_t ctrl = g_wh_ctrl, list = 0; uint32_t isColl = 0xFFFFFFFF, wtype = 0xFFFFFFFF, lcount = 0xFFFFFFFF;
+        if (ctrl) {
+            read_word(ctrl + 0x68, &isColl); read_word(ctrl + 0x6c, &wtype);
+            if (read_ptr(ctrl + 0x38, &list) == 0 && list) read_word(list + 0x18, &lcount);
+            LOGI("DIAG wh-ctrl=%p isCollection=%u curType=%u list=%p listCount=%d (tick %d)",
+                 (void *)ctrl, isColl, wtype, (void *)list, (int)lcount, tick);
+        } else { LOGI("DIAG wh-ctrl: DisplayWeapons not called yet (tick %d)", tick); }
     }
     LOGI("DIAG: done (owned_logged=%d cat_logged=%d)", owned_logged, cat_logged);
     return 0;
@@ -559,6 +604,7 @@ static void *patch_thread(void *_unused) {
         else LOGW("showall: %s @%p FAILED (mprotect errno=%d)", WORD_PATCHES[i].name, (void *)at, -rc);
     }
     LOGI("showall: applied %d/%d store-list show-all patches", wok, N_WORD_PATCHES);
+    install_capture_hook(g_il2cpp_base); // probe: capture WarehouseWeaponListCtrl 'this' (remove once resolved)
     return 0;
 }
 
