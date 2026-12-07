@@ -470,10 +470,12 @@ static void install_force_onaddlistener_hook(uintptr_t base) {
 // below (called by the main thread when the lobby shows), once (g_dbg_injected guards re-entry). The il2cpp
 // symbols are dynamic exports of the already-loaded libil2cpp.so, resolved via dlsym(RTLD_DEFAULT). Every
 // runtime_invoke carries an exception out-param; we bail and log rather than ever let one propagate.
-static volatile int g_dbg_injected = 0;
+static volatile int g_dbg_injected = 0; // set 1 only once the component is actually attached
+static volatile int g_dbg_tries = 0;    // bounded attempts across OnEnable fires (avoid a managed-call storm)
 static void cnr_inject_dbgmenu(void) {
     if (g_dbg_injected) return;
-    g_dbg_injected = 1; // one attempt only; OnEnable fires repeatedly and we must not retry a managed call storm
+    if (g_dbg_tries >= 5) return;        // a genuinely-broken resolve stops after 5 lobby entries
+    g_dbg_tries++;                       // a transient early miss (late assembly/decode) still retries next OnEnable
 
     void *(*dom_get)(void)              = (void *(*)(void))dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
     void **(*dom_asm)(void *, size_t *) = (void **(*)(void *, size_t *))dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
@@ -500,7 +502,7 @@ static void cnr_inject_dbgmenu(void) {
         void *img = asm_img(asms[i]); if (!img) continue;
         const char *nm = img_name(img); if (!nm) continue;
         if (!csharp && strncmp(nm, "Assembly-CSharp", 15) == 0 && (nm[15] == '.' || nm[15] == 0)) csharp = img;
-        if (!core && strcmp(nm, "UnityEngine.CoreModule.dll") == 0) core = img;
+        if (!core && strncmp(nm, "UnityEngine.CoreModule", 22) == 0 && (nm[22] == '.' || nm[22] == 0)) core = img;
     }
     if (!csharp || !core) { LOGW("dbgmenu: image not found (csharp=%p core=%p)", csharp, core); return; }
 
@@ -527,6 +529,7 @@ static void cnr_inject_dbgmenu(void) {
     if (!typeObj) { LOGW("dbgmenu: AIBattleTest Type null"); return; }
     args[0] = typeObj; exc = 0; void *comp = rt_invoke(addc, go, args, &exc);
     if (exc || !comp) { LOGW("dbgmenu: AddComponent(AIBattleTest) failed (exc=%p comp=%p)", exc, comp); return; }
+    g_dbg_injected = 1; // latch only now that the component is attached (earlier returns retry on a later OnEnable)
     LOGI("dbgmenu: attached AIBattleTest OnGUI (offline bot-match launcher) comp=%p", comp);
 }
 

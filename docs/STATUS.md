@@ -865,3 +865,23 @@ the replay and for genuine purchases alike (buy → equip manually from inventor
 callers are unaffected. Loader-only (libcnrsrv.so byte-identical to embEQ3); repacked from the embEQ3 split,
 apksigner PASS, cert bfa12fc0…c43928. Expected: no more self-filling slot; inventory/equip otherwise unchanged —
 to be confirmed on a device.
+
+**embDBG (2026-12-07): offline-matches P0 — inject the AIBattleTest dev menu (il2cpp AddComponent).** First build
+toward offline matches (research: docs/design/offline-matches.md; battles run on Photon, not KBE, and the game
+ships its own offline bot battle via Photon offlineMode + client-side AILogic — so no battle server or AI to
+write). This build surfaces the game's leftover `AIBattleTest` MonoBehaviour: boot.c gains `cnr_inject_dbgmenu`
+(resolves the il2cpp C API via dlsym(RTLD_DEFAULT), finds the Assembly-CSharp + UnityEngine.CoreModule images,
+`new GameObject("CNRDebug")` + `DontDestroyOnLoad` + `AddComponent(typeof(AIBattleTest))` through
+il2cpp_runtime_invoke) driven by an inline main-thread hook on `Game.View.HomeWindow::OnEnable` @0x431AEC8
+(same trampoline shape as the proven force-OnAddListener hook, but it calls a C function). AIBattleTest's OnGUI
+draws a GUI.Button → `LobbyManager::CreateRoom` = a one-click offline bot room. Two independent reviews
+(wf_bce002d2-c9d): correctness/il2cpp+ARM64 = ship (runtime_invoke ref-arg convention, method/overload
+resolution, trampoline offsets, ADRP reloc all verified vs binary; Boehm GC so C-local pointers survive); behaviour/
+threading/risk = ship_with_fixes. Fixes applied: tolerant CoreModule image match; latch the once-guard only on
+AddComponent success with a bounded 5-try retry (transient early miss recovers on a later lobby entry). Touch-input
+concern resolved by evidence — the game is NGUI (UICamera ProcessMouse/ProcessTouches, 10 legacy UnityEngine.Input
+uses, ZERO UnityEngine.InputSystem refs), so legacy input is on and IMGUI gets touch-as-mouse. Non-atomic 16-byte
+site patch + one-shot install timing accepted (identical to the proven forcehook; login > the +8s install). Loader-
+only; libcnrsrv.so byte-identical to embEQ4. apksigner PASS, cert bfa12fc0…c43928. Expected: a plain IMGUI button
+on the lobby (and in-match, via DontDestroyOnLoad) that creates an offline bot match — to be confirmed on a device
+(watch logcat `dbgmenu:` for attach; visual for render + tap).
