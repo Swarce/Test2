@@ -63,7 +63,13 @@ public sealed class ProtoReader
         {
             case 0: Varint(); break;                                  // varint
             case 1: _p += 8; break;                                   // 64-bit
-            case 2: { long len = (long)Varint(); _p += (int)len; break; } // length-delimited
+            case 2:                                                   // length-delimited
+            {
+                long len = (long)Varint();
+                if (len < 0 || _p + len > _end) throw new FormatException("protobuf skip length out of range");
+                _p += (int)len;
+                break;
+            }
             case 5: _p += 4; break;                                   // 32-bit
             default: throw new FormatException($"protobuf unknown wire type {wire}");
         }

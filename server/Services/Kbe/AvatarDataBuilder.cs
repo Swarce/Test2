@@ -69,16 +69,13 @@ public static class AvatarDataBuilder
             w.LenField(FProps, props.ToArray());
         }
 
-        // field 6: equippeds (EquippedData{weaponLimitNum, weapons=EquippedList{repeated EquippedItem{id,isSystem}}})
-        // so the equipped loadout the player set survives relogin. Emitted only when the player has equipped
-        // something (the client computes its own unlocked-slot count, so a fresh account needs no weaponLimitNum
-        // to attempt an equip). weaponLimitNum is reported as at least the number of equipped weapons.
-        if (a.EquippedWeapons.Count > 0)
-        {
-            uint limit = a.WeaponLimitNum != 0 ? a.WeaponLimitNum
-                       : Math.Max(EquipCodec.DefaultWeaponSlots, (uint)a.EquippedWeapons.Count);
-            w.LenField(FEquippeds, EquipCodec.EquippedData(limit, a.EquippedWeapons));
-        }
+        // field 6: equippeds (EquippedData{weaponLimitNum, weapons=EquippedList{repeated EquippedItem{id,isSystem}}}).
+        // Always emitted — the real server always carries EquippedData{weaponLimitNum,...}, and a fresh account
+        // needs the slot count delivered so it can make its FIRST equip; an empty weapons list is correct ("no
+        // loadout yet"). The equipped loadout survives relogin (slot = list position; isSystem preserved).
+        uint limit = a.WeaponLimitNum != 0 ? a.WeaponLimitNum
+                   : Math.Max(EquipCodec.DefaultWeaponSlots, (uint)a.EquippedWeapons.Count);
+        w.LenField(FEquippeds, EquipCodec.EquippedData(limit, a.EquippedWeapons));
 
         // field 7: texturePkgs (packed uint32)
         w.PackedUInt32(FTexturePkgs, a.TexturePkgs);

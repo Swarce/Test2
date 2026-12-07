@@ -164,11 +164,11 @@ public sealed class EquipCodecTests
     }
 
     [Fact]
-    public void AvatarData_omits_equippeds_when_nothing_equipped()
+    public void AvatarData_always_emits_equippeds_with_default_slots()
     {
         var a = new LocalAccount();
         a.SystemWeapons.Add(4542);
-        // With nothing equipped, the equippeds field (tag 0x32 + EquippedData with weaponLimitNum 0x0803) is absent.
-        Assert.DoesNotContain("320b08", Hex(AvatarDataBuilder.Build(a, _ => (5, 7))));
+        // Even with nothing equipped, field 6 carries EquippedData{weaponLimitNum=3}: 32 02 08 03.
+        Assert.Contains("32020803", Hex(AvatarDataBuilder.Build(a, _ => (5, 7))));
     }
 }
