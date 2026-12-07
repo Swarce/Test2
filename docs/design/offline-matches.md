@@ -289,7 +289,7 @@ no-op (15 s spinner, popup). Fix adopted — two more EARLY_WORD_PATCHES in `Pho
 
 | rva | expect | word | effect |
 |---|---|---|---|
-| 0x2EEF1A4 | 54000081 (b.ne) | D503201F (nop) | drop the value==isOfflineMode early return → idempotent re-entry |
+| 0x2EEF1A4 | 54000081 (b.ne) | D503201F (nop) | **WRONG, see embMATCH1 device result below**: the b.ne is the branch PAST the early return, so the NOP made set_offlineMode always return |
 | 0x2EEF1C8 | 360001C0 (tbz) | 1400000E (b) | skip the "Can't start OFFLINE mode while connected!" refusal → a connected peer is disconnected via the PeerState path instead |
 
 Review B's other notes, accepted as-is: Chaos/Entertainment lobby Match buttons also become offline bot matches; map is
@@ -297,6 +297,41 @@ Review B's other notes, accepted as-is: Chaos/Entertainment lobby Match buttons 
 flags are forced for everyone (analytics/record-reset only). The ranked BattleWindow path (L1) and the mode-select menu
 are untouched. **embMATCH1** (loader-only on the embINF1 server) carries all five patches; status and breadcrumbs in
 `docs/STATUS.md`. To be confirmed on a device; test a SECOND match in the same session.
+
+**embMATCH1 device result (2026-12-07): failed — and the cause was our own patch.** The player went Home "Battle
+Now" → mode select → Classic card → classic lobby → Match. That is exactly the L2 path: the device log shows a
+ThinkingAnalytics `match_process` event (step "匹配", ping 0) 0.7 s after the tap. Only `LobbyMatchWindow::MatchingGame`
+emits it, after `MatchingJoinRoom` returns, and only for mode 2. The game then sat on the searching spinner forever,
+with zero server traffic. No reqMatch is expected on this path, since classic matching is Photon-only.
+
+Root cause, found by the skeptic stage of diagnosis workflow wf_255b3e17-259 and re-verified: in
+`set_offlineMode` the code is `cmp w8,w21 ; b.ne 0x2EEF1B4 ; ldp ; ldp ; ret`. The early return is the fall-through,
+so NOPing the b.ne made the return unconditional. Every `set_offlineMode` call in the game became a no-op,
+`OnConnectedToMaster` was never sent, and nothing was created. Reviews A and B both read the branch backwards.
+
+Why the spinner never ended: `LobbyWaitingWindow::Update` @0x44080C0 takes its 15 s Disconnect + popup + Exit branch
+only when `LobbyMatchCtrl.IsMatch==0`. `LobbyMatchCtrl::Enter` sets it to 1 (@0x3FAB2F4), so in the classic lobby
+it only shows a Cancel button after 15 s. Review B's "15 s timeout and popup" was wrong for this lobby. Managed logging
+is off after boot in every log, so the absence of LogError lines never proved anything.
+
+**embMATCH2 changes (loader only):**
+
+| rva | expect | word | effect |
+|---|---|---|---|
+| 0x2EEF1A0 | 6B15011F (cmp w8,w21) | 2B15011F (cmn w8,w21) | operands are 0/1, so the stock b.ne skips the early return unless value=false and offline is already off; value=true is re-entrant |
+| 0x34AFF6C | 2A1F03E0 (mov w0,wzr) | 52800020 (mov w0,#1) | `CheckSystemMapMD5` reports success after its own `CopySystemMapDatas` repair; all 29 callers send false into the cheat-protect window we stub to ret, which would be another silent hang |
+
+The 0x2EEF1A4 NOP is removed. The 0x2EEF1C8 refusal skip and the three `MatchingJoinRoom` patches stay; they were
+correct and were reached. Leaving a room offline clears `offlineModeRoom` (`LeaveRoom` @0x2EF3D54), so a second match
+should not hit the offline `CreateRoom` guard. The fallback, if it does, is 0x2EF2958 `b4000768` → `1400003b`.
+
+**Entry-trace hooks.** Because nothing in this chain logs, the loader now hooks the entry of 20 methods on it: Match
+button, `MatchingJoinRoom`, `MatchingAIBattle`, `set_offlineMode`, `Disconnect`, `LeaveRoom`, `LobbyManager`
+OnConnectedToMaster / CreateRoom / CreateRoomAddShadowFileFinshed / OnJoinedRoom, both Photon `CreateRoom` overloads,
+`EnterOfflineRoom`, `CheckSystemMapMD5`, `LobbyWaitingCtrl` Enter / Exit, `ChangeGameStateTo`, `NetworkLogic::Start`,
+and the two stubbed cheat-protect entries. Each logs `trace: <name> #n x0..x3` for its first 20 hits. Each site gets
+one word, `b stub`; the stub uses only x16/x17 and jumps to a shared routine that saves all argument, temporary and
+FP argument registers, logs and resumes. The next device log shows exactly where the chain stops.
 
 **Lever L1 (ranked Battle flow, later):** the live connect is `GameMatchMgr.<InternalMatchBattle>b__0` @0x314E0C4, which
 stores `PhotonServerSettings.HostType=2` (@0x314e1a4 `52800048` `mov w8,#2`) then `ConnectUsingSettings`. Patch to `mov

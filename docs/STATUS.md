@@ -1028,3 +1028,8 @@ run shows exactly which functions run.
 Player confirmed the path: home "Battle Now" → picked a game mode. That is the ranked/mode-select flow (lever L1
 territory), which never reaches `LobbyMatchCtrl::MatchingJoinRoom`, so the five L2 patches were not exercised. The
 next build targets the mode-select flow.
+**Correction, same day:** the diagnosis (wf_255b3e17-259) showed the player DID take the L2 path: Battle Now → mode
+select → Classic card → classic lobby → Match. A `match_process` analytics event only `LobbyMatchWindow::MatchingGame`
+can emit fired 0.7 s after the tap. The real cause was our own inverted patch at 0x2EEF1A4, which made every
+`set_offlineMode` call a no-op. The spinner has no timeout in the classic lobby. Details and the embMATCH2 fix are in
+docs/design/offline-matches.md.
