@@ -1140,3 +1140,13 @@ Final verifier (adversarial, tramp + battle-pass): no blockers; nits applied. li
 ecff5db9…; split `cnr-b01embMATCH5-config.arm64_v8a.apk` signed bfa12fc0….
 Breadcrumbs: loader gate lines for the two AILogic words and the spawnfb line; server
 `<- CompetitionResultRequest(win=…, kills=…, assists=…) -> Success coins=… exp=…`.
+
+**embMATCH5 DEVICE RESULT (2026-12-07): spawn fix applied, result screen works.** Loader log: both AILogic words
+applied at 0 ms and `spawnfb: OnlinePlayerSpawn(2) empty NoTeam_Spawn -> all_Spawn` installed. A mode-3 (free-for-all)
+match on map 33 and a mode-2 match ran with no "Failed to create agent" lines. At the end of the mode-2 match the
+server logged `TryAddWeaponRelationRequest -> Success` and `CompetitionResultRequest(win=True, kills=31, assists=0) ->
+Success coins=510 exp=255`; the client ran OnCompetitionResult → ShowKillingCompetitionModeResult (its "未触发彩蛋" /
+easter-egg-not-triggered LogError and the ads-not-ready warning are stock noise) and the player left with
+MutiplayResultCtrl.NewGame 4 s later. New, not blocking: one NullReferenceException in BattleCtrl::CheckBattleScore
+(lr rva 3f6bd90) on returning home; base utype 1 (a name string, sent while typing) and
+`NewExtendUgcItemLimitRequest` are unhandled.
