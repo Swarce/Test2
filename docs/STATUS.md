@@ -763,3 +763,16 @@ OnRefreshList_Weapon at 0x4553D5C (one past the prologue adrp; all 4 words posit
 mmaps >4GB from libil2cpp so an adrp could not be relocated there). New diag `wh-handler`: INVOKED => handler-side
 fix; NOT invoked while wh-dispatch set => subscription fix. Added reloc_word (adrp fixup, currently a no-op since
 all hook sites are PI). Loader-only; apksigner PASS, cert bfa12fc0…c43928. Diagnostic build.
+
+**embINV11 (2026-12-07): 0x5A6 broadcast reaches NO listener — find the real receiver / subscription.** embINV10
+device log: `wh-dispatch count=18` every tick but `wh-handler: OnRefreshList_Weapon NOT invoked` every tick. So
+DisplayWeapons raises 0x5A6 with the 18-list, yet WarehouseWindow::OnRefreshList_Weapon (0x4553D4C) never fires.
+Discovery: 0x5A6/OnRefreshList_Weapon has MULTIPLE candidate receivers — WarehouseWindow (0x4553D4C),
+WarehouseWeaponController (0x37374F8), WeaponEncyclopediaWindow/gallery (0x42C8DF4). The window registers 0x5A6
+in OnAddListener (0x454FA78), but the broadcast (EventCenter.OnBroadcasting -> cbz skip when no listener) finds
+none. embINV11 adds two hooks at natural entries (now that the trampoline is allocated within ADRP +/-4GB via
+alloc_exec_near, so prologue adrp's relocate): WarehouseWindow::OnAddListener (did the window register at all?)
+-> g_wh_subscribed; WarehouseWeaponController::OnRefreshList_Weapon (is IT the real 0x5A6 receiver?) -> g_wc_list.
+New diag `wh-subscribe`/`wc-handler` line. Reveals: window-not-subscribed (lifecycle) vs delivery mismatch vs
+wrong-receiver. Added reloc_word ADRP range check + alloc_exec_near. Loader-only; apksigner PASS, cert
+bfa12fc0…c43928. Diagnostic build.

@@ -369,24 +369,51 @@ static int read_ptr(uintptr_t addr, uintptr_t *out) {
 static volatile uintptr_t g_wh_ctrl;          // DisplayWeapons ENTRY: 'this' (x0) — proves the method runs
 static volatile uintptr_t g_wh_disp_list;     // DisplayWeapons DISPATCH (0x3FE2FE4): broadcast list (x19) — proves
                                               // the 0x5A6 event is actually raised (vs a silent throw in phase-2)
-static volatile uintptr_t g_wh_window;        // OnRefreshList_Weapon ENTRY: window 'this' (x0) — proves the 0x5A6
-                                              // listener is actually invoked (vs no listener registered)
+static volatile uintptr_t g_wh_window;        // WarehouseWindow::OnRefreshList_Weapon ENTRY (window 'this')
+static volatile uintptr_t g_wh_subscribed;    // WarehouseWindow::OnAddListener ENTRY ('this') — proves the window
+                                              // actually runs its listener registration (incl. the 0x5A6 one)
+static volatile uintptr_t g_wc_list;          // WarehouseWeaponController::OnRefreshList_Weapon ENTRY (list arg) —
+                                              // the OTHER candidate 0x5A6 receiver; proves who the broadcast reaches
 #define WH_DISPLAYWEAPONS_RVA 0x3FE25CCULL
 #define WH_DISPATCH_RVA       0x3FE2FE4ULL
 #define WH_ONREFRESH_RVA      0x4553D5CULL  // one past the prologue adrp (all 4 words here are position-independent)
-// Relocate one instruction word from oldpc to newpc, fixing up a PC-relative ADRP (the only PC-relative form in
-// the prologues we hook). Non-ADRP words are position-independent and copied as-is.
-static uint32_t reloc_word(uint32_t w, uintptr_t oldpc, uintptr_t newpc) {
+#define WH_ONADDLISTENER_RVA  0x454F4A0ULL  // WarehouseWindow::OnAddListener (natural entry; adrp relocated)
+#define WC_ONREFRESH_RVA      0x37374F8ULL  // WarehouseWeaponController::OnRefreshList_Weapon (natural entry)
+// Relocate one instruction word from oldpc to newpc, fixing up a PC-relative ADRP. Non-ADRP words are
+// position-independent and copied as-is. *ok is cleared if an ADRP fixup would exceed ADRP's +/-4GB range
+// (the trampoline must then be allocated nearer the code, see alloc_exec_near).
+static uint32_t reloc_word(uint32_t w, uintptr_t oldpc, uintptr_t newpc, int *ok) {
     if ((w & 0x9F000000u) == 0x90000000u) { // ADRP
         int64_t immlo = (w >> 29) & 3, immhi = (w >> 5) & 0x7FFFF;
         int64_t imm = (immhi << 2) | immlo;
         if (imm & (1LL << 20)) imm -= (1LL << 21); // sign-extend 21 bits
         uintptr_t target = (oldpc & ~0xFFFULL) + ((uintptr_t)imm << 12);
-        int64_t nimm = (int64_t)((target >> 12)) - (int64_t)((newpc & ~0xFFFULL) >> 12);
+        int64_t nimm = (int64_t)(target >> 12) - (int64_t)((newpc & ~0xFFFULL) >> 12);
+        if (nimm < -(1LL << 20) || nimm >= (1LL << 20)) { *ok = 0; return w; } // out of ADRP range
         uint32_t nlo = (uint32_t)(nimm & 3), nhi = (uint32_t)((nimm >> 2) & 0x7FFFF);
         return (w & 0x9F00001Fu) | (nlo << 29) | (nhi << 5);
     }
     return w;
+}
+// Allocate one executable page within ADRP range (+/-4GB) of `near`, so a relocated ADRP still reaches its
+// target. Tries fixed hints stepping away from `near`; falls back to an unconstrained mapping (fine for hook
+// sites whose relocated words contain no ADRP).
+static void *alloc_exec_near(uintptr_t near) {
+    long ps = sysconf(_SC_PAGESIZE);
+    for (int64_t off = 0x2000000; off <= 0x40000000LL; off += 0x2000000) {
+        for (int sign = -1; sign <= 1; sign += 2) {
+            uintptr_t hint = (near + (uintptr_t)(sign * off)) & ~((uintptr_t)ps - 1);
+            void *p = mmap((void *)hint, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+            if (p != MAP_FAILED) {
+                int64_t d = (int64_t)((uintptr_t)p) - (int64_t)near;
+                if (d > -(1LL << 32) && d < (1LL << 32)) return p;
+                munmap(p, 4096);
+            }
+        }
+    }
+    void *p = mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? 0 : p;
 }
 // Generic entry/point capture hook: at `site_rva` (4 position-independent words), stash register `src` into
 // `*gp`, run the 4 original words, return to site+16. `str_insn` is `str x<src>,[x17]` pre-encoded. `expect0`
@@ -399,14 +426,16 @@ static void install_capture_hook(uintptr_t base, uintptr_t site_rva, uint32_t ex
         if (read_word(site + 4 * i, &orig[i]) != 0) { LOGW("caphook[%s]: site not readable yet @%p", tag, (void *)site); return; }
     }
     if (expect0 && orig[0] != expect0) { LOGW("caphook[%s]: word0 %08x != expect %08x; skipped", tag, orig[0], expect0); return; }
-    uint32_t *tr = (uint32_t *)mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (tr == MAP_FAILED) { LOGW("caphook[%s]: mmap failed errno=%d", tag, errno); return; }
+    uint32_t *tr = (uint32_t *)alloc_exec_near(site);
+    if (!tr) { LOGW("caphook[%s]: alloc failed", tag); return; }
     uintptr_t ret = site + 16, gptr = (uintptr_t)gp;
     tr[0] = 0x58000151u;            // ldr x17, #0x28  -> gptr (slots 10/11)
     tr[1] = str_insn;               // str x<src>, [x17]
     // Relocate the 4 original words (slots 2..5), fixing up any PC-relative ADRP for its new location.
+    int ok = 1;
     for (int i = 0; i < 4; i++)
-        tr[2 + i] = reloc_word(orig[i], site + 4 * i, (uintptr_t)&tr[2 + i]);
+        tr[2 + i] = reloc_word(orig[i], site + 4 * i, (uintptr_t)&tr[2 + i], &ok);
+    if (!ok) { LOGW("caphook[%s]: ADRP out of range @%p; skipped", tag, (void *)site); munmap(tr, 4096); return; }
     tr[6] = 0x58000051u;            // ldr x17, #8     -> ret (slots 8/9)
     tr[7] = 0xD61F0220u;            // br x17
     memcpy(&tr[8], &ret, 8);
@@ -433,6 +462,10 @@ static void install_capture_hooks(uintptr_t base) {
     // handler); if it stays null while g_wh_disp_list is set, the broadcast found NO listener (OnAddListener/
     // OnEnable didn't register for the open window) => fix is the subscription, not DisplayWeapons.
     install_capture_hook(base, WH_ONREFRESH_RVA, 0x397D26C8u, 0xF9000220u, &g_wh_window, "handler");
+    // Does WarehouseWindow actually register its listeners (incl. 0x5A6)? store x0 (this) -> g_wh_subscribed.
+    install_capture_hook(base, WH_ONADDLISTENER_RVA, 0xF81D0FFEu, 0xF9000220u, &g_wh_subscribed, "subscribe");
+    // The OTHER candidate 0x5A6 receiver: WarehouseWeaponController::OnRefreshList_Weapon. store x2 (list) -> g_wc_list.
+    install_capture_hook(base, WC_ONREFRESH_RVA, 0xA9BD5FFEu, 0xF9000222u, &g_wc_list, "wc-handler");
 }
 
 // --- inventory diagnostic (read-only): why is the warehouse empty? ---------------------------------
@@ -515,6 +548,10 @@ static void *diag_thread(void *_unused) {
         uintptr_t win = g_wh_window;
         if (win) LOGI("DIAG wh-handler=%p OnRefreshList_Weapon INVOKED (tick %d)", (void *)win, tick);
         else LOGI("DIAG wh-handler: OnRefreshList_Weapon NOT invoked yet (tick %d)", tick);
+        // (F) subscription + alternate receiver
+        LOGI("DIAG wh-subscribe=%p (OnAddListener %s) | wc-handler list=%p (%s) (tick %d)",
+             (void *)g_wh_subscribed, g_wh_subscribed ? "RAN" : "not-run",
+             (void *)g_wc_list, g_wc_list ? "INVOKED" : "not-invoked", tick);
     }
     LOGI("DIAG: done (owned_logged=%d cat_logged=%d)", owned_logged, cat_logged);
     return 0;
