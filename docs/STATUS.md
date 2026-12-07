@@ -1109,17 +1109,32 @@ the map, and at the end the result screen spins forever.
 Spawn: no-team modes (CheckIsNoteam mask 0xCB3 → modes 3,4,7,8,10,13,14; everyone on team 1, noteam) ask
 the SpawnPositionManager for list 2 (NoTeam_Spawn, birth blocks 0x8003). The offline AI maps 33 and 1 have no 0x8003
 blocks, so the list is empty. Bots got AILogic::GetSpawnPosition's zero-vector fallback (world origin, off the
-NavMesh: "Failed to create agent") and the player the default spawnPoint (0,3,0), the map corner. Three loader word patches
-make both callers use list 3 (all_Spawn) instead: AILogic::GetSpawnPosition 0x322DFB8 `b.ne` → `mov w9,#3` and
-0x322DFD4 `mov w1,wzr` → `csel w1,wzr,w9,eq` (cop → 0, robber keeps its own branch, any other team → 3), and
-Player_Base::GetSpawnPoint 0x3256618 `mov w1,#2` → `mov w1,#3` (team<2 → all_Spawn: 20 birth blocks on map 33, 28 on map 1). Cop/robber paths are
-byte-identical, so mode 2 is unchanged.
+NavMesh: "Failed to create agent") and the player the cached default spawnPoint (0,3,0), the map corner. Fixes:
+- Bots: two loader words in AILogic::GetSpawnPosition, 0x322DFB8 `b.ne` → `mov w9,#3` and 0x322DFD4
+  `mov w1,wzr` → `csel w1,wzr,w9,eq`: cop → list 0, robber keeps its own branch (list 1), any other team → list 3
+  (all_Spawn = every cop/robber/solo/seeker/hider point; 20 on map 33, 28 on map 1). Covers first spawn and respawn
+  (AILogic::Respawn is the only caller).
+- Player: a 7-word trampoline on OnlinePlayerSpawn's list-2 case (0x32FCCC8 → `b tramp`): a null or empty
+  NoTeam_Spawn falls back to the stock list-3 case; a non-empty one takes the stock path. So maps that do have solo
+  points keep them (review B: patching Player_Base::GetSpawnPoint to list 3 directly would have widened spawns
+  globally, for the boss/abyss/guild/match classes too). Loader log: `spawnfb: OnlinePlayerSpawn(2) empty
+  NoTeam_Spawn -> all_Spawn @…` (or `spawnfb: NOT applied`).
+Cop/robber paths are byte-identical, so mode 2 is unchanged. Players and bots can still share a start point
+(DetectGround's overlap check, same as stock team modes); spawn invincibility softens it.
 Result screen: MutiplayResultWindow sends CommonRequest `CompetitionResultRequest` and resends every 5 s (12 times)
-until a CompetitionResultResponse with Rewards arrives. The server now answers every request: errorCode Success,
-rating S on a win / C on a loss, Rewards = Coin (100 + 10·kills + 5·assists + 100 on a win) and Exp
-(50 + 5·kills + 50 on a win), each capped at 2000. These rewards are display-only, because the client's
-AddRewardsToUserData skips Coin and Exp. An unreadable request still gets Success with an empty RewardList.
-`TryAddWeaponRelationRequest` gets an empty response. New ResultCodec.cs; EquipCodec.CommonResponse is the generic
-wrapper, and equip bytes are unchanged (tested). Tests: 106 pass, 3 skip.
-Breadcrumbs: the loader logs gate lines for the three spawn patches; the server logs
+until a CompetitionResultResponse arrives; InitRewardAndRating dereferences Rewards unchecked. The server now
+answers every request: errorCode Success, rating S on a win / C otherwise (an unreadable request also gets C and an
+empty RewardList, never GameRatingTag.Nil), Rewards = Coin (100 + 10·kills + 5·assists + 100 on a win) and Exp
+(50 + 5·kills + 50 on a win), each capped at 2000. Display-only: the result flow never calls AddRewardsToUserData,
+and offline coins are already 2,000,000,000 and level 100. OnCompetitionResult ignores repeat answers (isShow), so
+answering every retry is safe; extraResult is null-checked, so it stays absent. Also answered with empty bodies:
+`TryAddWeaponRelationRequest` (callback only logs) and `TryReceiveBattlePassExtraRewardsRequest` (modes 9/17/18/20
+show a modal spinner for it; isSuccess=false closes it and hands 0 exp to the callback).
+New ResultCodec.cs; EquipCodec.CommonResponse is the generic wrapper, and equip bytes are unchanged (tested).
+Tests: 107 pass, 3 skip. Reviews: A (correctness) and B (behaviour/risk), no blockers; fixes applied (rating C on
+unreadable requests, the spawn fallback design, the battle-pass answer, comments).
+Known gaps (not in this build): modes 9 and 19 wait for GetBattleSoloResultRequest / GetBattleResultRequest
+instead (unhandled); the video double-reward buttons send CompetitionExtraRewardRequest if an ad ever completes
+(ads do not load offline); free-for-all rating follows the client's isWin only.
+Breadcrumbs: loader gate lines for the two AILogic words and the spawnfb line; server
 `<- CompetitionResultRequest(win=…, kills=…, assists=…) -> Success coins=… exp=…`.

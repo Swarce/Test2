@@ -369,3 +369,20 @@ is KillingCompetition via `LobbyManager` (L2's path). Not recommended: pre-setti
 ConnectUsingSettings), NOP of `cbz` @0x315e3d4 alone (no bots), relying on ConnectOfflineAsync, or touching
 `OnBattleBtnClick`. Tools added by the trace: `dis/dg5.py` (no-stop disasm), `dis/scan_static.py` (static-field
 reader/writer scan).
+
+## In-match spawn and the end-of-match screen (embMATCH5)
+
+**Spawn points.** SpawnPositionManager builds per-type lists from the map's birth blocks: cop (0x8001) → list 0,
+robber (0x8002) → list 1, solo (0x8003) → list 2 NoTeam_Spawn, and all_Spawn (list 3) = cop + robber + solo +
+seeker + hider. OnlinePlayerSpawn(idx) picks a random free point of the list (DetectGround: raycast to the floor,
+OverlapSphere 0.45 and a tag check) and, for an empty list, returns its cached default (0,3,0). No-team modes put
+everyone on team 1, which asks for list 2; the two maps with bot navigation data (33 and 1) have no solo blocks.
+Bots (AILogic::GetSpawnPosition) now take list 3 for any non-cop/robber team; the player's list-2 lookup falls
+back to list 3 only when list 2 is null or empty (trampoline on the list-2 case), so other maps are unaffected.
+
+**Result screen.** MutiplayResultWindow::Update resends `CompetitionResultRequest` every 5 s (12 tries) until
+OnCompetitionResult runs (it sets isShow and ignores later answers). The response handler needs errorCode Success
+(1) and dereferences Rewards; rating (GameRatingTag) and doubleRewardCardState are read, extraResult is optional.
+After it, ShowRewardResult may ask for battle-pass exp (TryReceiveBattlePassExtraRewardsRequest, modes 9/17/18/20)
+behind a modal spinner; the weapon-relation request only logs. The server answers all three. Modes 9 and 19 use a
+different result path (GetBattleSoloResultRequest / GetBattleResultRequest), not handled yet.

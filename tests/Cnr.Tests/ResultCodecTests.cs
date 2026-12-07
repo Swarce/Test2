@@ -105,4 +105,12 @@ public sealed class ResultCodecTests
     public void Equip_success_bytes_are_unchanged_by_the_refactor()
         => Assert.Equal(Hex(EquipCodec.CommonResponse(1, EquipCodec.EquipResponseType, new byte[] { 0x08, 0x01 })),
                         Hex(EquipCodec.CommonResponseSuccess(1, EquipCodec.EquipResponseType)));
+
+    [Fact]
+    public void Response_type_urls_name_the_client_messages()
+    {
+        Assert.Equal("type.googleapis.com/riovox.protocol.kbe.client.CompetitionResultResponse", ResultCodec.ResultResponseType);
+        Assert.Equal("type.googleapis.com/riovox.protocol.kbe.client.TryAddWeaponRelationResponse", ResultCodec.WeaponRelationResponseType);
+        Assert.Equal("type.googleapis.com/riovox.protocol.kbe.client.TryReceiveBattlePassExtraRewardsResponse", ResultCodec.BattlePassExpResponseType);
+    }
 }

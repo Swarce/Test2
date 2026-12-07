@@ -264,6 +264,13 @@ public sealed class KbeListener : IAsyncDisposable
                 await SendCommonResponse(conn, s, eid, callId, ResultCodec.WeaponRelationResponseType, Array.Empty<byte>());
                 Log.Info("kbe", "<- TryAddWeaponRelationRequest -> Success (no relations)");
                 break;
+            case "TryReceiveBattlePassExtraRewardsRequest":
+                // The result screen asks for battle-pass exp in some modes (17/18/20 and 9) behind a modal spinner.
+                // An empty TryReceiveBattlePassExtraRewardsResponse (isSuccess=false) makes the client close the
+                // spinner and hand 0 exp to its callback; there is no battle pass offline.
+                await SendCommonResponse(conn, s, eid, callId, ResultCodec.BattlePassExpResponseType, Array.Empty<byte>());
+                Log.Info("kbe", "<- TryReceiveBattlePassExtraRewardsRequest -> Success (isSuccess=false, no battle pass offline)");
+                break;
             default:
                 // Another generic request we do not model (e.g. UpdateEquippedWeapons_2_Request). Logging keeps
                 // the connection up; the client's callback will time out, which is benign for an unmodelled op.

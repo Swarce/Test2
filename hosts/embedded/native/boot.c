@@ -377,19 +377,18 @@ static const cnr_word_patch_t EARLY_WORD_PATCHES[] = {
     //    {Vector3.zero, zero} for any other team: all 11 bots appeared at world (0,0,0), and InitPlayerParam's
     //    AddComponent<NavMeshAgent> logged "Failed to create agent because it is not close enough to the NavMesh".
     //  - Player_Base::GetSpawnPoint maps team<2 to SpawnPositionManager.OnlinePlayerSpawn(2) = NoTeam_Spawn, empty on
-    //    these maps, so it returned the ctor default spawnPoint (0,3,0): the map corner.
-    // Route every non-cop/robber team to OnlinePlayerSpawn(3) = all_Spawn (every birth block of the loaded map: 20 on
-    // map 33, 28 on map 1; DetectGround raycasts to the floor). Cop/robber paths are byte-identical, so mode 2 is
-    // unchanged. Teams the AILogic patch also moves off (0,0,0): none(0) and 4..12 (seeker/hider/colours/free/human/
-    // zombie) - all_Spawn is better than the origin for any of them. Player_Base::GetSpawnPoint is inherited by
-    // Player_Classic (modes 2/3/13/14/16/18, and via it StrongHold, PartyWar, ArmRace, Ghost) and by Abyss, BossMode,
-    // RogueChallengeMode, MatchBattle, SpecialBossMode and GuildBattle; Peace/HideNSeek/Survival/Parkour keep their own
-    // overrides. The change is global: on maps that DO have solo (0x8003) blocks, team<2 spawns widen from solo-only
-    // points to every birth point (cop+robber+solo+seeker+hider; SpawnPositionManager::Awake fills all_Spawn). The
-    // mode-9 branch (index 2 and 3 both return the cached spawnPoint) is unaffected. Mode 3 stays a free-for-all
-    // (CheckIfInOneTeam returns false for mode 3). Bots get this at their first spawn too: GetSpawnPosition's only
-    // caller is AILogic::Respawn, which InitPlayerParam calls before AddComponent<NavMeshAgent>.
-    // All three sites are HTProtect-encrypted at rest; the expect words are the decoded ones (polled until decoded).
+    //    these maps, so it returned the ctor default spawnPoint (0,3,0): the map corner. Fixed by
+    //    install_spawn_fallback (list 2 -> all_Spawn only when empty), so maps WITH solo blocks keep solo spawns.
+    // Bots: route every non-cop/robber team to OnlinePlayerSpawn(3) = all_Spawn (every cop/robber/solo/seeker/hider
+    // birth point of the loaded map, SpawnPositionManager::Awake; 20 on map 33, 28 on map 1; DetectGround picks a
+    // random free point and raycasts to the floor). Direct index 3 rather than 2+fallback, so bots never depend on the
+    // trampoline; bots only exist in the offline AI matches on maps 33/1, which have no solo blocks anyway. Cop/robber
+    // paths are byte-identical, so mode 2 is unchanged. Teams also moved off (0,0,0): none(0) and 4..12 (seeker/
+    // hider/colours/free/human/zombie) - all_Spawn is better than the origin for any of them. Mode 3 stays a
+    // free-for-all (CheckIfInOneTeam returns false for mode 3). Bots get this at their first spawn and on respawn:
+    // GetSpawnPosition's only caller is AILogic::Respawn (InitPlayerParam calls it before AddComponent<NavMeshAgent>;
+    // death Invokes it after 5 s).
+    // Both sites are HTProtect-encrypted at rest; the expect words are the decoded ones (polled until decoded).
     // The two AILogic words belong together, but each partial state is also safe: only the mov -> non-cop teams use
     // the cop block (index 0); only the csel -> identical to stock (the old b.ne still diverts every non-cop team,
     // so the csel is reached only with eq). No branch in .text targets 0x322DFB8..0x322DFD8 (review A scan).
@@ -400,9 +399,8 @@ static const cnr_word_patch_t EARLY_WORD_PATCHES[] = {
     // 0x322DFD4 mov w1,wzr -> csel w1,wzr,w9,eq: cop (eq) -> 0 as before, every other non-robber team -> 3 (all_Spawn).
     { "AILogic::GetSpawnPosition: csel index cop->0 else->3 (all_Spawn)",
       0x322DFD4ULL, 0x2A1F03E1u, 0x1A8903E1u },
-    // 0x3256618 mov w1,#2 (NoTeam_Spawn) -> mov w1,#3 (all_Spawn) in Player_Base::GetSpawnPoint's team<2 block.
-    { "Player_Base::GetSpawnPoint: team<2 spawns from all_Spawn instead of the empty NoTeam_Spawn",
-      0x3256618ULL, 0x52800041u, 0x52800061u },
+    // The player side (Player_Base::GetSpawnPoint, team<2 -> OnlinePlayerSpawn(2)) is NOT patched here: see
+    // install_spawn_fallback, which makes list 2 fall back to all_Spawn only when it is empty.
     // Companion fixes for PhotonNetwork::set_offlineMode(Boolean) @0x2EEF11C. Its head is
     //   0x2EEF19C ldrb w8,[statics,#0x61] (isOfflineMode) ; 0x2EEF1A0 cmp w8,w21 (w21 = value&1)
     //   0x2EEF1A4 b.ne 0x2EEF1B4 (continue) ; 0x2EEF1A8 ldp ; ldp ; ret   <- early return is the FALL-THROUGH
@@ -926,6 +924,57 @@ static void install_fix_hooks(uintptr_t base) {
     install_force_onaddlistener_hook(base);
 }
 
+// ---- embMATCH5: empty NoTeam spawn list falls back to all_Spawn ----------------------------------------
+// SpawnPositionManager::OnlinePlayerSpawn(idx) 0x32FC8E0 dispatches idx 1..8 through a byte jump table; idx 2's
+// case at 0x32FCCC8 is `ldr x1,[x19,#0x70] (NoTeam_Spawn) ; cbnz x1,common ; (null -> NRE throw @0x32FCCD0)`, and
+// common @0x32FCC88 is `ldr w8,[x1,#0x18] (List._size) ; cmp w8,#1 ; b.lt return-cached-spawnPoint ; DetectGround`.
+// On maps without solo (0x8003) birth blocks the list is empty, so every team<2 player (Player_Base::GetSpawnPoint,
+// inherited by Player_Classic and the boss/abyss/guild/match classes) got the cached default (0,3,0), the map
+// corner. We replace the case's first word with `b tramp`:
+//   tramp+00 ldr x1,[x19,#0x70]      NoTeam_Spawn
+//   tramp+04 cbz x1,+0x14            null  -> all_Spawn (stock would throw an NRE)
+//   tramp+08 ldr w8,[x1,#0x18]       _size
+//   tramp+0c cmp w8,#1
+//   tramp+10 b.lt +8                 empty -> all_Spawn
+//   tramp+14 b common (0x32FCC88)    non-empty NoTeam list: exactly the stock path
+//   tramp+18 b case3  (0x32FCCD4)    stock idx-3 case: ldr x1,[x19,#0xa0] (all_Spawn) ; cbnz common ; else NRE
+// If all_Spawn is empty as well, common returns the cached spawnPoint as before (no loop: case3 never comes back
+// here). Only direct B branches (page within +-120 MiB), so no scratch register is used; w8 and NZCV are dead at
+// the case entry (common reloads w8 and compares again). Maps that have solo blocks are unchanged. All three words
+// are HTProtect-encrypted at rest: install only once all of them read their decoded values.
+#define SPAWN_CASE2_RVA   0x32FCCC8ULL
+#define SPAWN_COMMON_RVA  0x32FCC88ULL
+#define SPAWN_CASE3_RVA   0x32FCCD4ULL
+static uint32_t enc_b(uintptr_t from, uintptr_t to) {
+    int64_t d = (int64_t)to - (int64_t)from;
+    if ((d & 3) || d < -(1LL << 27) || d >= (1LL << 27)) return 0;
+    return 0x14000000u | (uint32_t)((d >> 2) & 0x03FFFFFFu);
+}
+// 1 installed, 0 not decoded yet (retry), -1 refused (terminal).
+static int install_spawn_fallback(uintptr_t base) {
+    uintptr_t site = base + SPAWN_CASE2_RVA, common = base + SPAWN_COMMON_RVA, case3 = base + SPAWN_CASE3_RVA;
+    uint32_t w0 = 0, wc = 0, w3 = 0;
+    if (read_word(site, &w0) != 0 || read_word(common, &wc) != 0 || read_word(case3, &w3) != 0) return 0;
+    if (w0 != 0xF9403A61u || wc != 0xB9401828u || w3 != 0xF9405261u) return 0;
+    uint32_t *t = (uint32_t *)alloc_exec_b_range(site);
+    if (!t) { LOGW("spawnfb: no page within branch range; refused"); return -1; }
+    uint32_t bc = enc_b((uintptr_t)&t[5], common), b3 = enc_b((uintptr_t)&t[6], case3);
+    uint32_t bs = enc_b(site, (uintptr_t)t);
+    if (!bc || !b3 || !bs) { LOGW("spawnfb: branch out of range; refused"); munmap(t, (size_t)sysconf(_SC_PAGESIZE)); return -1; }
+    t[0] = 0xF9403A61u; // ldr x1,[x19,#0x70]
+    t[1] = 0xB40000A1u; // cbz x1,+0x14
+    t[2] = 0xB9401828u; // ldr w8,[x1,#0x18]
+    t[3] = 0x7100051Fu; // cmp w8,#1
+    t[4] = 0x5400004Bu; // b.lt +8
+    t[5] = bc;          // b common
+    t[6] = b3;          // b case3
+    __builtin___clear_cache((char *)t, (char *)&t[7]);
+    int rc = write_word(site, bs);
+    if (rc != 0) { LOGW("spawnfb: site write failed (errno=%d)", -rc); munmap(t, (size_t)sysconf(_SC_PAGESIZE)); return -1; }
+    LOGI("spawnfb: OnlinePlayerSpawn(2) empty NoTeam_Spawn -> all_Spawn @%p (tramp %p)", (void *)site, (void *)t);
+    return 1;
+}
+
 static void *gate_thread(void *_unused) {
     (void)_unused;
     for (int i = 0; i < 2000 && g_il2cpp_base == 0; i++) { // up to ~20 s
@@ -939,10 +988,11 @@ static void *gate_thread(void *_unused) {
     int sdone[N_EARLY_STUBS]; memset(sdone, 0, sizeof(sdone));
     int wdone[N_EARLY_WORD_PATCHES]; memset(wdone, 0, sizeof(wdone));
     int tdone[N_TRACE_TARGETS]; memset(tdone, 0, sizeof(tdone));
+    int fbdone = 0;
 #ifdef CNR_MINIMAL
     int left = N_GATE_PATCHES; // minimal: only the sign-in gate branch; no anti-cheat/ff_late stubs
 #else
-    int left = N_GATE_PATCHES + N_EARLY_STUBS + N_EARLY_WORD_PATCHES + N_TRACE_TARGETS;
+    int left = N_GATE_PATCHES + N_EARLY_STUBS + N_EARLY_WORD_PATCHES + N_TRACE_TARGETS + 1; // +1 spawn fallback
 #endif
     for (int tick = 0; tick < 3000 && left > 0; tick++) { // poll every 10 ms, up to ~30 s
         for (int i = 0; i < N_GATE_PATCHES; i++) {
@@ -984,6 +1034,7 @@ static void *gate_thread(void *_unused) {
             else         LOGW("gate: %s @%p FAILED (mprotect errno=%d)", p->name, (void *)at, -rc);
             wdone[i] = 1; left--;
         }
+        if (!fbdone && install_spawn_fallback(g_il2cpp_base) != 0) { fbdone = 1; left--; }
         // Entry-trace hooks go last in the tick, so a stub/word patch at the same site is already in place.
         for (int i = 0; i < N_TRACE_TARGETS; i++) {
             if (tdone[i]) continue;
@@ -1021,8 +1072,13 @@ static void *gate_thread(void *_unused) {
         read_word(g_il2cpp_base + TRACE_TARGETS[i].rva, &w);
         LOGW("trace: %s NOT hooked: first word %08x, expected %08x", TRACE_TARGETS[i].name, w, TRACE_TARGETS[i].expect);
     }
+    if (!fbdone) {
+        uint32_t w = 0;
+        read_word(g_il2cpp_base + SPAWN_CASE2_RVA, &w);
+        LOGW("spawnfb: NOT applied: case word %08x, expected F9403A61", w);
+    }
 #endif
-    (void)sdone; (void)wdone; (void)tdone;
+    (void)sdone; (void)wdone; (void)tdone; (void)fbdone;
     return 0;
 }
 
