@@ -895,3 +895,23 @@ lib's real path; cnr_inject_dbgmenu dlopens it (RTLD_NOLOAD by path, then soname
 idempotent resort) and dlsyms every il2cpp_* through that handle, which sees the lib's own exports regardless of
 global scope. The whole injection/trampoline path is otherwise unchanged and was proven to run on-device. Loader-
 only; libcnrsrv.so byte-identical to embEQ4. apksigner PASS, cert bfa12fc0…c43928. To be confirmed on a device.
+
+**embDBG3 (2026-12-07): offline bot match via the Battle button (the real launcher).** embDBG2 device result:
+the injected IMGUI button renders (`dbgmenu: attached`) but a tap does nothing — AIBattleTest::OnGUI calls
+LobbyManager::CreateRoom RAW (no offlineMode, no connected master) so PUN silently drops it; it is a dev harness,
+not an offline launcher. Full launch trace (subagent a491709cf10bcb8db, all disasm-verified + cross-checked):
+the game's own offline AI battle is BattleBtnControl::OnBattleBtnClick → MatchingAIBattle, which sets the static
+NetworkSceneInfo AI-battle intent (mIsAIBattle@+0xC, mIsRookieAIBattle@+0xE, mIsFirstThreeAIBattle@+0xF) then
+PhotonNetwork.offlineMode=true; PUN then fires OnConnectedToMaster locally → the mIsAIBattle branch (OCM
+@0x315E234 reads +0xC) → CreateRoom (GameMode=0xC, map from MapInterface/GetSection) → CreateRoomAddShadowFile →
+local room → battle scene → NetworkLogic spawns AIPlayerNum(=11, a ctor constant @0x33209d0) AILogic bots. Intent
++ bot count are self-contained in that path (not rookie-only). Lever: force the Battle button into it for everyone
+— a GATE_PATCHES branch overwriting OnBattleBtnClick @0x35F70D4 with `b MatchingAIBattle` (0x14000043); this/x0
+passes straight through, exactly as the game's own `b` at 0x35f71d8 (verified 0x14000002→0x35f71e0). The region is
+HTProtect-encrypted on disk, so expects are the runtime-decoded words (OnBattleBtnClick=0xF81E0FFE,
+MatchingAIBattle=0xA9BE57FE from the recon dump) and the gate thread polls until both decode — robust to decrypt
+timing, same mechanism as the sign-in gate. The injected AIBattleTest IMGUI button is kept (harmless; may re-launch
+once offlineMode is set). Loader-only; libcnrsrv.so byte-identical to embEQ4. apksigner PASS, cert bfa12fc0…c43928.
+Expected: pressing the lobby Battle button drops into an offline match vs 11 bots — to be confirmed on a device
+(watch logcat `gate: ...OnBattleBtnClick -> MatchingAIBattle`; residual risk is the end-of-match result screen,
+a P2 if it stalls on rewards).

@@ -127,3 +127,39 @@ doubles as the match/bot launcher and a test bench.
 - **P1 use:** `AIBattleTest`'s button already calls `LobbyManager::CreateRoom` with a `GameMode` — once the menu
   is up and launches an offline room, wire bot count (`NetworkLogic.AIPlayerNum>0`) and consume the end-of-match
   `onMatchBattleResult`/`CompetitionResult` so the client doesn't hang on rewards.
+
+## Device result (embDBG2) + launch trace → the real lever
+
+embDBG2 device log: the IMGUI button **attaches and renders** (`dbgmenu: attached AIBattleTest`), but a tap does
+nothing — no Photon/room activity at all. Cause: `AIBattleTest::OnGUI` @0x30298C4 calls `LobbyManager::CreateRoom`
+**raw**, with no `offlineMode` and no connected master, so PUN's CreateRoom silently fails offline. It is a dev
+harness that assumed a live dev server; it is NOT a complete offline launcher. So the IMGUI-dev-button route is a
+dead end for *launching* (it did prove the injection mechanism works).
+
+Full control-flow trace of the real offline AI-battle sequence (subagent a491709cf10bcb8db; every RVA disasm-
+verified, cross-checked against my own earlier OnBattleBtnClick disasm):
+- `BattleBtnControl::OnBattleBtnClick` @0x35F70D4 tail-branches `b MatchingAIBattle` @0x35f71d8 — but only on the
+  rookie path (`get_mNeedApplyRookieGuideB()==true` AND `GetAvatarRecord(10)==0`).
+- `BattleBtnControl::MatchingAIBattle` @0x35F71E0 is **self-contained**: it writes the AI-battle INTENT into the
+  **static** NetworkSceneInfo flags (`mIsAIBattle`@+0xC=1, `mIsRookieAIBattle`@+0xE=1, `mIsFirstThreeAIBattle`
+  @+0xF=1), sets the Photon nickname + AppVersion, then tail-calls `PhotonNetwork::set_offlineMode(true)` @0x2EEF11C.
+- Offline mode makes PUN fire `OnConnectedToMaster` locally. `LobbyManager::OnConnectedToMaster` @0x315E234 reads
+  the static `mIsAIBattle` (@0x315e3d0 `ldrb [x8,#0xc]`): if 0 → `ReMatch` (online); if 1 → the AI branch →
+  `CreateRoom` @0x315E608 (GameMode=0xC, map/section from `MapInterface::GetSystemMapInfoListStruct` +
+  `GetSection`) → `CreateRoomAddShadowFileFinshed` → `PhotonNetwork.CreateRoom` (local) → `OnJoinedRoom` → scene.
+- Bots: `NetworkLogic.AIPlayerNum` (@+0x28) is a **constant 11** set once in `NetworkLogic::.ctor` @0x33209d0
+  (`mov w8,#0xb; str w8,[this,#0x28]`); `InitAllAIPlayer` @0x330B204 spawns that many `AILogic` bots on the normal
+  scene path. Independent of rookie status. (`BattleBtnControl::CreateAIBattleRoom` @0x35F7410 has 0 callers — not
+  on the live path.)
+
+**Chosen lever (embDBG3): one-word patch** — overwrite `OnBattleBtnClick` entry @0x35F70D4 with `b MatchingAIBattle`
+= **0x14000043** (Δ 0x10C). The incoming `this` (x0, a BattleBtnControl) passes straight through, exactly as the
+game's own rookie tail-branch does; x30 (caller return) is untouched. Every Battle-button press then runs the full
+known-good offline AI-battle: intent flags + offlineMode → OnConnectedToMaster AI branch → local room → scene → 11
+AILogic bots. No rookie status, no server, no remote Photon needed (the fake KBE lobby only has to get the client
+to the Battle button, which it already does). WORD_PATCHES entry; `expect` = OnBattleBtnClick's first raw word (to
+be read at build time). Non-rookie-safe per the trace. Fallback (no binary patch): il2cpp set static
+`mIsAIBattle=true` + call `set_offlineMode(true)`. Trade-off: this repurposes the Battle button for offline bot
+matches (the online matchmaking path it replaced does not work offline anyway); a menu can offer both later.
+Residual to confirm on device: end-of-match flow (consume `onMatchBattleResult`/`CompetitionResult{isAIBattle}` so
+the client doesn't hang on rewards) — a P2 follow-up if the match runs but the result screen stalls.

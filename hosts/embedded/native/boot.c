@@ -212,6 +212,20 @@ static const cnr_branch_patch_t GATE_PATCHES[] = {
     { "ResourceCheckManager::OnExtraFileInitializeError -> OnDownloadSelfShareFilesCompleted",
       0x345FA34ULL, 0xD10143FFu /* sub sp,sp,#0x50 */,
       0x3460B78ULL, 0xA9BF4FFEu /* stp x30,x19,[sp,#-0x10]! */ },
+    // Offline bot match (offline-matches P1). The game's own Battle button already tail-branches to
+    // BattleBtnControl::MatchingAIBattle on the rookie path (the shipped offline AI battle). MatchingAIBattle is
+    // self-contained: it sets the static NetworkSceneInfo AI-battle intent (mIsAIBattle/mIsRookie/mIsFirstThree)
+    // then PhotonNetwork.offlineMode=true, which makes PUN fire OnConnectedToMaster locally -> the mIsAIBattle
+    // branch -> CreateRoom (local) -> battle scene -> NetworkLogic spawns AIPlayerNum(=11, a ctor constant)
+    // AILogic bots. No server, no remote Photon, no rookie status needed. We force it for EVERY Battle-button
+    // press by branching OnBattleBtnClick's entry to MatchingAIBattle (this/x0 passes straight through, exactly
+    // as the game's own `b` at 0x35f71d8 does; verified 0x35f71d8=0x14000002 -> 0x35f71e0). This region is
+    // HTProtect-encrypted on disk, so expects are the runtime-decoded words (from recon dump) and the gate thread
+    // polls until both decode. The online-matchmaking path it replaces does not work offline anyway. See
+    // docs/design/offline-matches.md.
+    { "BattleBtnControl::OnBattleBtnClick -> MatchingAIBattle (offline bot match)",
+      0x35F70D4ULL, 0xF81E0FFEu /* str x30,[sp,#-0x20]! */,
+      0x35F71E0ULL, 0xA9BE57FEu /* stp x30,x21,[sp,#-0x20]! */ },
 };
 #define N_GATE_PATCHES ((int)(sizeof(GATE_PATCHES) / sizeof(GATE_PATCHES[0])))
 
