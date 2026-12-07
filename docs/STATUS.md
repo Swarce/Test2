@@ -1117,7 +1117,7 @@ NavMesh: "Failed to create agent") and the player the cached default spawnPoint 
 - Player: a 7-word trampoline on OnlinePlayerSpawn's list-2 case (0x32FCCC8 → `b tramp`): a null or empty
   NoTeam_Spawn falls back to the stock list-3 case; a non-empty one takes the stock path. So maps that do have solo
   points keep them (review B: patching Player_Base::GetSpawnPoint to list 3 directly would have widened spawns
-  globally, for the boss/abyss/guild/match classes too). Loader log: `spawnfb: OnlinePlayerSpawn(2) empty
+  globally, for the boss/abyss/guild/match classes too). Player_Mutation's list-2 teams get the same fallback. Loader log: `spawnfb: OnlinePlayerSpawn(2) empty
   NoTeam_Spawn -> all_Spawn @…` (or `spawnfb: NOT applied`).
 Cop/robber paths are byte-identical, so mode 2 is unchanged. Players and bots can still share a start point
 (DetectGround's overlap check, same as stock team modes); spawn invincibility softens it.
@@ -1136,5 +1136,7 @@ unreadable requests, the spawn fallback design, the battle-pass answer, comments
 Known gaps (not in this build): modes 9 and 19 wait for GetBattleSoloResultRequest / GetBattleResultRequest
 instead (unhandled); the video double-reward buttons send CompetitionExtraRewardRequest if an ad ever completes
 (ads do not load offline); free-for-all rating follows the client's isWin only.
+Final verifier (adversarial, tramp + battle-pass): no blockers; nits applied. libcnrboot.so 112d9a0d…, libcnrsrv.so
+ecff5db9…; split `cnr-b01embMATCH5-config.arm64_v8a.apk` signed bfa12fc0….
 Breadcrumbs: loader gate lines for the two AILogic words and the spawnfb line; server
 `<- CompetitionResultRequest(win=…, kills=…, assists=…) -> Success coins=… exp=…`.

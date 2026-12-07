@@ -930,7 +930,9 @@ static void install_fix_hooks(uintptr_t base) {
 // common @0x32FCC88 is `ldr w8,[x1,#0x18] (List._size) ; cmp w8,#1 ; b.lt return-cached-spawnPoint ; DetectGround`.
 // On maps without solo (0x8003) birth blocks the list is empty, so every team<2 player (Player_Base::GetSpawnPoint,
 // inherited by Player_Classic and the boss/abyss/guild/match classes) got the cached default (0,3,0), the map
-// corner. We replace the case's first word with `b tramp`:
+// corner. The other list-2 caller is Player_Mutation::GetSpawnPoint (team jump table at 0x32854E4): its list-2
+// teams get the same fallback (all_Spawn instead of the corner). HideNSeek (4/5/6) and Peace (3) do not use list 2.
+// We replace the case's first word with `b tramp`:
 //   tramp+00 ldr x1,[x19,#0x70]      NoTeam_Spawn
 //   tramp+04 cbz x1,+0x14            null  -> all_Spawn (stock would throw an NRE)
 //   tramp+08 ldr w8,[x1,#0x18]       _size
@@ -940,8 +942,11 @@ static void install_fix_hooks(uintptr_t base) {
 //   tramp+18 b case3  (0x32FCCD4)    stock idx-3 case: ldr x1,[x19,#0xa0] (all_Spawn) ; cbnz common ; else NRE
 // If all_Spawn is empty as well, common returns the cached spawnPoint as before (no loop: case3 never comes back
 // here). Only direct B branches (page within +-120 MiB), so no scratch register is used; w8 and NZCV are dead at
-// the case entry (common reloads w8 and compares again). Maps that have solo blocks are unchanged. All three words
-// are HTProtect-encrypted at rest: install only once all of them read their decoded values.
+// the case entry (common reloads w8 and compares again). Maps that have solo blocks are unchanged. (If NoTeam_Spawn
+// were empty and all_Spawn null, case3 would throw an NRE where stock returned the cached point; the .ctor
+// allocates both lists, so this cannot happen.) All three words are HTProtect-encrypted at rest: install only once
+// all of them read their decoded values.
+#ifndef CNR_MINIMAL
 #define SPAWN_CASE2_RVA   0x32FCCC8ULL
 #define SPAWN_COMMON_RVA  0x32FCC88ULL
 #define SPAWN_CASE3_RVA   0x32FCCD4ULL
@@ -974,6 +979,7 @@ static int install_spawn_fallback(uintptr_t base) {
     LOGI("spawnfb: OnlinePlayerSpawn(2) empty NoTeam_Spawn -> all_Spawn @%p (tramp %p)", (void *)site, (void *)t);
     return 1;
 }
+#endif
 
 static void *gate_thread(void *_unused) {
     (void)_unused;
@@ -1073,9 +1079,11 @@ static void *gate_thread(void *_unused) {
         LOGW("trace: %s NOT hooked: first word %08x, expected %08x", TRACE_TARGETS[i].name, w, TRACE_TARGETS[i].expect);
     }
     if (!fbdone) {
-        uint32_t w = 0;
+        uint32_t w = 0, wc = 0, w3 = 0;
         read_word(g_il2cpp_base + SPAWN_CASE2_RVA, &w);
-        LOGW("spawnfb: NOT applied: case word %08x, expected F9403A61", w);
+        read_word(g_il2cpp_base + SPAWN_COMMON_RVA, &wc);
+        read_word(g_il2cpp_base + SPAWN_CASE3_RVA, &w3);
+        LOGW("spawnfb: NOT applied: words %08x/%08x/%08x, expected F9403A61/B9401828/F9405261", w, wc, w3);
     }
 #endif
     (void)sdone; (void)wdone; (void)tdone; (void)fbdone;
