@@ -259,6 +259,28 @@ classic lobby), `MapEditModel.isChangingToMultiplayerBuild==false`. Side effects
 clearable via hook later); map is `AIMapId[record<3?0:1]` not the selected map. Covers `LobbyMatchWindow`/
 `RandomMatchRoom` callers (the classic lobby), NOT the ranked `BattleWindow`. Preserves the mode-select menu untouched.
 
+**Review A — correctness/encoding/control-flow (wf_6f0e02c9-3ea): ship_with_fixes.** All three words re-verified against the
+decrypted dump; the redirected tail-call is sound (frame fully torn down at 0x3FABE70, x0=LobbyManager.mInstance,
+MatchingAIBattle uses x0 only as the IFix-wrapper arg, pops its own frame and tail-branches to set_offlineMode(true), so
+the return lands in MatchingJoinRoom's caller with the stack balanced); the NOP'd gate falls into a block that never
+re-reads w19; the forced `b 0x3fabba4` lands exactly on the all-three-flags block, which recomputes what it needs. Writes
+are aligned atomic stores of concurrent-modification-safe instructions. Corrections applied: the three sites are
+**cleartext at rest** (applied at tick 0, like the NetSecProtect entries; MatchingAIBattle's own entry IS encrypted at
+rest but only executes after decode); the same tail-call also serves the Chaos/Entertainment lobby Match buttons and
+`LobbyManager::ReMatch/OnPhoton*Failed`, which therefore become offline bot matches in their own mode tag.
+Caveats to confirm on device: (1) **re-entry** — `set_offlineMode(true)` is a no-op while offlineMode is still true from a
+previous bot match; it is reset by `MutiplayWindow BackBtnClick` (`set_offlineMode(false)`) and `PhotonNetwork::
+Disconnect()`; if a match is left by a route that leaves it true, the next Match is inert (stuck spinner) — fix would be a
+call-trampoline doing `Disconnect()` then `MatchingAIBattle` (stock ConnectOfflineAsync disconnected first); (2) a
+genuinely connected peer makes `set_offlineMode` refuse ("Can't start OFFLINE mode while connected!") — offline the peer
+is normally in initial-connect/hung state, so not expected. Device breadcrumbs — boot: three `gate: LobbyMatchCtrl::
+MatchingJoinRoom: …` lines at 0 ms; Match (success): LobbyManager AI-branch CreateRoom (mode = selected tab, map
+AIMapId 0x21|1), OnJoinedRoom, battle scene, no CNR server traffic, 11 bots; failure signatures: the LogError above
+(peer connected), no Photon/CreateRoom lines after a Match following an earlier bot battle (offlineMode still true),
+NRE/IndexOutOfRange in `LobbyManager::OnConnectedToMaster` (AIMapId/map list missing), early return
+(isChangingToMultiplayerBuild). Review B (behaviour/risk) was interrupted by a usage limit and is being re-run before
+the APK is cut.
+
 **Lever L1 (ranked Battle flow, later):** the live connect is `GameMatchMgr.<InternalMatchBattle>b__0` @0x314E0C4, which
 stores `PhotonServerSettings.HostType=2` (@0x314e1a4 `52800048` `mov w8,#2`) then `ConnectUsingSettings`. Patch to `mov
 w8,#3` (`52800068`) → the same flow enters offline mode itself → `GameMatchMgr::OnConnectedToMaster` @0x3144818 (needs

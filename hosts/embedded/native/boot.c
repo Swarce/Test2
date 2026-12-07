@@ -330,10 +330,27 @@ static const cnr_word_patch_t EARLY_WORD_PATCHES[] = {
     // rookie flags set (rookie tips/report); map is AIMapId[record<3?0:1], not the selected map; bots in modes other
     // than the deathmatch tab are unverified gameplay. Required state: offlineMode false beforehand (true in a fresh
     // session — set_offlineMode(true) is a silent no-op if already true), LobbyManager.mInstance active (it is, in
-    // the classic lobby), MapEditModel.isChangingToMultiplayerBuild==false. Region is HTProtect-encrypted at rest, so
-    // the expects are the runtime-decoded words and the gate thread polls until they appear. Mode-select menu and the
-    // ranked BattleWindow path are untouched (ranked = lever L1, later). Device breadcrumbs: these three "gate:" lines
-    // at boot, then — on Match in the classic lobby — the battle scene with no CNR server traffic.
+    // the classic lobby), MapEditModel.isChangingToMultiplayerBuild==false. All three sites are CLEARTEXT at rest (on-disk words equal the
+    // decoded words; review wf_6f0e02c9-3ea), so like the NetSecProtect entries the gate thread writes them at tick 0 and
+    // the expect check is a build-identity guard. (The branch TARGET MatchingAIBattle IS HTProtect-encrypted at rest but
+    // only executes after decode.) Mode-select menu and the
+    // ranked BattleWindow path are untouched (ranked = lever L1, later). Also redirected by the same tail-call: the Chaos/Entertainment lobby
+    // Match buttons (ChaosModeLobbyWindow::OnPartyMatchBtnClick, EntertainmentModeLobbyMatchingWindow::OnMatchBtnClick)
+    // and LobbyManager::ReMatch/OnPhotonCreateRoomFailed/OnPhotonJoinRoomFailed — all become offline bot matches in
+    // their own mSearchGameModeTag (acceptable offline; they could not connect anyway). RE-ENTRY CAVEAT: set_offlineMode
+    // (true) is a silent no-op while offlineMode is still true from a previous bot match; it is reset by
+    // MutiplayWindow BackBtnClick (set_offlineMode(false)) and by PhotonNetwork::Disconnect(). If a match is left by a
+    // route that leaves it true, the next Match is inert (stuck LobbyWaitingCtrl spinner) — confirm on device; the fix
+    // is a call-trampoline doing Disconnect() then MatchingAIBattle (stock ConnectOfflineAsync disconnected first).
+    // Also inert if the peer is GENUINELY connected: set_offlineMode logs "Can't start OFFLINE mode while connected!".
+    // The whole CreateRoom->OnJoinedRoom->scene chain now runs re-entrantly inside the Match click, before
+    // LobbyMatchWindow::MatchingGame's DataReport tail. Device breadcrumbs — boot: three "gate: LobbyMatchCtrl::
+    // MatchingJoinRoom: ..." lines at 0 ms (a word-mismatch/"NOT applied" line = different build). Match (success):
+    // LobbyManager AI branch CreateRoom(mode = selected tab, map AIMapId 0x21|1), OnJoinedRoom, battle scene, no CNR
+    // server traffic, 11 AILogic bots. Failures: "Can't start OFFLINE mode while connected!" (peer connected); no
+    // Photon/OnConnectedToMaster/CreateRoom lines after a Match that follows an earlier bot battle (offlineMode still
+    // true -> needs the Disconnect()-first fix); NRE/IndexOutOfRange in LobbyManager::OnConnectedToMaster (AIMapId or
+    // MapInterface map list missing offline); OnConnectedToMaster returning early (isChangingToMultiplayerBuild true).
     { "LobbyMatchCtrl::MatchingJoinRoom: b ConnectOfflineAsync -> b MatchingAIBattle (offline bot match)",
       0x3FABE70ULL, 0x17C6D4C6u, 0x17D92CDCu },
     { "LobbyMatchCtrl::MatchingJoinRoom: drop gamemode==KillingCompetition gate (AI path for every lobby mode)",
