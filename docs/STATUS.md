@@ -1051,3 +1051,28 @@ on Match: MatchingGame → MatchingJoinRoom → MatchingAIBattle → set_offline
 → LobbyManager::CreateRoom → CreateRoomAddShadowFileFinshed → PhotonNetwork::CreateRoom → EnterOfflineRoom →
 LobbyManager::OnJoinedRoom → CheckSystemMapMD5 → ChangeGameStateTo → NetworkLogic::Start; no LevelPlay or
 ThinkingAnalytics log tags. A second match must also start.
+
+**embMATCH2 DEVICE RESULT (2026-12-07): the match chain WORKS, the battle does not.** Every link fired in order, twice
+(modes 3 and 2): MatchingGame → MatchingJoinRoom → MatchingAIBattle → set_offlineMode(1) → OnConnectedToMaster →
+CreateRoom → CreateRoomAddShadowFileFinshed → PhotonNetwork.CreateRoom → EnterOfflineRoom → OnJoinedRoom → MD5 OK →
+GS_Loading → GS_Mutiplay → NetworkLogic::Start. Leaving and starting a second match also worked. But in the battle:
+"no bots and I wasn't on either team, I couldn't move around nor anything". Diagnosis (wf_700f4ca0-834, three
+verifiers, none refuted): NetworkLogic::Start aborts with a managed exception after its entry and before
+InitAllAIPlayer. Start always sends two server markers before its end (reqUpdateAvatarRecord base utype 125 when
+mIsAIBattle, and reqCommonRequest OperateUserFlagsRequest for classic modes), and neither arrived after either
+Start, though the KBE link was up (utype 5, a presence update, arrived 40 ms after Start). Unity swallowed the
+exception because GameUILogic::Start sets Debug.unityLogger.logEnabled=false (0x355D7DC). The utype 5 call, the
+cheat-protect stubs and the game-state machine are not gates. The exact throwing step is not knowable statically.
+
+**embMATCH3 (2026-12-07): DIAGNOSTIC build — find the step that throws in NetworkLogic::Start.** Loader only (server
+unchanged, dd8e03ea…). Changes: Logger::set_logEnabled forced true (0x6CC9708) and set_filterLogType stores Error
+(0x6CC971C), both temporary; 23 more entry traces (Start's spawn chain in call order, il2cpp NRE/IOOR/raise
+helpers, vm::Exception::Raise with exception class and message, Debug.LogError and LoadAsset with their string
+argument); trace flags so the battle-only traces get a fresh 40-hit budget at every NetworkLogic::Start. Reviews: A
+(correctness) no defects, one should-fix (hit budget); B (behaviour/risk) ship with fixes (a Bugly log loop through
+the filter patch, refuted by its verifier but switched to the safer 'store Error' variant anyway; same hit-budget
+fix). Both applied. Loader sha256 f37089bc…3fbf6; split `cnr-b01embMATCH3-config.arm64_v8a.apk` signed bfa12fc0….
+What the device log should show: `E Unity` exception text with a managed stack once a battle starts, and the last
+`trace:` line of the chain InitPlayer → GetCurEquippedSkin → ModeTeamAllocate → PhotonNetwork::Instantiate →
+AddLocalPlayerComponent → set_team → OnChangedWeapon → LoadNavMeshScenes → InitAllAIPlayer → … before it. The
+battle itself is expected to fail the same way in this build. Revert both DIAG word patches once the fix lands.

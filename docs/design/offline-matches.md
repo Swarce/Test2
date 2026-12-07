@@ -340,6 +340,20 @@ return address as an RVA, so an unexpected caller (for example of `set_offlineMo
 one word, `b stub`; the stub uses only x16/x17 and jumps to a shared routine that saves all argument, temporary and
 FP argument registers, logs and resumes. The next device log shows exactly where the chain stops.
 
+**embMATCH2 device result and the battle-scene abort.** The whole chain now runs (device traces, two matches), and
+the battle scene loads, but NetworkLogic::Start (0x33096E0) stops with a managed exception. Start runs InitPlayer
+(0x3309858: skin, weapons, team via ModeTeamAllocate, PhotonNetwork.Instantiate, AddLocalPlayerComponent →
+PlayerLogic.set_team), then OnChangedWeapon, then the mIsAIBattle branch (LoadNavMeshScenes → InitAllAIPlayer, 11
+Invoke'd bots; nav map AIMapId[record>2] = 33 or 1, assets in the local guide bundle), then ReqUpdateAvatarRecord
+(0x33099E0), AddOrUpdateCustomFlag (0x3309A58, always sends OperateUserFlagsRequest for classic modes), then
+StartCoroutine(DelayMutiplayPlayerJoined) → event 937. Neither server marker arrived, so the abort is before
+0x33099E0; with no player and no bots, most likely inside InitPlayer or AddLocalPlayerComponent. Story mode runs
+GS_Singleplay and never calls InitPlayer, so it proves nothing here. Note also that the 0x3FABB6C patch sets
+mIsRookieAIBattle (+0xE) and +0xF, so the match runs as a rookie AI battle; that may bring guide behaviour once Start
+completes. embMATCH3 keeps the managed logger on and traces the chain to name the throwing step. Later gates to
+check once Start completes: HUD and joystick via event 937, a valid spawn point, bot NavMesh matching the room map,
+match end and result submission.
+
 **Lever L1 (ranked Battle flow, later):** the live connect is `GameMatchMgr.<InternalMatchBattle>b__0` @0x314E0C4, which
 stores `PhotonServerSettings.HostType=2` (@0x314e1a4 `52800048` `mov w8,#2`) then `ConnectUsingSettings`. Patch to `mov
 w8,#3` (`52800068`) → the same flow enters offline mode itself → `GameMatchMgr::OnConnectedToMaster` @0x3144818 (needs

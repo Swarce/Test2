@@ -418,10 +418,12 @@ static const cnr_word_patch_t EARLY_WORD_PATCHES[] = {
     // HTProtect range, so it lands at tick 0, well before GameUILogic::Start.
     { "DIAG Logger::set_logEnabled: always true (expose swallowed managed exceptions)",
       0x6CC9708ULL, 0x12000028u, 0x52800028u },
-    // DIAGNOSTIC: Logger::set_filterLogType 0x6CC971C 'str w1,[x0,#0x1c]' -> 'ret', so a later
-    // BuglyManager::SetupUnityLoggerFilter cannot narrow the filter to Exception and hide PUN's LogError lines.
-    { "DIAG Logger::set_filterLogType: ignore (keep the default filter)",
-      0x6CC971CULL, 0xB9001C01u, 0xD65F03C0u },
+    // DIAGNOSTIC: Logger::set_filterLogType 0x6CC971C 'str w1,[x0,#0x1c]' -> 'str wzr,[x0,#0x1c]': any later
+    // setter call (BuglyManager::SetupUnityLoggerFilter would set Exception=4, which hides PUN's LogError lines)
+    // stores Error(0) instead, so Error and Exception still pass. Not 'ret' (review B of embMATCH3): with the
+    // filter left at Log, Bugly's OnLogMessageReceived re-logs every message through Debug.Log.
+    { "DIAG Logger::set_filterLogType: store Error (keep LogError + exceptions visible)",
+      0x6CC971CULL, 0xB9001C01u, 0xB9001C1Fu },
 };
 #define N_EARLY_WORD_PATCHES ((int)(sizeof(EARLY_WORD_PATCHES) / sizeof(EARLY_WORD_PATCHES[0])))
 
@@ -600,7 +602,7 @@ static void install_force_onaddlistener_hook(uintptr_t base) {
 // Per-target flags (embMATCH3):
 //  TF_ARMER  hitting this site (NetworkLogic::Start) arms the TF_ARM sites and resets their hit counters, so
 //            each battle start gets a fresh TRACE_MAX budget for them;
-//  TF_ARM    log only while armed (generic helpers that boot would otherwise use up);
+//  TF_ARM    log only after the first NetworkLogic::Start (never disarmed; budget reset at each Start);
 //  TF_EXC    x0 is an Il2CppException*: log its class name and message;
 //  TF_STR0   x0 is an il2cpp object, usually a String: log the text (or the class name if not a String).
 // All object reads go through process_vm_readv (safe_read), so a bad pointer only prints '?'.
@@ -636,24 +638,26 @@ static const cnr_trace_target_t TRACE_TARGETS[] = {
     { "LoadScenes::MutiplayCheatProtectEnter (stubbed)", 0x37A3254ULL, 0x52800000u, 0 },
     // embMATCH3: the battle-scene spawn chain inside NetworkLogic::Start, in call order. The last one that fires
     // before the managed exception names the failing step (il2cpp shares one throw call per function, so the
-    // helper lr alone only names the function).
+    // helper lr alone only names the function). All but SetMode (which runs before Start, in ChangeScenseTo*) are
+    // TF_ARM: several are shared with the lobby (GetCurEquippedSkin, set_team, AddOrUpdateCustomFlag), so they
+    // stay silent until a battle starts and get a fresh budget at every NetworkLogic::Start (reviews A+B).
     { "NetworkSceneInfo::SetMode",                    0x333F830ULL, 0xF81E0FFEu, 0 },
-    { "NetworkLogic::InitPlayer",                     0x3309AE4ULL, 0xD102C3FFu, 0 },
-    { "SkinConfigManager::GetCurEquippedSkin",        0x30E6A0CULL, 0xF81E0FFEu, 0 },
-    { "GameRPCManager::ModeTeamAllocate",             0x350EB0CULL, 0xD100C3FFu, 0 },
-    { "PhotonNetwork::Instantiate",                   0x2EF52E8ULL, 0xD10283FFu, TF_STR0 },
-    { "NetworkLogic::AddLocalPlayerComponent",        0x330C7F4ULL, 0xFC170FEEu, 0 },
-    { "PlayerLogic::set_team",                        0x326BC8CULL, 0xF81E0FFEu, 0 },
-    { "NetworkLogic::OnChangedWeapon",                0x330A644ULL, 0xA9BE57FEu, 0 },
-    { "NetworkLogic::LoadNavMeshScenes",              0x330A77CULL, 0xD102C3FFu, 0 },
-    { "NavMesh::AddNavMeshData",                      0x6C68CECULL, 0xA9BE57FEu, 0 },
-    { "NetworkLogic::InitAllAIPlayer",                0x330B204ULL, 0xFC1D0FE8u, 0 },
-    { "NetworkLogic::InitAIPlayer",                   0x330B2E8ULL, 0xD10203FFu, 0 },
-    { "PhotonNetwork::InstantiateSceneObject",        0x2EF58B8ULL, 0xD10303FFu, TF_STR0 },
-    { "CommonCtrl::ReqUpdateAvatarRecord",            0x3F427ACULL, 0xF81D0FFEu, 0 },
-    { "CommonCtrl::AddOrUpdateCustomFlag",            0x3F3C2B4ULL, 0xA9BE57FEu, 0 },
-    { "NetworkLogic::DelayMutiplayPlayerJoined",      0x330AED8ULL, 0xF81E0FFEu, 0 },
-    { "NetworkLogic.<DelayMutiplayPlayerJoined>::MoveNext", 0x3338AF8ULL, 0xF81E0FFEu, 0 },
+    { "NetworkLogic::InitPlayer",                     0x3309AE4ULL, 0xD102C3FFu, TF_ARM },
+    { "SkinConfigManager::GetCurEquippedSkin",        0x30E6A0CULL, 0xF81E0FFEu, TF_ARM },
+    { "GameRPCManager::ModeTeamAllocate",             0x350EB0CULL, 0xD100C3FFu, TF_ARM },
+    { "PhotonNetwork::Instantiate",                   0x2EF52E8ULL, 0xD10283FFu, TF_ARM | TF_STR0 },
+    { "NetworkLogic::AddLocalPlayerComponent",        0x330C7F4ULL, 0xFC170FEEu, TF_ARM },
+    { "PlayerLogic::set_team",                        0x326BC8CULL, 0xF81E0FFEu, TF_ARM },
+    { "NetworkLogic::OnChangedWeapon",                0x330A644ULL, 0xA9BE57FEu, TF_ARM },
+    { "NetworkLogic::LoadNavMeshScenes",              0x330A77CULL, 0xD102C3FFu, TF_ARM },
+    { "NavMesh::AddNavMeshData",                      0x6C68CECULL, 0xA9BE57FEu, TF_ARM },
+    { "NetworkLogic::InitAllAIPlayer",                0x330B204ULL, 0xFC1D0FE8u, TF_ARM },
+    { "NetworkLogic::InitAIPlayer",                   0x330B2E8ULL, 0xD10203FFu, TF_ARM },
+    { "PhotonNetwork::InstantiateSceneObject",        0x2EF58B8ULL, 0xD10303FFu, TF_ARM | TF_STR0 },
+    { "CommonCtrl::ReqUpdateAvatarRecord",            0x3F427ACULL, 0xF81D0FFEu, TF_ARM },
+    { "CommonCtrl::AddOrUpdateCustomFlag",            0x3F3C2B4ULL, 0xA9BE57FEu, TF_ARM },
+    { "NetworkLogic::DelayMutiplayPlayerJoined",      0x330AED8ULL, 0xF81E0FFEu, TF_ARM },
+    { "NetworkLogic.<DelayMutiplayPlayerJoined>::MoveNext", 0x3338AF8ULL, 0xF81E0FFEu, TF_ARM },
     // Generic sinks, armed by NetworkLogic::Start. For the three il2cpp throw helpers lr-4 is the managed
     // faulting call site. The NRE/IOOR helpers take no arguments (x0 is junk). For vm::Exception::Raise the lr
     // points inside the helper that called it, not at managed code; it also misses rethrows.
