@@ -1015,3 +1015,13 @@ no Photon UDP; failure signatures: "Can't start OFFLINE mode while connected!"; 
 timeout popup (offlineMode no-op — should no longer occur); NRE/IndexOutOfRange naming OnConnectedToMaster or
 GetSystemMapInfoListStruct (AIMapId/system-map table missing offline); OnConnectedToMaster early return
 (isChangingToMultiplayerBuild). Also test a SECOND match in the same session. — to be confirmed on a device.
+
+**embMATCH1 DEVICE RESULT (2026-12-07): FAILED — the match never starts; the game sits on the matching/searching
+screen.** Boot was clean: all five `gate:` lines applied at 0 ms (3 MatchingJoinRoom + 2 set_offlineMode), server
+ready, login/enter-world normal. During ~35 s of taps there was ZERO server traffic (no KBE base call at all, so no
+`reqMatch` utype 91; only periodic social polling) and no Unity log line except two "referenced script … is missing"
+warnings after one tap (a UI prefab load). No earlier device log contains any Photon/room Unity line either, so the
+game does not log that activity and the expected "LogError" breadcrumbs were an unverified assumption. Not yet known
+which UI path the player took (the home "Battle Now" mode menu vs the classic-lobby Match button that L2 covers).
+Diagnosis workflow wf_255b3e17-259 is tracing both flows and designing native entry-trace hooks so the next device
+run shows exactly which functions run.
