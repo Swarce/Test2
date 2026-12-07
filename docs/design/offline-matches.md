@@ -278,8 +278,25 @@ MatchingJoinRoom: …` lines at 0 ms; Match (success): LobbyManager AI-branch Cr
 AIMapId 0x21|1), OnJoinedRoom, battle scene, no CNR server traffic, 11 bots; failure signatures: the LogError above
 (peer connected), no Photon/CreateRoom lines after a Match following an earlier bot battle (offlineMode still true),
 NRE/IndexOutOfRange in `LobbyManager::OnConnectedToMaster` (AIMapId/map list missing), early return
-(isChangingToMultiplayerBuild). Review B (behaviour/risk) was interrupted by a usage limit and is being re-run before
-the APK is cut.
+(isChangingToMultiplayerBuild).
+
+**Review B (behaviour/risk) — verdict: ship_with_fixes.** No crash paths found: every failure mode degrades to the
+15 s LobbyWaitingWindow timeout and its popup. One [broken] finding: with the ConnectOfflineAsync tail-call redirected,
+nothing calls `PhotonNetwork.Disconnect()` any more, and the result-window exit leaves `offlineMode == true`; a SECOND
+Match press in the same session would then hit `set_offlineMode`'s value==isOfflineMode early return and be a silent
+no-op (15 s spinner, popup). Fix adopted — two more EARLY_WORD_PATCHES in `PhotonNetwork::set_offlineMode` @0x2EEF11C
+(both sites HTProtect-encrypted at rest; the gate thread polls the expect word, decoded by the first tick in practice):
+
+| rva | expect | word | effect |
+|---|---|---|---|
+| 0x2EEF1A4 | 54000081 (b.ne) | D503201F (nop) | drop the value==isOfflineMode early return → idempotent re-entry |
+| 0x2EEF1C8 | 360001C0 (tbz) | 1400000E (b) | skip the "Can't start OFFLINE mode while connected!" refusal → a connected peer is disconnected via the PeerState path instead |
+
+Review B's other notes, accepted as-is: Chaos/Entertainment lobby Match buttons also become offline bot matches; map is
+`AIMapId[record<3?0:1]`, not the selected map; non-deathmatch tabs with AILogic bots are unverified gameplay; rookie
+flags are forced for everyone (analytics/record-reset only). The ranked BattleWindow path (L1) and the mode-select menu
+are untouched. **embMATCH1** (loader-only on the embINF1 server) carries all five patches; status and breadcrumbs in
+`docs/STATUS.md`. To be confirmed on a device; test a SECOND match in the same session.
 
 **Lever L1 (ranked Battle flow, later):** the live connect is `GameMatchMgr.<InternalMatchBattle>b__0` @0x314E0C4, which
 stores `PhotonServerSettings.HostType=2` (@0x314e1a4 `52800048` `mov w8,#2`) then `ConnectUsingSettings`. Patch to `mov

@@ -983,3 +983,35 @@ Side-findings: a new unhandled base utype 81 (×5) = `notifySingleModeAction(int
 ping; reply alias 80 `onSingleModeActionResult`) — benign (the match played through); `reqSingleModeCashGiftbox` (82 →
 alias 81) is the single-mode reward box and WOULD be a dropped reward if opened — ids recorded in KbeEntityDef, no
 handler yet. 866 ad/analytics SDK log lines in this one run → motivation for the SDK-removal milestone (requested).
+
+**embMATCH1 (2026-12-07): offline BOT MATCH via the classic lobby's Match button (lever L2) — twice reviewed, to be
+confirmed on a device.** Loader-only on the embINF1 server (dd8e03ea…); loader 8ea26bdd…. Five EARLY_WORD_PATCHES,
+every word independently verified against the decrypted dump. In `LobbyMatchCtrl::MatchingJoinRoom` @0x3FAB9D8:
+(1) 0x3FABE70 17C6D4C6→17D92CDC — the fragile tail-call to `LobbyManager::ConnectOfflineAsync` (NRE if already
+offline / hangs if the peer is Disconnected) now goes to `BattleBtnControl::MatchingAIBattle`, same end state (AI flags +
+Photon gameVersion + set_offlineMode(true)) from any peer state; (2) 0x3FABB60 540018A1→NOP — drop the gamemode==
+KillingCompetition gate so every lobby tab takes the AI path (room mode = the selected tab's mSearchGameModeTag);
+(3) 0x3FABB6C 360001C0→1400000E — always take the AI branch (mIsAIBattle regardless of level/record). In
+`PhotonNetwork::set_offlineMode` @0x2EEF11C: (4) 0x2EEF1A4 54000081→NOP — drop the value==isOfflineMode early return;
+(5) 0x2EEF1C8 360001C0→1400000E — skip the get_connected refusal. (4)+(5) fix the one regression both reviewers found:
+without ConnectOfflineAsync's Disconnect(), a SECOND Match in a session would be a silent no-op (15 s spinner, popup)
+because the result-window exit leaves offlineMode true; now re-entry follows the fresh-session path, and a genuinely
+connected peer is disconnected instead of refused. Why this differs from the failed embDBG3: the launch runs from the
+REAL context — the classic lobby, where LobbyManager is an active MonoBehaviour that receives the synchronous
+OnConnectedToMaster → mIsAIBattle branch → CreateRoom(12,…,mSearchGameModeTag,AIMapId[record<3?0:1]) →
+CreateRoomAddShadowFileFinshed (sync, system map) → PhotonNetwork.CreateRoom → local offline room → OnJoinedRoom →
+battle scene → NetworkLogic spawns 11 AILogic bots. No server dependency; mode-select menu and the ranked BattleWindow
+path untouched. Reviews (wf_6f0e02c9-3ea): A correctness/encoding/control-flow = ship_with_fixes (stack balanced at the
+redirected tail-call, no stale-register fall-through, atomic concurrent-safe stores; MatchingJoinRoom sites cleartext at
+rest → apply at tick 0; set_offlineMode sites encrypted at rest → gate polls, decoded by first tick in practice);
+B behaviour/risk = ship_with_fixes (no crash paths; every failure degrades to the 15 s LobbyWaitingWindow timeout +
+popup). Known/accepted: Chaos/Entertainment lobby Match buttons also become offline bot matches; map = AIMapId, not the
+selected map; non-deathmatch tabs with AILogic bots are UNVERIFIED gameplay (deathmatch is the shipped bot mode); rookie
+flags set for everyone (analytics/record-reset only). apksigner PASS, cert bfa12fc0…c43928. Expected: classic lobby →
+Match → a bot match loads. Device breadcrumbs — boot: five `gate: … after 0 ms` lines (3 MatchingJoinRoom + 2
+set_offlineMode; a word-mismatch/"NOT applied" line = stop); Match (success): LobbyManager OnConnectedToMaster LogError →
+second LobbyWaitingCtrl::Enter/CreateRoom with NO UgcService::AddShadowFile HTTP → OnJoinedRoom LogError → battle scene,
+no Photon UDP; failure signatures: "Can't start OFFLINE mode while connected!"; only the Match LogError then the 15 s
+timeout popup (offlineMode no-op — should no longer occur); NRE/IndexOutOfRange naming OnConnectedToMaster or
+GetSystemMapInfoListStruct (AIMapId/system-map table missing offline); OnConnectedToMaster early return
+(isChangingToMultiplayerBuild). Also test a SECOND match in the same session. — to be confirmed on a device.

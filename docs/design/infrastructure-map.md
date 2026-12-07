@@ -158,7 +158,8 @@ equip) is handled and device-confirmed; the whole `/api` surface is non-blocking
 
 Progress (2026-12-07, embINF1): **#7 done** (129/130 fallback-served V1 endpoints explicit + schema-verified, table
 embedded in the server — the on-device server previously had none); **#2 implemented** (single/story mode via one KBE
-reply; to be confirmed on a device). **#1 in progress**: the mode-select → match runtime connect chokepoint is being
-traced (the static lever failed on device; see offline-matches.md). The full Avatar alias table is in hand
+reply; to be confirmed on a device). **#1 built (embMATCH1, lever L2)**: `LobbyMatchCtrl::MatchingJoinRoom` is redirected to
+the AI/offline branch for every lobby tab plus two `set_offlineMode` re-entry fixes; twice reviewed, to be confirmed on a
+device (see offline-matches.md). The full Avatar alias table is in hand
 (`kbe-extract/cnr-entitydef.json`), so #3 (match callbacks) and any other KBE handler need no new device run. Next:
 finish #1, then the verify set (#5), then content/feature work (#8–#12).

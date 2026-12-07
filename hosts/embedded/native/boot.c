@@ -357,6 +357,26 @@ static const cnr_word_patch_t EARLY_WORD_PATCHES[] = {
       0x3FABB60ULL, 0x540018A1u, 0xD503201Fu },
     { "LobbyMatchCtrl::MatchingJoinRoom: always take the AI branch (set mIsAIBattle regardless of level/record)",
       0x3FABB6CULL, 0x360001C0u, 0x1400000Eu },
+    // Companion fixes from the L2 reviews (wf_6f0e02c9-3ea, both reviewers). PhotonNetwork::set_offlineMode(Boolean)
+    // @0x2EEF11C (a) early-returns when value == isOfflineMode (0x2eef19c ldrb [statics+0x61]; cmp; 0x2eef1a4 b.ne;
+    // ret) and (b) refuses with LogError("Can't start OFFLINE mode while connected!") when get_connected() is true
+    // (0x2eef1c4 bl; 0x2eef1c8 tbz w0,#0 -> 0x2eef200 = proceed). Stock ConnectOfflineAsync avoided both by
+    // Disconnect()-ing first; our redirect to MatchingAIBattle skips that, so after one offline bot battle (the result-
+    // window exit only LeaveRoom()s and leaves isOfflineMode true) the SECOND Match press would be a silent no-op: a 15 s
+    // spinner until LobbyWaitingWindow's timeout calls Disconnect() (which resets it) and shows an error popup; the third
+    // press works. Making set_offlineMode(true) idempotent and non-refusing turns re-entry into the fresh-session path:
+    // past the compare and the refusal -> PeerState!=Disconnected ? networkingPeer.Disconnect() : skip -> strb 1 [+0x61]
+    // -> ChangeLocalID(-1) -> SendMonoMessage(OnConnectedToMaster). (b) also covers a genuinely connected peer: the
+    // existing PeerState branch disconnects it exactly as PUN does for a connecting one. Accepted side effect: the one
+    // unconditional set_offlineMode(false) caller (MutiplayWindow BackBtnClick) now also runs the tail when already
+    // false — harmless with a never-connected peer. Both sites are HTProtect-ENCRYPTED at rest (expects are the decoded
+    // words; the gate thread polls — HTProtect has decoded by the gate's first tick in practice, cf. the encrypted
+    // QueryAndroidPackState entry logging "after 0 ms"). To confirm on device: CreateRoom's offline guard
+    // (offlineModeRoom must be null after LeaveRoom) on the second match.
+    { "PhotonNetwork::set_offlineMode: drop the value==isOfflineMode early return (idempotent re-entry)",
+      0x2EEF1A4ULL, 0x54000081u, 0xD503201Fu },
+    { "PhotonNetwork::set_offlineMode: skip the get_connected refusal (let the PeerState path disconnect)",
+      0x2EEF1C8ULL, 0x360001C0u, 0x1400000Eu },
 };
 #define N_EARLY_WORD_PATCHES ((int)(sizeof(EARLY_WORD_PATCHES) / sizeof(EARLY_WORD_PATCHES[0])))
 
