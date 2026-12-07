@@ -751,3 +751,15 @@ embINV9 adds a second capture hook at the DISPATCH site (0x3FE2FE4, movz w0,#0x5
 (=> delivery/subscription fault in WarehouseWindow); if it stays null while entry fired, DisplayWeapons throws
 before dispatch (=> fix inside DisplayWeapons' All-case grade-grouping 0x3FE2B04). Generic hook installer;
 encodings capstone-verified. Loader-only; apksigner PASS, cert bfa12fc0…c43928. Diagnostic build.
+
+**embINV10 (2026-12-07): dispatch REACHED with count=18 — isolate subscription vs handler.** embINV9 device log:
+`wh-dispatch list=... count=18` (14 for Rifle, 0 for Machine) — so DisplayWeapons raises the 0x5A6 broadcast with
+the correct list. Still empty grid + "Count: ???", no exception. EventCenter dispatch works (store renders via its
+own 0x56A), and WarehouseWindow::OnAddListener DOES register 0x5A6 (mov w0,#0x5a6 @0x454FA78). The broadcast
+helper 0x485E288 calls OnBroadcasting(id) then `cbz x0` skips when no listener list exists. So the remaining fork:
+the 0x5A6 listener is registered (=> fault inside OnRefreshList_Weapon) vs NOT registered at broadcast time
+(OnAddListener/OnEnable didn't run for the open window => subscription bug). embINV10 adds a 3rd capture hook on
+OnRefreshList_Weapon at 0x4553D5C (one past the prologue adrp; all 4 words position-independent — the trampoline
+mmaps >4GB from libil2cpp so an adrp could not be relocated there). New diag `wh-handler`: INVOKED => handler-side
+fix; NOT invoked while wh-dispatch set => subscription fix. Added reloc_word (adrp fixup, currently a no-op since
+all hook sites are PI). Loader-only; apksigner PASS, cert bfa12fc0…c43928. Diagnostic build.

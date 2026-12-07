@@ -369,8 +369,25 @@ static int read_ptr(uintptr_t addr, uintptr_t *out) {
 static volatile uintptr_t g_wh_ctrl;          // DisplayWeapons ENTRY: 'this' (x0) — proves the method runs
 static volatile uintptr_t g_wh_disp_list;     // DisplayWeapons DISPATCH (0x3FE2FE4): broadcast list (x19) — proves
                                               // the 0x5A6 event is actually raised (vs a silent throw in phase-2)
+static volatile uintptr_t g_wh_window;        // OnRefreshList_Weapon ENTRY: window 'this' (x0) — proves the 0x5A6
+                                              // listener is actually invoked (vs no listener registered)
 #define WH_DISPLAYWEAPONS_RVA 0x3FE25CCULL
 #define WH_DISPATCH_RVA       0x3FE2FE4ULL
+#define WH_ONREFRESH_RVA      0x4553D5CULL  // one past the prologue adrp (all 4 words here are position-independent)
+// Relocate one instruction word from oldpc to newpc, fixing up a PC-relative ADRP (the only PC-relative form in
+// the prologues we hook). Non-ADRP words are position-independent and copied as-is.
+static uint32_t reloc_word(uint32_t w, uintptr_t oldpc, uintptr_t newpc) {
+    if ((w & 0x9F000000u) == 0x90000000u) { // ADRP
+        int64_t immlo = (w >> 29) & 3, immhi = (w >> 5) & 0x7FFFF;
+        int64_t imm = (immhi << 2) | immlo;
+        if (imm & (1LL << 20)) imm -= (1LL << 21); // sign-extend 21 bits
+        uintptr_t target = (oldpc & ~0xFFFULL) + ((uintptr_t)imm << 12);
+        int64_t nimm = (int64_t)((target >> 12)) - (int64_t)((newpc & ~0xFFFULL) >> 12);
+        uint32_t nlo = (uint32_t)(nimm & 3), nhi = (uint32_t)((nimm >> 2) & 0x7FFFF);
+        return (w & 0x9F00001Fu) | (nlo << 29) | (nhi << 5);
+    }
+    return w;
+}
 // Generic entry/point capture hook: at `site_rva` (4 position-independent words), stash register `src` into
 // `*gp`, run the 4 original words, return to site+16. `str_insn` is `str x<src>,[x17]` pre-encoded. `expect0`
 // is the decoded first word (0 = don't check). Patched at the boot settle window, before any UI call.
@@ -387,7 +404,9 @@ static void install_capture_hook(uintptr_t base, uintptr_t site_rva, uint32_t ex
     uintptr_t ret = site + 16, gptr = (uintptr_t)gp;
     tr[0] = 0x58000151u;            // ldr x17, #0x28  -> gptr (slots 10/11)
     tr[1] = str_insn;               // str x<src>, [x17]
-    tr[2] = orig[0]; tr[3] = orig[1]; tr[4] = orig[2]; tr[5] = orig[3];
+    // Relocate the 4 original words (slots 2..5), fixing up any PC-relative ADRP for its new location.
+    for (int i = 0; i < 4; i++)
+        tr[2 + i] = reloc_word(orig[i], site + 4 * i, (uintptr_t)&tr[2 + i]);
     tr[6] = 0x58000051u;            // ldr x17, #8     -> ret (slots 8/9)
     tr[7] = 0xD61F0220u;            // br x17
     memcpy(&tr[8], &ret, 8);
@@ -408,6 +427,12 @@ static void install_capture_hooks(uintptr_t base) {
     // = 0x5280B4C0. If this global is set after opening the inventory, the 0x5A6 event IS raised (phase-2 did not
     // throw); if it stays null while entry fired, DisplayWeapons returns before dispatch (silent phase-2 throw).
     install_capture_hook(base, WH_DISPATCH_RVA, 0x5280B4C0u, 0xF9000233u, &g_wh_disp_list, "dispatch");
+    // Handler: WarehouseWindow::OnRefreshList_Weapon(this, PropsType, list). Hook one word past its prologue adrp
+    // (0x4553D5C, ldrb w8,[x22,#0xf49]) where x0 is still 'this' and the 4 words are position-independent. If
+    // g_wh_window is set after opening the inventory, the 0x5A6 listener IS invoked (=> fault is inside the
+    // handler); if it stays null while g_wh_disp_list is set, the broadcast found NO listener (OnAddListener/
+    // OnEnable didn't register for the open window) => fix is the subscription, not DisplayWeapons.
+    install_capture_hook(base, WH_ONREFRESH_RVA, 0x397D26C8u, 0xF9000220u, &g_wh_window, "handler");
 }
 
 // --- inventory diagnostic (read-only): why is the warehouse empty? ---------------------------------
@@ -485,6 +510,11 @@ static void *diag_thread(void *_unused) {
         uintptr_t dl = g_wh_disp_list; uint32_t dcount = 0xFFFFFFFF;
         if (dl) { read_word(dl + 0x18, &dcount); LOGI("DIAG wh-dispatch list=%p count=%d (tick %d)", (void *)dl, (int)dcount, tick); }
         else { LOGI("DIAG wh-dispatch: 0x5A6 broadcast NOT reached yet (tick %d)", tick); }
+        // (E) HANDLER invoked? g_wh_window set by the OnRefreshList_Weapon hook. set => the 0x5A6 listener fires
+        // (fault inside the handler); null while dispatch set => broadcast found no listener (subscription bug).
+        uintptr_t win = g_wh_window;
+        if (win) LOGI("DIAG wh-handler=%p OnRefreshList_Weapon INVOKED (tick %d)", (void *)win, tick);
+        else LOGI("DIAG wh-handler: OnRefreshList_Weapon NOT invoked yet (tick %d)", tick);
     }
     LOGI("DIAG: done (owned_logged=%d cat_logged=%d)", owned_logged, cat_logged);
     return 0;
