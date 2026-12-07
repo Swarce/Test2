@@ -506,6 +506,21 @@ public sealed class KbeListener : IAsyncDisposable
                             Log.Info("kbe", $"<- reqBuyLimitedPurchase(id={itemId}) -> result=200 granted");
                             break;
                         }
+                        case AvatarDef.Req.ReqLoadSingleGame:
+                        {
+                            // Single/story mode (offline-matches P1b). SingleplayModeWindow's difficulty buttons call
+                            // reqLoadSingleGame(useRecord, level); the client then WAITS on onLoadSingleGameResult and,
+                            // on success==200, sets the jump map and fires eGameEvent_IntoSingleplay -> loads the fully
+                            // LOCAL PvE scene (GS_Singleplay, no Photon, no server). Device logs showed this request
+                            // (utype 80) arriving and being dropped as unhandled, so single mode silently never started.
+                            // One echoing success reply is the whole handshake. Ids from the runtime EntityDef extraction.
+                            byte useRecord = r.U8();
+                            int level = r.I32();
+                            var rw = new KbeWriter(); rw.I32(AvatarDef.SuccessCode); rw.U8(useRecord); rw.I32(level);
+                            await SendResult(conn, s, eid, AvatarDef.Method_onLoadSingleGameResult, rw);
+                            Log.Info("kbe", $"<- reqLoadSingleGame(useRecord={useRecord}, level={level}) -> onLoadSingleGameResult(200) [single/story mode -> local scene]");
+                            break;
+                        }
                         case AvatarDef.Req.ReqCommonRequest:
                         {
                             // Generic request channel (reqCommonRequest): a CommonRequest{CallId, Method, Content}

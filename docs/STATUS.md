@@ -947,3 +947,32 @@ accept-and-drop, none blocks. Prioritized 12-item gap list in the doc. KEY LINK 
 match lobby managers attempt a LIVE Photon connect (hang on OnConnectedToMaster) — fix is `offlineMode` + intent at
 those entry points; and single/story mode is a ONE-reply server-controlled path (`reqLoadSingleGame` →
 `onLoadSingleGameResult`, local scene) once its reply alias is recovered — the cleanest offline-match win.
+
+**embINF1 (2026-12-07): infra gaps #2 + #1b — schema-verified endpoint table embedded in the server; single/story
+mode via KBE.** Server-only build on the known-good embEQ4/embDBG4 loader (unchanged, 66a163e3…).
+(#2) Root cause of the old 97-entry table: `svcmap.txt` was STALE (an older `svcmap()` wrote a garbage calls column on
+116 of 238 lines, so `endpoints()` kept 23). Regenerated with the current generator (needed
+`out/game/{libil2cpp.so,global-metadata.dat}`, symlinked to `rbuild/game`); `endpoints()` gained a schema-verified
+naming-convention fallback (`{Method}Response|Res` in the service's protocol namespace, written only if the type exists
+in the rebuilt schema) for the ~120 generic `CallRemoteService<TReq,TRes>` overloads whose signatures show only a `!!1>`
+placeholder. Result: 129 entries = 97 typed (exact parity with the old table) + 34 convention, 0 conflicts; of 130
+unique V1 fallback-routable endpoints only `account/ReqLogin` is absent — it has a typed handler and never uses the
+table, so every fallback-served endpoint is now explicit. UGC's ~80 methods are NetworkV2 `Call` (bypass
+FrontendService; not this table; `svcmap()` does not capture `V2.Call` yet). The in-APK server previously had NO table
+on device (it loads `{DataDir}|{BaseDirectory}/content/endpoints.json`; neither exists there) and ran on pure naming
+convention; the table now ships as an `EmbeddedResource` in `Cnr.Services` (conditional on the generated file,
+`-p:CnrEndpointsJson=…`, wired into build-srv.sh) and `GameServer.LoadEmbeddedEndpointTable` loads it first (files
+still add/override; `ResponseNames.Add` is last-wins). Verified in the NativeAOT image (table strings present); device
+breadcrumb `endpoint table: 129 entries from embedded resource` at startup.
+(#1b) The complete Avatar alias table from the 2026-12-05 runtime extraction is in scratchpad
+(`kbe-extract/cnr-entitydef.json`), so no new device run is needed for any KBE handler. `reqLoadSingleGame` = base
+utype 80 (uint8 useRecord, int32 level) — the embEQ3 log's `utype=80 (unhandled) len=11` WAS single mode being
+dropped; `onLoadSingleGameResult` = alias 39 (int32 success, uint8, int32). KbeListener now echoes success=200; on 200
+the client fires `eGameEvent_IntoSingleplay` → `GS_Singleplay`, a fully local PvE scene — zero Photon, zero native
+change. Match ids recorded (reqMatch 91, reqCancelMatch 95, notifyLeaveMatchBattle 96; onReqMatchResult 64,
+onMatchResult 41, onMatchBattleResult 40) but reqMatch is deliberately NOT success-answered (it would trigger a LIVE
+Photon connect = hang) pending the P1a runtime-chokepoint trace (in flight).
+Tests: 3 new — single-mode byte-exact reply (alias 39, 200 + echo), endpoint-table file load, embedded-table load
+(skips when not embedded) — 99 total, 97 pass, 2 env-gated. libcnrsrv.so dd8e03ea… (handler + table literals
+confirmed in-image via UTF-16/UTF-8 grep). apksigner PASS, cert bfa12fc0…c43928. Expected: Single mode → pick a
+difficulty → the local match loads; lobby/store/inventory unchanged — to be confirmed on a device.

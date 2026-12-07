@@ -81,6 +81,24 @@ public static class AvatarDef
     /// a PropsType (Weapon=4); data is a bare EquippedList that replaces the equipped list for that type. Alias 30.</summary>
     public const byte Method_onEquippedListChanged = 30;
 
+    // Recovered from the runtime EntityDef extraction (scratchpad kbe-extract/cnr-entitydef.json, 2026-12-05):
+    // these are the client's BAKED uint8 aliases (id_the_server_sends). Sending an alias the client does not know
+    // makes it throw KeyNotFoundException and break its receive loop, so only extracted ids are ever used.
+    /// <summary>onLoadSingleGameResult(int32 success, uint8 useRecord, int32 difficulty) — utype 179. Reply to
+    /// reqLoadSingleGame; success==200 makes SingleplayModeWindow set the jump map and fire eGameEvent_IntoSingleplay,
+    /// i.e. load the fully LOCAL single/story PvE scene (GS_Singleplay). The cleanest offline-match path: no Photon.</summary>
+    public const byte Method_onLoadSingleGameResult = 39;
+    /// <summary>onReqMatchResult(int32 success, uint64 nextMatchTime) — utype 188. Ack of reqMatch (closes the
+    /// requesting spinner; BattleMatchingCtrl shows "matching" on success). NOT answered with success yet: the client
+    /// would then run JoinMathBattle -> a LIVE Photon connect, which hangs offline (see docs/design/offline-matches.md).</summary>
+    public const byte Method_onReqMatchResult = 64;
+    /// <summary>onMatchResult(int32 success, int32 region, uint64 gameId) — utype 189. success==200 => client joins
+    /// the Photon room `gameId`. Same caveat as onReqMatchResult.</summary>
+    public const byte Method_onMatchResult = 41;
+    /// <summary>onMatchBattleResult(int32, uint64, int32, int32, uint32, int32, uint8) — utype 190. END-of-match
+    /// rewards (coins/exp/rank/score/doubleReward...), not a start signal.</summary>
+    public const byte Method_onMatchBattleResult = 40;
+
     /// <summary>The real server's "avatar is not in any guild" result code for onEnterGuildResult.</summary>
     public const int GuildNotInAnyResult = -105;
 
@@ -102,6 +120,11 @@ public static class AvatarDef
         public const ushort BuyLimitedPurchase = 88;  // (uint32 id)
         public const ushort BuySpecialStoreItem = 124; // (uint32 id, uint8)
         public const ushort ReqCommonRequest   = 126; // (blob CommonRequest) — generic request RPC (equip/unequip)
+        // Recovered from the runtime EntityDef extraction (kbe-extract/cnr-entitydef.json): base-method utypes.
+        public const ushort ReqLoadSingleGame  = 80;  // (uint8 useRecord, int32 level) — single/story mode entry; HANDLED
+        public const ushort ReqMatch           = 91;  // (int32 region, uint32 mode, int32, unicode version) — online matchmaking
+        public const ushort ReqCancelMatch     = 95;  // () — no reply callback
+        public const ushort NotifyLeaveMatchBattle = 96; // () — no reply callback
     }
 
     /// <summary>

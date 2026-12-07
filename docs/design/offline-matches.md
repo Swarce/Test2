@@ -191,3 +191,31 @@ runtime_invoke). That is the tool for approach (b). Its implementation is in git
 6e8b2c6); it was removed from the shipped loader (embDBG4) only because the AIBattleTest menu it drove was a dead
 end for launching. embDBG4 reverts both the dbgmenu and the OnBattleBtnClick patch — loader byte-identical to the
 known-good embEQ4 (inventory fix + slot fix), mode menu intact.
+
+## P1b implemented: single/story mode via KBE (one server reply, no native patching)
+
+The backend inventory (wf_5417f09e-c58) flagged single mode as a likely MISSING KBE path. The runtime EntityDef
+extraction output from 2026-12-05 is in scratchpad (`kbe-extract/cnr-entitydef.json`, the full Avatar table with
+`id_the_server_sends`), so the ids are known without a new device run:
+
+| method | direction | id | args |
+|---|---|---|---|
+| `reqLoadSingleGame` | client→server | base utype **80** | `uint8 useRecord, int32 level` |
+| `onLoadSingleGameResult` | server→client | alias **39** (utype 179) | `int32 success, uint8 useRecord, int32 difficulty` |
+| `reqMatch` | client→server | utype 91 | `int32 region, uint32 mode, int32, unicode version` |
+| `reqCancelMatch` / `notifyLeaveMatchBattle` | client→server | utype 95 / 96 | none (no reply callbacks) |
+| `onReqMatchResult` | server→client | alias 64 (utype 188) | `int32 success, uint64 nextMatchTime` |
+| `onMatchResult` | server→client | alias 41 (utype 189) | `int32 success, int32 region, uint64 gameId` |
+| `onMatchBattleResult` | server→client | alias 40 (utype 190) | 7 args (end-of-match rewards) |
+
+This also explains a line in the embEQ3 device log — `Base::onRemoteMethodCall utype=80 (unhandled) len=11
+hex=0100000050000001000000` — that WAS `reqLoadSingleGame(useRecord=1, level=0)`: the player had entered single
+mode and we silently dropped it, so the local PvE scene never loaded. `KbeListener` now answers it with
+`onLoadSingleGameResult(200, useRecord, level)` (echo); on 200 `SingleplayModeWindow::OnLoadSingleGameResult`
+@0x450EED4 sets the jump map and fires `eGameEvent_IntoSingleplay` → `GS_Singleplay`, a fully local scene with
+client-side `SingleEnemyLogic` PvE. Byte-exact unit test added. This is the cleanest offline-match win: zero
+Photon, zero native change. Expected: picking a difficulty in Single mode loads the match — to be confirmed on a device.
+
+`reqMatch` is deliberately still NOT answered with success: on `onMatchResult(200)` the client runs
+`JoinMathBattle → GameMatchMgr::MatchBattle → a LIVE Photon connect`, which hangs offline. The match ids are
+recorded so the bot-match (P1a) lever can use them once the runtime connect chokepoint is mapped.

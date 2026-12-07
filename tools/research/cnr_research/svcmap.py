@@ -2,8 +2,13 @@
 
 svcmap: for each Riovox.Network.Service.*Service method, the string literals it loads and the call helper used.
 endpoints: turns that into build/research/endpoints.json ({Service, Method, Request, Response}) for the server.
-An entry is only written when the response type comes from the method's own callback signature and exists in the
-rebuilt schema, so a wrong guess cannot make the server answer with the wrong type.
+An entry's response type comes from the method's own callback signature when it is concrete, else from the
+naming convention ({Method}Response / {Method}Res in the service's Riovox.Protocol.<Service>.Client namespace).
+Either way it is only written when that type EXISTS in the rebuilt schema, so a wrong guess can never make the
+server answer with the wrong type. (The generic CallRemoteService<TReq,TRes> overloads show only a `!!1>`
+placeholder in their signature, which is why ~120 of the ~217 /api methods were missing from the table before the
+convention fallback; the server applied the same convention at runtime, but an explicit, schema-verified table no
+longer depends on naming luck.)
 """
 import json
 import re
@@ -67,10 +72,25 @@ def csharp_index(fds):
     return index
 
 
+def convention_response(index, svc, method):
+    """Response type for a method whose callback type is only a generic placeholder: {Method}Response / {Method}Res
+    in the service's Riovox.Protocol.<Service>.Client namespace (the same convention the server applies at runtime).
+    Returned only if that type EXISTS in the rebuilt schema. If the service namespace does not hold it but exactly
+    one Riovox.Protocol.*.Client type matches by name (a shared/common namespace), that one is used. Otherwise None:
+    never a guess that is absent from the schema."""
+    ns = 'Riovox.Protocol.' + ''.join(p[:1].upper() + p[1:] for p in svc.split('-')) + '.Client.'
+    for suffix in ('Response', 'Res'):
+        if ns + method + suffix in index:
+            return index[ns + method + suffix]
+    pat = re.compile(r'Riovox\.Protocol\.[A-Za-z0-9]+\.Client\.' + re.escape(method) + r'(Response|Res)')
+    hits = {index[k] for k in index if pat.fullmatch(k)}
+    return hits.pop() if len(hits) == 1 else None
+
+
 def endpoints(_args):
     fds = descriptor_pb2.FileDescriptorSet.FromString(open(paths.need(paths.PROTOS, 'protos'), 'rb').read())
     index = csharp_index(fds)
-    table, conflicts = {}, set()
+    table, conflicts, counts = {}, set(), {'typed': 0, 'convention': 0}
     for line in open(paths.need(paths.SVCMAP, 'svcmap')):
         name, calls, short = line.rstrip('\n').split('\t')
         if 'CallRemoteService' not in calls:
@@ -79,20 +99,27 @@ def endpoints(_args):
         svc = service_name(cls)
         literals = eval(short, {'__builtins__': {}})  # a Python list literal written by svcmap
         method = next((x for x in literals if re.fullmatch(r'[A-Z][A-Za-z0-9]+', x)), None)
+        if not method:
+            continue
         cb = re.search(r'Action`2<[^,>]*ErrorCode, ([A-Za-z0-9_.+]+)>', name)
-        if not method or not cb or cb.group(1) not in index:
+        if cb and cb.group(1) in index:
+            resp, how = index[cb.group(1)], 'typed'            # the method's own concrete callback: authoritative
+        else:
+            resp, how = convention_response(index, svc, method), 'convention'
+        if not resp:
             continue
         key = (svc, method)
-        resp = index[cb.group(1)]
         if key in table and table[key] != resp:
             conflicts.add(key)
         table[key] = resp
+        counts[how] += 1
     for k in conflicts:
         del table[k]
     unknown = sorted({s for s, _ in table} - KNOWN_SERVICES)
     entries = [{'Service': s, 'Method': m, 'Request': '', 'Response': r} for (s, m), r in sorted(table.items())]
     with open(paths.ENDPOINTS, 'w') as f:
         json.dump(entries, f, indent=1)
-    print(f'{len(entries)} endpoints ({len(conflicts)} conflicting dropped) -> {paths.ENDPOINTS}')
+    print(f'{len(entries)} endpoints ({counts["typed"]} from typed callbacks, {counts["convention"]} from the '
+          f'schema-verified naming convention; {len(conflicts)} conflicting dropped) -> {paths.ENDPOINTS}')
     if unknown:
         print('warning: service names not in the known list:', ', '.join(unknown))

@@ -151,6 +151,39 @@ public sealed class KbeHandshakeTests
     }
 
     [Fact]
+    public async Task Single_mode_entry_is_answered_so_the_client_loads_the_local_scene()
+    {
+        KbeListener.GuildInitDelayMs = 60_000; // keep the delayed guild-init push out of this test's frames
+        await using var kbe = new KbeListener(new AccountStore(TestData.TempDir(), new SystemClock()));
+        int port = kbe.Start("127.0.0.1", 0);
+        using var c = new TcpClient();
+        await c.ConnectAsync("127.0.0.1", port);
+        var s = c.GetStream();
+        await SendVar(s, KbeMsg.Baseapp_hello, b => { b.Str("1.1.10"); b.Str("0.1.0"); b.Blob(Array.Empty<byte>()); });
+        await ReadVar(s);                                   // onHelloCB
+        await SendVar(s, KbeMsg.Baseapp_loginBaseapp, b => { b.Str("Riovox"); b.Str(""); });
+        for (int i = 0; i < 4; i++) await ReadVar(s);       // proxies, propertys, enterWorld, onConnectInitSuccessNew
+        const int eid = 1;
+
+        // reqLoadSingleGame(uint8 useRecord, int32 level) [base utype 80] -> onLoadSingleGameResult(200, useRecord,
+        // level) [client alias 39]. This is the ENTIRE single/story-mode handshake: on 200 the client sets the jump
+        // map and loads the fully local PvE scene. Ids come from the runtime EntityDef extraction; device logs had
+        // shown utype 80 arriving and being dropped as unhandled, which is why single mode silently never started.
+        await SendVar(s, KbeMsg.Base_onRemoteMethodCall, b =>
+        {
+            b.I32(eid); b.U16(AvatarDef.Req.ReqLoadSingleGame); b.U8(1); b.I32(2);
+        });
+        var (id, r) = await ReadVar(s);
+        Assert.Equal(KbeMsg.Client_onRemoteMethodCall, id);
+        Assert.Equal(eid, r.I32());
+        Assert.Equal(AvatarDef.Method_onLoadSingleGameResult, r.U8()); // alias 39
+        Assert.Equal(AvatarDef.SuccessCode, r.I32());                  // 200
+        Assert.Equal((byte)1, r.U8());                                  // useRecord echoed
+        Assert.Equal(2, r.I32());                                       // level/difficulty echoed
+        Assert.Equal(r.End, r.Pos);
+    }
+
+    [Fact]
     public async Task Store_buys_are_answered_with_success_so_the_client_grants_offline()
     {
         KbeListener.GuildInitDelayMs = 60_000; // keep the delayed guild-init push out of this test's frames

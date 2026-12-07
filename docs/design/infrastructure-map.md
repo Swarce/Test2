@@ -83,11 +83,14 @@ customization, weapon/armor progression/forge, events/rewards, chat `sendMessage
 **single-mode (`reqLoadSingleGame` → `onLoadSingleGameResult`)**. Device logs have shown `utype=5` (version report),
 `utype=80`, and `UpdateCollectItemRequest`/`OperateUserFlagsRequest` CommonRequests as unhandled.
 
-**The hard constraint:** alias/utype ids are HTProtect-encrypted and known ONLY for the handled subset (recovered by the
-2026-12-05 runtime frida-il2cpp extraction, task #13). A client→server utype is *observable* (we log it when the client
-sends it), but a server→client **reply alias must be recovered first** — guessing one makes the client throw
-`KeyNotFoundException` and break its receive loop (strictly worse than silence). Any new KBE handler = recover its ids
-first (extend the runtime extraction, or capture the real server's bytes).
+**The constraint, corrected (2026-12-07):** alias/utype ids are HTProtect-encrypted in the static binary, so guessing one
+is forbidden — an unknown alias makes the client throw `KeyNotFoundException` and break its receive loop (strictly worse
+than silence). BUT the ids are NOT limited to the handled subset: the 2026-12-05 runtime extraction (task #13,
+`tools/frida` + `scratchpad/frida/entitydef`) wrote the **complete** Avatar table — every client property and every
+remote method with `id_the_server_sends`, utype, aliasID and argument `DATATYPE_*`s — to
+`scratchpad/kbe-extract/cnr-entitydef.json` (copy under `dldump/cnr-output/`). Any new KBE handler = look its ids up
+there (no new device run), then implement + byte-exact test. Only `KbeEntityDef.cs` had been transcribed from it so
+far.
 
 ## Prioritized gap list (the server backlog)
 
@@ -99,10 +102,11 @@ Ordered by "blocks or breaks the core offline loop" first, then feature value. �
    "nothing happens" seen on device. Fix = make those entry points go `offlineMode=true` + the AI-battle intent before
    Create/Join. The confirmed offline call sites to model: `LobbyManager.<ConnectOfflineAsync>` @0x3161cc0,
    `MatchingAIBattle` @0x35F7344, `MutiplayWindow` back-out. (Do NOT hijack `OnBattleBtnClick` — it owns the mode menu.)
-2. **✱ Single/story mode via KBE (`reqLoadSingleGame`→`onLoadSingleGameResult`).** A ONE-reply, server-controlled
-   path into a fully local PvE scene (`GS_Singleplay=7`, zero Photon). Likely MISSING and blocking that loop. Needs the
-   `onLoadSingleGameResult` reply alias recovered (the request utype we'll see in the log the moment it fires). Cleanest
-   offline-match win available — no native patching.
+2. **✱ Single/story mode via KBE — IMPLEMENTED (embINF1, to be confirmed on a device).** `reqLoadSingleGame` = base
+   utype **80** (`uint8 useRecord, int32 level`) → `onLoadSingleGameResult` = alias **39** (`int32 success, uint8, int32`),
+   both from the extraction JSON. The embEQ3 device log's `utype=80 (unhandled)` was this request being dropped.
+   `KbeListener` now echoes `success=200`; the client then fires `eGameEvent_IntoSingleplay` → `GS_Singleplay`, a fully
+   local PvE scene (zero Photon, zero native patching). Byte-exact test added. See docs/design/offline-matches.md.
 3. **KBE MatchService callbacks unmodelled** (`onReqMatchResult`/`onMatchResult`/`onMatchBattleResult`/
    `notifyLeaveMatchBattle`). Needed if any match entry/exit WAITS on them (end-of-match result/rewards screen is the
    known risk). Ids must be recovered first.
@@ -117,8 +121,20 @@ Ordered by "blocks or breaks the core offline loop" first, then feature value. �
 6. **`ff_late` (Play Asset Delivery)** — only asset not resolved offline; native, not servable. Real fix is build-time:
    repoint the 53 `ff_late` bundle ids in the Addressables catalog to in-APK, or a PAD local-testing pack. Gates the
    ff_late-locked content/modes.
-7. **Regenerate `endpoints.json` to all ~217 endpoints** (today 97/217; ugc/recall/push/pay/dun-163 absent and surviving
-   on naming luck). Cheap robustness: one oddly-named request type can currently 500 the client.
+7. **Endpoint table — DONE (embINF1).** Root cause of the 97-entry table: the `svcmap.txt` feeding the generator was
+   STALE (an older `svcmap()` had written a garbage calls column on 116 lines, so `endpoints()` kept 23). Regenerated
+   with the current generator (`out/game/{libil2cpp.so,global-metadata.dat}` symlinked to `rbuild/game`), and
+   `endpoints()` gained a **schema-verified naming-convention fallback** for the ~120 generic
+   `CallRemoteService<TReq,TRes>` overloads (signatures show only a `!!1>` placeholder). Result: **129 entries = 97
+   typed (exact parity) + 34 convention**; of 130 unique V1 fallback-routable endpoints the only one absent is
+   `account/ReqLogin`, which has a typed handler and never uses the table → every fallback-served endpoint is now
+   explicit. The "~217" figure counted UGC's ~80 methods, which are NetworkV2 `Call` (bypass `FrontendService`; not
+   this table — and `svcmap()` does not yet capture `V2.Call` sites, a documentation follow-up). Crucially the in-APK
+   server had NO table at all on device (it loads `{DataDir}|{BaseDirectory}/content/endpoints.json`, neither exists
+   there) and ran on pure convention: the table now ships as an `EmbeddedResource` in `Cnr.Services` (conditional on
+   the generated file; `-p:CnrEndpointsJson=…`, wired into `build-srv.sh`), loaded first by `GameServer` (files still
+   add/override). Verified present in the NativeAOT image; device breadcrumb `endpoint table: 129 entries from
+   embedded resource`. Tests: file-load + embedded-load (skips when not embedded).
 8. **Upload→readback round-trips** (`bytes-storage CreateContent/ModifyContent`, `ugc AddUserFile/AddOrUpdateShareFile/
    MakeSuit/CopyShareFile/UpdateSuitScreenShot`): need a real local content store (persist ids, echo on Get/Check/
    Download) or the map/skin editors cannot save-and-reload.
@@ -138,5 +154,11 @@ analytics/ads/crash (drop). Photon = satisfied by `offlineMode`; do not mistake 
 ## Status
 
 Inventory complete (wf_5417f09e-c58). Critical path (router → `/api` login → KBE login/heartbeat/guild-init → store →
-equip) is handled and device-confirmed; the whole `/api` surface is non-blocking on empties. Next: items 1–2 (they are
-also the offline-match route), then 7 (cheap), then the verify set (5), then content/feature work (8–12).
+equip) is handled and device-confirmed; the whole `/api` surface is non-blocking on empties.
+
+Progress (2026-12-07, embINF1): **#7 done** (129/130 fallback-served V1 endpoints explicit + schema-verified, table
+embedded in the server — the on-device server previously had none); **#2 implemented** (single/story mode via one KBE
+reply; to be confirmed on a device). **#1 in progress**: the mode-select → match runtime connect chokepoint is being
+traced (the static lever failed on device; see offline-matches.md). The full Avatar alias table is in hand
+(`kbe-extract/cnr-entitydef.json`), so #3 (match callbacks) and any other KBE handler need no new device run. Next:
+finish #1, then the verify set (#5), then content/feature work (#8–#12).

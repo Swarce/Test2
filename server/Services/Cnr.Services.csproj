@@ -9,4 +9,14 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Cnr.Tests" />
   </ItemGroup>
+  <PropertyGroup>
+    <!-- The generated /api endpoint table (tools/research `endpoints`; derived from the player's own copy, so it
+         is NOT in the repo). When it exists at build time it is embedded into the assembly, because the in-APK
+         server has no content directory on the device: without this the table was empty there and every /api
+         reply depended on the runtime naming convention alone. Override with -p:CnrEndpointsJson=<path>. -->
+    <CnrEndpointsJson Condition="'$(CnrEndpointsJson)' == ''">$(MSBuildThisFileDirectory)../../build/research/endpoints.json</CnrEndpointsJson>
+  </PropertyGroup>
+  <ItemGroup Condition="Exists('$(CnrEndpointsJson)')">
+    <EmbeddedResource Include="$(CnrEndpointsJson)" LogicalName="endpoints.json" />
+  </ItemGroup>
 </Project>

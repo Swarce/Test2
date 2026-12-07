@@ -53,21 +53,41 @@ public sealed class GameServer : IAsyncDisposable
         _kbe = new KbeListener(Accounts);
         Patch = new PatchService(settings.PatchDir);
         AccountHandlers.Register(Api, Accounts);
-        LoadEndpointTable(Path.Combine(settings.DataDir, "content", "endpoints.json"));
+        LoadEmbeddedEndpointTable();                                                      // base layer, shipped in the assembly
+        LoadEndpointTable(Path.Combine(settings.DataDir, "content", "endpoints.json"));   // local additions/overrides
         LoadEndpointTable(Path.Combine(AppContext.BaseDirectory, "content", "endpoints.json"));
         _http = new HttpServer(Handle);
+    }
+
+    // The generated endpoint table also ships INSIDE the server assembly (EmbeddedResource "endpoints.json", added
+    // by Cnr.Services.csproj when the research output exists at build time). The in-APK server has no content
+    // directory on the device, so without this the table was empty there and every /api reply depended on the
+    // runtime naming convention alone. Loaded first as the base layer; the two files below can still add/override.
+    private void LoadEmbeddedEndpointTable()
+    {
+        try
+        {
+            using var s = typeof(GameServer).Assembly.GetManifestResourceStream("endpoints.json");
+            if (s == null) return;
+            using var ms = new MemoryStream();
+            s.CopyTo(ms);
+            LoadEndpointEntries(ms.ToArray(), "embedded resource");
+        }
+        catch (Exception e) { Log.Warn("content", $"cannot read embedded endpoint table: {e.Message}"); }
     }
 
     private void LoadEndpointTable(string path)
     {
         if (!File.Exists(path)) return;
-        try
-        {
-            var list = JsonSerializer.Deserialize(File.ReadAllBytes(path), EndpointJson.Default.ListEndpointEntry) ?? [];
-            foreach (var e in list.Where(e => e.Response.Length > 0)) Api.Names.Add(e.Service, e.Method, e.Response);
-            Log.Info("content", $"endpoint table: {list.Count} entries from {path}");
-        }
+        try { LoadEndpointEntries(File.ReadAllBytes(path), path); }
         catch (Exception e) { Log.Warn("content", $"cannot read {path}: {e.Message}"); }
+    }
+
+    private void LoadEndpointEntries(byte[] json, string source)
+    {
+        var list = JsonSerializer.Deserialize(json, EndpointJson.Default.ListEndpointEntry) ?? [];
+        foreach (var e in list.Where(e => e.Response.Length > 0)) Api.Names.Add(e.Service, e.Method, e.Response);
+        Log.Info("content", $"endpoint table: {list.Count} entries from {source}");
     }
 
     public void Start()
