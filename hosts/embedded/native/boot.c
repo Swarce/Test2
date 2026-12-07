@@ -124,6 +124,18 @@ static const cnr_word_patch_t WORD_PATCHES[] = {
     // reqBuySystemWeapon/reqExchangeSystemWeapon, which the server grants. Weapon-scoped by design (other tabs
     // have their own InitStore_* hasPrice site; extend the same way if they also hide buy). Game.PL region.
     { "InitStore_Weapon force hasPrice (show buy)", 0x37D83A0ULL, 0x2A0003F6u, 0x52800036u },
+    // Kill the auto-equip-on-buy burst (the "a slot fills itself on warehouse open" bug). In
+    // CommonCtrl::OnBuySystemWeaponResult (0x3F2DEE4) the bought weapon is auto-equipped when arg3 ==
+    // GetSystemWeaponMinLv(id): `bl CommonCtrl::AutoEquipWeapon` @0x3F2E14C. Our login replay of
+    // onBuySystemWeaponResult(result=200, id, arg3=0) — which exists ONLY to fire the weapon-list refresh event
+    // (eServerEvent_SystemWeapon_BuyResult=30, broadcast BEFORE this gate, so the inventory grid still renders) —
+    // matches minLv==0 for ~12 of the 18 owned weapons. Each fires AutoEquipWeapon -> an EquipWeaponRequest for
+    // the first-free slot computed from the not-yet-updated equipped dict, so all 12 land on the SAME slot and
+    // clobber it on every (re)login. NOP the single BL: the refresh event and grid render are untouched; only the
+    // auto-equip is removed, for the replay and for genuine purchases alike (buy then equip from inventory).
+    // AutoEquipWeapon's two other callers (Sakura2019, WeaponDebrisExchange) are not affected. Raw word verified
+    // 0x94000008 (BL +0x20) against libil2cpp.so.
+    { "CommonCtrl::OnBuySystemWeaponResult kill auto-equip", 0x3F2E14CULL, 0x94000008u, 0xD503201Fu },
     // (Warehouse name-list redirect REVERTED for embINV8: embINV7 redirected the bl at 0x3FE2858
     // 0x30FF384 -> 0x30FE784, but on-device the inventory Weapon grid stayed empty with "Count: ???" and the
     // symptom was byte-identical before/after — so the name source is NOT the cause. "Count: ???" is the

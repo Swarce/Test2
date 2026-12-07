@@ -849,3 +849,19 @@ apksigner PASS, cert bfa12fc0…c43928. Also fixed a stale cert digest in docs/d
 slots with the inventory/equip behaviour unchanged — to be confirmed on a device. Deferred (not built, pending
 user call): forcing RefreshCurWeaponList on warehouse open to make the first-open render reliable without the
 "All Guns" nudge.
+
+**embEQ4 (2026-12-07): fix the auto-equip-on-buy burst (slot auto-fills itself).** embEQ3 device log confirmed
+on device: probe gone, no crash/exceptions, all patches applied, equip reaching slots 3 and 4 (8-slot unlock
+works). It also showed the "a slot fills itself" burst: ~12 EquipWeaponRequests, all different weapons, all to
+ONE slot, right after the login inventory replay (and again after a reconnect). Root cause (disasm): our replay
+of onBuySystemWeaponResult(result=200, id, arg3=0) — which exists only to fire the weapon-list refresh event
+EGameEvent.eServerEvent_SystemWeapon_BuyResult(30), broadcast in CommonCtrl::OnBuySystemWeaponResult @0x3F2DEE4
+BEFORE the gate — hits the auto-equip gate `arg3 == GetSystemWeaponMinLv(id)`, which is true for the ~12 owned
+weapons whose minLv==0. Each calls CommonCtrl::AutoEquipWeapon (bl @0x3F2E14C) → an EquipWeaponRequest for the
+first-free slot computed from the not-yet-updated equipped dict, so all land on the same slot and clobber it.
+Fix: NOP the single BL at 0x3F2E14C (WORD_PATCHES, raw word 0x94000008→0xD503201F verified against libil2cpp.so).
+The refresh event and grid render are untouched (broadcast precedes the gate); only auto-equip is removed, for
+the replay and for genuine purchases alike (buy → equip manually from inventory). AutoEquipWeapon's two other
+callers are unaffected. Loader-only (libcnrsrv.so byte-identical to embEQ3); repacked from the embEQ3 split,
+apksigner PASS, cert bfa12fc0…c43928. Expected: no more self-filling slot; inventory/equip otherwise unchanged —
+to be confirmed on a device.
