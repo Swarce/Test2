@@ -58,7 +58,8 @@ public static class EquipCodec
     /// construct the list): the client dereferences both without a null check. A null skins list made
     /// NewUserDataPrefs.GetEquippedSkin throw a NullReferenceException at every login (home-screen preview) and in
     /// NetworkLogic.InitPlayer, which aborted the offline battle's spawn (embMATCH3 device log). A null weapons list
-    /// throws in GetEquippedWeapons, reached from InitPlayer and from the first-equip response handler. An empty
+    /// throws in GetEquippedWeapons (reached from InitPlayer via WeaponLimitConfigManager, and others) and directly in
+    /// the first-equip response handler. An empty
     /// skins list makes the client fall back to its own SystemConfig default skin (the first free skin in the local
     /// system_skin config), so the server need not know any skin id. Skin equipping is not modelled yet.</summary>
     public static byte[] EquippedData(uint weaponLimitNum, IReadOnlyCollection<EquippedWeapon> weapons)

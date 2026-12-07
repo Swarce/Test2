@@ -57,8 +57,9 @@ public static class AvatarDataBuilder
 
         // field 3: props (AvatarPropsData) — only the parts we grant (weaponEffects map<uint32,uint32=1>).
         // ALWAYS written, even empty: several lobby readers dereference AvatarData.props without a null check
-        // (honor medals, coupons, debris counts), and AvatarPropsData has no singular message fields, so an
-        // empty message is complete. Absent and empty differ only in whether those readers crash.
+        // (IsHonorMedalActived, GetFlyEffectDebrisCount, GetCharacterItemDebrisCount, the badge and defense-module
+        // getters), and AvatarPropsData has no singular message fields, so an empty message is complete. Every other
+        // reader treats null and empty alike, so absent and empty differ only in whether those readers crash.
         {
             var props = new ProtoWriter();
             foreach (var id in a.WeaponEffects)

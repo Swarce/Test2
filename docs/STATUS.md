@@ -1076,3 +1076,27 @@ What the device log should show: `E Unity` exception text with a managed stack o
 `trace:` line of the chain InitPlayer → GetCurEquippedSkin → ModeTeamAllocate → PhotonNetwork::Instantiate →
 AddLocalPlayerComponent → set_team → OnChangedWeapon → LoadNavMeshScenes → InitAllAIPlayer → … before it. The
 battle itself is expected to fail the same way in this build. Revert both DIAG word patches once the fix lands.
+
+**embMATCH3 DEVICE RESULT (2026-12-07): the abort is named.** `E Unity: NullReferenceException` at
+`NewUserDataPrefs.GetEquippedSkin ← SkinConfigManager.GetCurEquippedSkin ← NetworkLogic.InitPlayer ← NetworkLogic.Start`,
+both battles; traces InitPlayer → GetCurEquippedSkin → NRE helper (lr rva:33d4210) agree. Cause: our server sent
+AvatarData.equippeds without EquippedData.skins (field 3), so the client's skin list was null (0x33D4110 cbz → throw
+0x33D420C). The same NRE also fired at every login, in the home-screen character preview. The diagnostic logging
+worked as designed.
+
+**embMATCH4 (2026-12-07): server fix — expected; to be confirmed on a device.** Server only; the loader is the
+embMATCH3 diagnostic loader, unchanged (f37089bc…), so any next battle-path exception is logged. Changes
+(audit wf_623808f0-37f, 4 auditors + 2 verifiers): EquippedData always carries weapons (12 00 when empty) and skins
+(1a 00, empty, so the client falls back to its own SystemConfig default skin, the first free skin = 48 offline);
+AvatarData always carries props (1a 00 unless weapon effects). An empty weapons list would otherwise be the next NRE
+(GetEquippedWeapons from InitPlayer, and the first-equip handler); several lobby props readers also throw on null.
+Fields left absent on purpose because absent and empty behave alike: achievements, singleData (story mode
+unaffected), abyssData, survivalModeProps, specialFlags, homelandShared, EquippedData.weapons_2 and obsoleteArmors.
+Bytes cross-checked with google.protobuf against the game's descriptor; tests 96 pass. Reviews: A and B, no defects
+(two comment fixes applied). libcnrsrv.so ea7ebae0…; split `cnr-b01embMATCH4-config.arm64_v8a.apk` signed bfa12fc0….
+Expected on device: no GetEquippedSkin NRE at login or in battle; in battle the traces continue past InitPlayer to
+PhotonNetwork::Instantiate, AddLocalPlayerComponent, set_team, LoadNavMeshScenes, InitAllAIPlayer, 11 × InitAIPlayer,
+ReqUpdateAvatarRecord and AddOrUpdateCustomFlag (the server also logs base utype 125 and OperateUserFlagsRequest).
+If the player has no equipped weapons, the client's own empty-loadout auto-fill should arm them (unverified).
+Follow-ups noted by the audit (not in this build): the server models equip slots by Slot, the client by list
+position; validate equipped weapon ids against owned weapons; skin equipping (base utype 48) is not modelled.
