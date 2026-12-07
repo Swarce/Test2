@@ -929,3 +929,21 @@ byte-identical to embEQ4. apksigner PASS, cert bfa12fc0…c43928. The offline-ma
 callback sequence mapped (next attempt; do not force MatchingAIBattle cold or hijack the Battle button). Backend-
 inventory sweep (wf_5417f09e-c58) kicked off in parallel toward "fully initialize the infrastructure"
 (docs/design/infrastructure-map.md).
+
+**Backend inventory complete (2026-12-07, wf_5417f09e-c58) — docs/design/infrastructure-map.md is now the master
+map.** Six transports mapped: (1) bootstrap `/router/ServerCheck` — 3 compiled-in front URLs, ServerGroup returns all
+11 backend keys; handled (patcher rewrites the literals, RouterService answers locally) and it is the single critical
+gate. (2) HTTP `/api` V1 — 15 live services, ≈217 endpoints (ugc 80, social 35, benefit 24, account 17, rank 12,
+battle-statistic 11, bytes-storage 7, recall 8, battle-pass 6, message 5, dun-163 5, pay 3, third-party 2, push 1,
+destroy 1); only `account/ReqLogin` (the one hard gate) + `IsAccountNameExist` are typed; everything else is a shape-
+valid empty fallback the client accepts → the whole `/api` surface is non-blocking, the gaps are dead features (UGC,
+ranks, mail rewards, stats, reward claims, upload→readback). endpoints.json covers 97/217 (ugc/recall/push/pay/dun-163
+survive on naming convention). (3) NetworkV2 gateways (UGC 82 / MSG / PAY, `*.WebResponse`) → generic empty 200
+(empty-body parse unverified). (4) KBE — control messages + login chain + heartbeat + guild-init + 9 buys + equip all
+handled/device-confirmed; ~75 reqXxx inert (log-and-ignore), incl. matchmaking and `reqLoadSingleGame`. Hard
+constraint: reply aliases are HTProtect-encrypted and known only for the handled subset — recover before answering.
+(5) Photon — 100% satisfied by `offlineMode` for bot matches; zero server code needed; real/LAN = non-goal. (6) SDKs —
+accept-and-drop, none blocks. Prioritized 12-item gap list in the doc. KEY LINK to offline matches: the mode-select →
+match lobby managers attempt a LIVE Photon connect (hang on OnConnectedToMaster) — fix is `offlineMode` + intent at
+those entry points; and single/story mode is a ONE-reply server-controlled path (`reqLoadSingleGame` →
+`onLoadSingleGameResult`, local scene) once its reply alias is recovered — the cleanest offline-match win.
