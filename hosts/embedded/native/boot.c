@@ -290,6 +290,25 @@ static const cnr_early_stub_t EARLY_STUBS[] = {
     // the detector libs are physically hollow stubs, so there is no HTProtect CRC to trip on this (or any)
     // Game.Pad.* byte-patch. (Decoded prologue 0xf81d0ffe; encrypted at rest, applied once decoded ~2 s in.)
     { "QueryAndroidPackState->0 (ff_late gamemode availability)", 0x2FF8580ULL, 0xF81D0FFEu, 0 },
+    // --- SDK removal, Phase A: neutralize ads + analytics in memory (docs/design/sdk-removal.md). Every
+    // target is void; every expect was read from the decrypted dump. The whole ad stack starts from ONE
+    // C# call (ToolClass::InitAllSDK -> InitAdsSdk coroutine -> AdsController::Init: UMP consent ->
+    // LevelPlay.Init -> every mediation adapter and ad network), and ThinkingAnalytics from TAData::Init
+    // (device logs prove it uploaded events to its real receiver; the no-tracking rule makes this urgent).
+    // Rewarded "watch ad" buttons are deliberately untouched: get_isRewardVideoReadyForPlay null-checks the
+    // never-created ad object (ldr x0,[x19,#0x28]; cbz) and keeps returning false -> "ad not ready", exactly
+    // as offline today. Granting rewards without ads needs the server reward handlers first (Phase A2).
+    { "AdsController::Init (UMP consent + LevelPlay.Init + all ad networks)", 0x31A6BE8ULL, 0xF81E0FFEu, 0 },
+    { "AdsController::ShowInterstisials",          0x31A7A08ULL, 0xF81D0FFEu, 0 },
+    { "AdsController::ShowInterstitialAdsReally",  0x31A7C20ULL, 0xF81E0FFEu, 0 },
+    { "AdsController::LoadInterstitial",           0x31A7200ULL, 0xF81E0FFEu, 0 },
+    { "AdsController::LoadRewardedVideo",          0x31A7398ULL, 0xF81E0FFEu, 0 },
+    { "AdsController::ShowRewardedVideo",          0x31A7468ULL, 0xF81E0FFEu, 0 },
+    { "LevelPlay::Init(String,String) (defence in depth)",          0x6C1645CULL, 0xF81D0FFEu, 0 },
+    { "LevelPlayAutoInitializer::Initialize (RuntimeInitializeOnLoad)", 0x6C240B8ULL, 0xA9BE57FEu, 0 },
+    { "TAData::Init (ThinkingAnalytics start)",    0x3204F68ULL, 0xD101C3FFu, 0 },
+    { "DataReport::TAReport (analytics event chokepoint)", 0x31F5AA0ULL, 0xF81D0FFEu, 0 },
+    { "HomeWindow::ShowEvaluation (Play in-app review prompt)", 0x431D3D0ULL, 0xA9BE57FEu, 0 },
 };
 #define N_EARLY_STUBS ((int)(sizeof(EARLY_STUBS) / sizeof(EARLY_STUBS[0])))
 
