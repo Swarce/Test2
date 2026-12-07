@@ -1033,3 +1033,21 @@ select → Classic card → classic lobby → Match. A `match_process` analytics
 can emit fired 0.7 s after the tap. The real cause was our own inverted patch at 0x2EEF1A4, which made every
 `set_offlineMode` call a no-op. The spinner has no timeout in the classic lobby. Details and the embMATCH2 fix are in
 docs/design/offline-matches.md.
+
+**embMATCH2 (2026-12-07): fix for the embMATCH1 hang, plus SDK removal Phase A — expected; to be confirmed on a
+device.** Loader-only change (server unchanged, `libcnrsrv.so` dd8e03ea…). Changes:
+- 0x2EEF1A0 `cmp`→`cmn` replaces the inverted 0x2EEF1A4 NOP: `set_offlineMode(true)` now runs (root cause).
+- 0x34AFF6C: `CheckSystemMapMD5` reports success after its own repair (pre-empts a second silent hang).
+- 0x3E98F4C: the async `ConnectUsingSettings` always takes its empty-token skip (no live connect can call
+  `set_offlineMode(false)` mid-match).
+- 24 entry-trace hooks on the match chain, logging x0..x3, caller RVA and thread id (first 20 hits each).
+- SDK Phase A: 11 entry stubs (AdsController init/load/show, LevelPlay init, ThinkingAnalytics init and
+  `TAReport`, rating prompt); see docs/design/sdk-removal.md.
+Reviews: A (correctness) — verifier found no defects; B (behaviour/risk) — ship with fixes; its findings (the
+connect race, caller logging, four more trace targets) are applied. Loader sha256 83039daf…cb638; split
+`cnr-b01embMATCH2-config.arm64_v8a.apk` signed with bfa12fc0…43928, v1/v2/v3 verified.
+Expected device breadcrumbs: `gate:` lines for the three new word patches and the 11 stubs; `trace: hooked …` ×24;
+on Match: MatchingGame → MatchingJoinRoom → MatchingAIBattle → set_offlineMode x0=0x1 → LobbyManager::OnConnectedToMaster
+→ LobbyManager::CreateRoom → CreateRoomAddShadowFileFinshed → PhotonNetwork::CreateRoom → EnterOfflineRoom →
+LobbyManager::OnJoinedRoom → CheckSystemMapMD5 → ChangeGameStateTo → NetworkLogic::Start; no LevelPlay or
+ThinkingAnalytics log tags. A second match must also start.

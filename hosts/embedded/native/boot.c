@@ -399,6 +399,17 @@ static const cnr_word_patch_t EARLY_WORD_PATCHES[] = {
     // (both the mismatch path and the catch path return through it; 0x34AFF84 `and w0,w0,#1` keeps the value).
     { "MapInterface::CheckSystemMapMD5: report success after its own CopySystemMapDatas repair",
       0x34AFF6CULL, 0x2A1F03E0u, 0x52800020u },
+    // Never start a LIVE Photon connect (review B of embMATCH2). PhotonCustomExtensions.ConnectUsingSettings
+    // (<ConnectUsingSettings>d__46::MoveNext, 32 callers: the classic lobby's LobbyManager.Start/Update retry loop,
+    // room lists, HomeWindow.AutoSelectBestServer, the map editor's multiplayer build, ...) awaits
+    // NetSecManager.WaitForInitAsync + GetTokenAsync and then, if the token is non-empty, calls
+    // PhotonNetwork.ConnectUsingSettings(String) — which switches offline mode OFF (set_offlineMode(false) @0x2EF119C,
+    // offlineModeRoom = null) when the peer is Disconnected. If that async is suspended when the player presses Match
+    // and resumes afterwards, it tears the offline bot room down mid-load. There is no Photon server offline, so the
+    // live connect can never succeed anyway: take the async's own empty-token branch always.
+    // 0x3E98F4C tbnz w0,#0,0x3E98F88 (IsNullOrEmpty(token)) -> b 0x3E98F88 (skip the connect, clear the busy flag).
+    { "PhotonCustomExtensions.ConnectUsingSettings async: always take the empty-token skip (no live Photon connect)",
+      0x3E98F4CULL, 0x370001E0u, 0x1400000Fu },
 };
 #define N_EARLY_WORD_PATCHES ((int)(sizeof(EARLY_WORD_PATCHES) / sizeof(EARLY_WORD_PATCHES[0])))
 
@@ -594,6 +605,10 @@ static const cnr_trace_target_t TRACE_TARGETS[] = {
     { "LobbyWaitingCtrl::Exit",                       0x3FAEDE0ULL, 0xF81E0FFEu },
     { "GameStateManager::ChangeGameStateTo",          0x3EA9AF4ULL, 0xF81C0FFEu },
     { "NetworkLogic::Start",                          0x33096E0ULL, 0xA9BD5FFEu },
+    { "PhotonNetwork::ConnectUsingSettings(String)",  0x2EF0DECULL, 0xD10143FFu },
+    { "PhotonCustomExtensions::ConnectUsingSettings", 0x3E985DCULL, 0xD10303FFu },
+    { "LobbyManager::OnDisconnectedFromPhoton",       0x3161254ULL, 0xF81E0FFEu },
+    { "LobbyManager::ReMatch",                        0x315FA98ULL, 0xF81E0FFEu },
     { "MutiplayCheatProtectCtrl::Enter (stubbed)",    0x3FB5E90ULL, 0x52800000u },
     { "LoadScenes::MutiplayCheatProtectEnter (stubbed)", 0x37A3254ULL, 0x52800000u },
 };
@@ -602,13 +617,19 @@ static const cnr_trace_target_t TRACE_TARGETS[] = {
 typedef struct { const char *name; uint32_t hits; uintptr_t resume; } cnr_trace_ctx_t;
 static cnr_trace_ctx_t g_trace_ctx[N_TRACE_TARGETS];
 
-// Called only from cnr_trace_common: x0 = ctx, x1..x4 = the hooked method's x0..x3. Returns the resume address.
+// Called only from cnr_trace_common: x0 = ctx, x1..x4 = the hooked method's x0..x3, x5 = its caller (x30).
+// Returns the resume address.
 __attribute__((visibility("hidden"), used))
-uintptr_t cnr_trace_log(cnr_trace_ctx_t *c, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
+uintptr_t cnr_trace_log(cnr_trace_ctx_t *c, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t lr) {
     uint32_t n = __atomic_add_fetch(&c->hits, 1, __ATOMIC_RELAXED);
-    if (n <= TRACE_MAX)
-        LOGI("trace: %s #%u x0=%p x1=%p x2=%p x3=%p tid=%d", c->name, n, (void *)a0, (void *)a1, (void *)a2,
-             (void *)a3, (int)gettid());
+    if (n <= TRACE_MAX) {
+        // lr = the hooked method's caller (the stub enters with b and leaves with br, so x30 is untouched);
+        // printed as an libil2cpp RVA when it falls inside the library, so it maps straight onto out/rva.tsv.
+        uintptr_t b = g_il2cpp_base;
+        unsigned long long lrv = (b && lr >= b && lr - b < 0x10000000ULL) ? (unsigned long long)(lr - b) : (unsigned long long)lr;
+        LOGI("trace: %s #%u x0=%p x1=%p x2=%p x3=%p lr=%s%llx tid=%d", c->name, n, (void *)a0, (void *)a1,
+             (void *)a2, (void *)a3, (b && lr >= b && lr - b < 0x10000000ULL) ? "rva:" : "0x", lrv, (int)gettid());
+    }
     return c->resume;
 }
 
@@ -638,6 +659,7 @@ __asm__(
     "    stp  q4, q5, [sp, #0xf0]\n"
     "    stp  q6, q7, [sp, #0x110]\n"
     "    add  x29, sp, #0x90\n"
+    "    mov  x5, x30\n"
     "    mov  x4, x3\n"
     "    mov  x3, x2\n"
     "    mov  x2, x1\n"

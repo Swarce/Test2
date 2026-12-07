@@ -25,6 +25,8 @@ decrypted dump. Nothing from the game is stored in the repo.
   message` from its real receiver, with account id, device id and player stats. This breaks the no-tracking rule
   and is the most urgent item. All game call sites funnel through `DataReport::TAReport` @0x31F5AA0. Nothing
   waits on a TA result.
+  Stubbing it also removes the `match_process` event that proved the embMATCH1 player path; that is
+  intentional, and the loader's `MatchingGame` entry trace now gives the same breadcrumb locally.
 - **Dead by constant, no action needed.** `ToolClass::get_IsCNVersion` returns 0 and `get_PublishChannel` returns
   3. That kills Bugly, ByteDance AppLog, CSJ union ads, Quickpass, WeChat and AliPay. None of their Java classes
   are in the dex.

@@ -325,11 +325,18 @@ The 0x2EEF1A4 NOP is removed. The 0x2EEF1C8 refusal skip and the three `Matching
 correct and were reached. Leaving a room offline clears `offlineModeRoom` (`LeaveRoom` @0x2EF3D54), so a second match
 should not hit the offline `CreateRoom` guard. The fallback, if it does, is 0x2EF2958 `b4000768` → `1400003b`.
 
-**Entry-trace hooks.** Because nothing in this chain logs, the loader now hooks the entry of 20 methods on it: Match
+A third patch closes a race found in review B: `PhotonCustomExtensions.<ConnectUsingSettings>d__46` (32 callers, all
+live-connect attempts) can reach `PhotonNetwork.ConnectUsingSettings(String)`, which calls `set_offlineMode(false)`
+@0x2EF119C and would tear down the offline room. 0x3E98F4C `370001E0` (tbnz) → `1400000F` (b 0x3E98F88) makes the
+async method always take its own empty-token skip, so no live Photon connect is ever attempted.
+
+**Entry-trace hooks.** Because nothing in this chain logs, the loader now hooks the entry of 24 methods on it: Match
 button, `MatchingJoinRoom`, `MatchingAIBattle`, `set_offlineMode`, `Disconnect`, `LeaveRoom`, `LobbyManager`
 OnConnectedToMaster / CreateRoom / CreateRoomAddShadowFileFinshed / OnJoinedRoom, both Photon `CreateRoom` overloads,
 `EnterOfflineRoom`, `CheckSystemMapMD5`, `LobbyWaitingCtrl` Enter / Exit, `ChangeGameStateTo`, `NetworkLogic::Start`,
-and the two stubbed cheat-protect entries. Each logs `trace: <name> #n x0..x3` for its first 20 hits. Each site gets
+both `ConnectUsingSettings` paths, `LobbyManager` OnDisconnectedFromPhoton / ReMatch, and the two stubbed
+cheat-protect entries. Each logs `trace: <name> #n x0..x3 lr=rva:… tid=…` for its first 20 hits; `lr` is the caller's
+return address as an RVA, so an unexpected caller (for example of `set_offlineMode(false)`) is identifiable. Each site gets
 one word, `b stub`; the stub uses only x16/x17 and jumps to a shared routine that saves all argument, temporary and
 FP argument registers, logs and resumes. The next device log shows exactly where the chain stops.
 
