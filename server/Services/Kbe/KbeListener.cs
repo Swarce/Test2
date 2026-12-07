@@ -256,7 +256,7 @@ public sealed class KbeListener : IAsyncDisposable
                 await SendCommonResponse(conn, s, eid, callId, ResultCodec.ResultResponseType, ResultCodec.ResultResponse(result));
                 Log.Info("kbe", result is { } r
                     ? $"<- CompetitionResultRequest(win={r.IsWin}, kills={r.Kills}, assists={r.Assists}) -> Success coins={ResultCodec.Coins(r)} exp={ResultCodec.Exp(r)}"
-                    : "<- CompetitionResultRequest malformed -> Success (empty rewards)");
+                    : "<- CompetitionResultRequest malformed -> Success (rating C, empty rewards)");
                 break;
             }
             case "TryAddWeaponRelationRequest":

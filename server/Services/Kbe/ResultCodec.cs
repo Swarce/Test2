@@ -25,7 +25,8 @@ public static class ResultCodec
 
     /// <summary>
     /// Read CompetitionResultRequest{ result=1 CompetitionResult, isNew=2 bool } with
-    /// CompetitionResult{ isWin=4 bool, killedNum=5, assistNum=7 }. Returns null when the bytes are malformed.
+    /// CompetitionResult{ isWin=4 bool, killedNum=5 uint32, assistNum=7 uint32 }. Returns null when the bytes are
+    /// malformed; a missing body reads as a loss with no kills.
     /// </summary>
     public static MatchResult? ParseRequest(byte[]? body)
     {
@@ -54,7 +55,7 @@ public static class ResultCodec
         catch (FormatException) { return null; }
     }
 
-    private static uint Clamp(ulong v) => v > 10_000 ? 10_000u : (uint)v; // negative int32 arrives as a huge varint
+    private static uint Clamp(ulong v) => v > 10_000 ? 10_000u : (uint)v; // keeps the reward sums far from uint overflow
 
     public static uint Coins(MatchResult m) =>
         Math.Min(RewardCap, 100 + 10 * m.Kills + 5 * m.Assists + (m.IsWin ? 100u : 0u));
@@ -64,7 +65,8 @@ public static class ResultCodec
 
     /// <summary>
     /// CompetitionResultResponse{ errorCode=1 Success, rating=2, rewards=3 RewardList{ rewards=1 Reward{type=1,num=2} } }.
-    /// A null result (unreadable request) still answers Success, with no rating and an empty RewardList.
+    /// A null result (unreadable request) still answers Success, with rating C and an empty RewardList, so the
+    /// client never sees GameRatingTag.Nil.
     /// </summary>
     public static byte[] ResultResponse(MatchResult? m)
     {
@@ -76,7 +78,7 @@ public static class ResultCodec
         }
         var w = new ProtoWriter();
         w.VarintField(1, 1);                                        // ErrorCode.Success
-        if (m is { } rr) w.VarintField(2, rr.IsWin ? RatingS : RatingC);
+        w.VarintField(2, m is { IsWin: true } ? RatingS : RatingC);
         w.LenField(3, rewards.ToArray());                           // always present, even when empty
         return w.ToArray();
     }

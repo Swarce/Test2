@@ -380,11 +380,19 @@ static const cnr_word_patch_t EARLY_WORD_PATCHES[] = {
     //    these maps, so it returned the ctor default spawnPoint (0,3,0): the map corner.
     // Route every non-cop/robber team to OnlinePlayerSpawn(3) = all_Spawn (every birth block of the loaded map: 20 on
     // map 33, 28 on map 1; DetectGround raycasts to the floor). Cop/robber paths are byte-identical, so mode 2 is
-    // unchanged. The player patch covers Player_Classic (modes 2/3/13/14/16/18); Peace/HideNSeek/Survival/Parkour keep
-    // their own GetSpawnPoint overrides. Mode 3 stays a free-for-all (CheckIfInOneTeam returns false for mode 3).
+    // unchanged. Teams the AILogic patch also moves off (0,0,0): none(0) and 4..12 (seeker/hider/colours/free/human/
+    // zombie) - all_Spawn is better than the origin for any of them. Player_Base::GetSpawnPoint is inherited by
+    // Player_Classic (modes 2/3/13/14/16/18, and via it StrongHold, PartyWar, ArmRace, Ghost) and by Abyss, BossMode,
+    // RogueChallengeMode, MatchBattle, SpecialBossMode and GuildBattle; Peace/HideNSeek/Survival/Parkour keep their own
+    // overrides. The change is global: on maps that DO have solo (0x8003) blocks, team<2 spawns widen from solo-only
+    // points to every birth point (cop+robber+solo+seeker+hider; SpawnPositionManager::Awake fills all_Spawn). The
+    // mode-9 branch (index 2 and 3 both return the cached spawnPoint) is unaffected. Mode 3 stays a free-for-all
+    // (CheckIfInOneTeam returns false for mode 3). Bots get this at their first spawn too: GetSpawnPosition's only
+    // caller is AILogic::Respawn, which InitPlayerParam calls before AddComponent<NavMeshAgent>.
     // All three sites are HTProtect-encrypted at rest; the expect words are the decoded ones (polled until decoded).
     // The two AILogic words belong together, but each partial state is also safe: only the mov -> non-cop teams use
-    // the cop block (index 0); only the csel -> w9 is the array length 2 -> NoTeam -> the old fallback.
+    // the cop block (index 0); only the csel -> identical to stock (the old b.ne still diverts every non-cop team,
+    // so the csel is reached only with eq). No branch in .text targets 0x322DFB8..0x322DFD8 (review A scan).
     // 0x322DFB8 b.ne 0x322E008 (zero-vector return) -> mov w9,#3 (flags from cmp w8,#2 @0x322DFB4 survive: the
     // adrp/ldr/cbz in between do not write NZCV).
     { "AILogic::GetSpawnPosition: non-cop/robber no longer returns zero (mov w9,#3)",

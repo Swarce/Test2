@@ -24,8 +24,8 @@ public sealed class ResultCodecTests
     }
 
     [Fact]
-    public void Unreadable_request_still_answers_success_with_empty_rewards()
-        => Assert.Equal("08011a00", Hex(ResultCodec.ResultResponse(null)));
+    public void Unreadable_request_still_answers_success_with_rating_C_and_empty_rewards()
+        => Assert.Equal("080110041a00", Hex(ResultCodec.ResultResponse(null)));
 
     [Fact]
     public void Malformed_body_parses_to_null()
@@ -97,7 +97,7 @@ public sealed class ResultCodecTests
     {
         var b = EquipCodec.CommonResponse(7, ResultCodec.ResultResponseType, ResultCodec.ResultResponse(null));
         Assert.StartsWith("0807" + "1001" + "1a", Hex(b));
-        Assert.EndsWith("120408011a00", Hex(b)); // Any.value = 08 01 1a 00
+        Assert.EndsWith("1206080110041a00", Hex(b)); // Any.value = 08 01 10 04 1a 00
         Assert.Contains(Hex(System.Text.Encoding.UTF8.GetBytes("riovox.protocol.kbe.client.CompetitionResultResponse")), Hex(b));
     }
 
