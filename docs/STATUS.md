@@ -788,3 +788,15 @@ hooks (WarehouseWindow::OnAddListener, WarehouseWeaponController::OnRefreshList_
 wc-handler readings become meaningful: OnAddListener not-run => the open "Inventory" is not WarehouseWindow (or its
 lifecycle is skipped); RAN => registration goes to a different dict/key (delivery mismatch). Loader-only;
 apksigner PASS, cert bfa12fc0…c43928. Diagnostic build.
+
+**embINV13 (2026-12-07): confirmed Inventory=WarehouseWindow(type99) but OnAddListener never runs; probe the
+lifecycle.** embINV12 device log (all 5 hooks installed, base 0x6ec3248000): wh-dispatch count=18 every tick,
+wh-subscribe "OnAddListener not-run" every tick, wc-handler "not-invoked". So WarehouseWindow never registers its
+0x5A6 listener -> broadcast's TryGetValue(0x5A6) at 0x485E324 returns false -> `tbz w0,#0,#0x485E374` skips
+dispatch -> empty grid. WarehouseCtrl::Enter loads EWindowType 99 = EWT_WarehouseWindow (so it IS the right
+window). OnEnable (0x4550978) does not call OnAddListener in its body (base lifecycle does, via vtable).
+OnAddListener ignores its MethodInfo arg (safe to force-call later). embINV13 adds two store-hooks to map the
+lifecycle before committing a fix: WarehouseWindow::OnEnable (does it fire on open?) and
+WarehouseWindow::OnRemoveListener (is 0x5A6 stripped on hide?). New `wh-lifecycle` diag line. If OnEnable fires
+but OnAddListener doesn't -> fix = force OnAddListener(this) from the OnEnable hook (methodInfo unused). Loader-only;
+apksigner PASS, cert bfa12fc0…c43928. Diagnostic build.

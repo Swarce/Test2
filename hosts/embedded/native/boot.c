@@ -374,6 +374,8 @@ static volatile uintptr_t g_wh_subscribed;    // WarehouseWindow::OnAddListener 
                                               // actually runs its listener registration (incl. the 0x5A6 one)
 static volatile uintptr_t g_wc_list;          // WarehouseWeaponController::OnRefreshList_Weapon ENTRY (list arg) —
                                               // the OTHER candidate 0x5A6 receiver; proves who the broadcast reaches
+static volatile uintptr_t g_wh_onenable;      // WarehouseWindow::OnEnable ENTRY ('this') — does the window enable on open?
+static volatile uintptr_t g_wh_removed;       // WarehouseWindow::OnRemoveListener ENTRY ('this') — is 0x5A6 being stripped?
 #define WH_DISPLAYWEAPONS_RVA 0x3FE25CCULL
 #define WH_DISPATCH_RVA       0x3FE2FE4ULL
 #define WH_ONREFRESH_RVA      0x4553D5CULL  // one past the prologue adrp (all 4 words here are position-independent)
@@ -480,6 +482,9 @@ static void install_capture_hooks(uintptr_t base) {
     install_capture_hook(base, WH_ONADDLISTENER_RVA, 0xF81D0FFEu, 0xF9000220u, &g_wh_subscribed, "subscribe");
     // The OTHER candidate 0x5A6 receiver: WarehouseWeaponController::OnRefreshList_Weapon. store x2 (list) -> g_wc_list.
     install_capture_hook(base, WC_ONREFRESH_RVA, 0xA9BD5FFEu, 0xF9000222u, &g_wc_list, "wc-handler");
+    // Lifecycle: does WarehouseWindow enable on open, and is its 0x5A6 listener being stripped by OnRemoveListener?
+    install_capture_hook(base, 0x4550978ULL, 0xA9BC67FEu, 0xF9000220u, &g_wh_onenable, "onenable");
+    install_capture_hook(base, 0x454FF0CULL, 0xF81D0FFEu, 0xF9000220u, &g_wh_removed, "onremove");
 }
 
 // --- inventory diagnostic (read-only): why is the warehouse empty? ---------------------------------
@@ -566,6 +571,9 @@ static void *diag_thread(void *_unused) {
         LOGI("DIAG wh-subscribe=%p (OnAddListener %s) | wc-handler list=%p (%s) (tick %d)",
              (void *)g_wh_subscribed, g_wh_subscribed ? "RAN" : "not-run",
              (void *)g_wc_list, g_wc_list ? "INVOKED" : "not-invoked", tick);
+        LOGI("DIAG wh-lifecycle: OnEnable %s (%p) | OnRemoveListener %s (%p) (tick %d)",
+             g_wh_onenable ? "RAN" : "not-run", (void *)g_wh_onenable,
+             g_wh_removed ? "RAN" : "not-run", (void *)g_wh_removed, tick);
     }
     LOGI("DIAG: done (owned_logged=%d cat_logged=%d)", owned_logged, cat_logged);
     return 0;
