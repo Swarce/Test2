@@ -163,3 +163,31 @@ be read at build time). Non-rookie-safe per the trace. Fallback (no binary patch
 matches (the online matchmaking path it replaced does not work offline anyway); a menu can offer both later.
 Residual to confirm on device: end-of-match flow (consume `onMatchBattleResult`/`CompetitionResult{isAIBattle}` so
 the client doesn't hang on rewards) — a P2 follow-up if the match runs but the result screen stalls.
+
+### embDBG3 device result → the one-word lever is WRONG (reverted in embDBG4)
+
+The GATE_PATCH applied cleanly on device (`gate: ...OnBattleBtnClick -> MatchingAIBattle b=14000043`), but:
+1. **It did nothing** — pressing Battle produced ZERO Photon/offlineMode/OnConnectedToMaster/CreateRoom activity.
+   So forcing `MatchingAIBattle` out of its rookie-guide context is **inert**: the launch is NOT just the static
+   intent + offlineMode the static trace found — it depends on **runtime state** the rookie flow establishes
+   first (the LobbyManager must already be the active Photon callback target / in a connect state for
+   `set_offlineMode` to synthesize `OnConnectedToMaster` into the AI-room branch). The static control-flow trace
+   missed this because it cannot see runtime callback registration / manager state.
+2. **It broke mode selection** — `OnBattleBtnClick`'s normal (non-rookie) job is to open the game-mode menu
+   (`ShowModeSelectPanel` on the fall-through at 0x35f7174). Overwriting its entry removed that, so the Battle
+   button stopped opening the mode menu. Regression on a working feature.
+
+Lesson: the offline-match launch is a **stateful Photon-callback sequence**, not a single call. The correct
+approaches (to investigate before the next attempt): (a) let the player go through the normal mode-select flow and
+intercept the point where a mode would do online matchmaking (`reqMatch`) — set `offlineMode=true` + the
+`mIsAIBattle` intent there, so the client's own room-create path runs locally; or (b) replicate the FULL runtime
+sequence via the il2cpp injector (Option C): set the LobbyManager into the right state + the static intent + call
+`set_offlineMode`. Both need the runtime launch sequence mapped first (which manager, which callbacks, in which
+order) — do NOT force `MatchingAIBattle` cold again, and do NOT hijack `OnBattleBtnClick` (it owns the mode menu).
+
+**The il2cpp runtime-injection capability is validated and worth keeping in mind here**: embDBG2 proved we can
+attach a MonoBehaviour / run managed calls on the Unity main thread via the il2cpp C API (dlopen-handle +
+runtime_invoke). That is the tool for approach (b). Its implementation is in git history (commits 115eebc /
+6e8b2c6); it was removed from the shipped loader (embDBG4) only because the AIBattleTest menu it drove was a dead
+end for launching. embDBG4 reverts both the dbgmenu and the OnBattleBtnClick patch — loader byte-identical to the
+known-good embEQ4 (inventory fix + slot fix), mode menu intact.

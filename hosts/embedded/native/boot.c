@@ -148,13 +148,11 @@ static const cnr_word_patch_t WORD_PATCHES[] = {
 #define N_WORD_PATCHES ((int)(sizeof(WORD_PATCHES) / sizeof(WORD_PATCHES[0])))
 
 static uintptr_t g_il2cpp_base;
-static char g_il2cpp_path[512]; // full path the linker used, for a namespace-proof dlopen handle
 
 static int find_il2cpp_cb(struct dl_phdr_info *info, size_t size, void *data) {
     (void)size; (void)data;
     if (info->dlpi_name && strstr(info->dlpi_name, "libil2cpp.so")) {
         g_il2cpp_base = (uintptr_t)info->dlpi_addr;
-        if (!g_il2cpp_path[0]) { strncpy(g_il2cpp_path, info->dlpi_name, sizeof(g_il2cpp_path) - 1); }
         return 1; // stop
     }
     return 0;
@@ -212,20 +210,14 @@ static const cnr_branch_patch_t GATE_PATCHES[] = {
     { "ResourceCheckManager::OnExtraFileInitializeError -> OnDownloadSelfShareFilesCompleted",
       0x345FA34ULL, 0xD10143FFu /* sub sp,sp,#0x50 */,
       0x3460B78ULL, 0xA9BF4FFEu /* stp x30,x19,[sp,#-0x10]! */ },
-    // Offline bot match (offline-matches P1). The game's own Battle button already tail-branches to
-    // BattleBtnControl::MatchingAIBattle on the rookie path (the shipped offline AI battle). MatchingAIBattle is
-    // self-contained: it sets the static NetworkSceneInfo AI-battle intent (mIsAIBattle/mIsRookie/mIsFirstThree)
-    // then PhotonNetwork.offlineMode=true, which makes PUN fire OnConnectedToMaster locally -> the mIsAIBattle
-    // branch -> CreateRoom (local) -> battle scene -> NetworkLogic spawns AIPlayerNum(=11, a ctor constant)
-    // AILogic bots. No server, no remote Photon, no rookie status needed. We force it for EVERY Battle-button
-    // press by branching OnBattleBtnClick's entry to MatchingAIBattle (this/x0 passes straight through, exactly
-    // as the game's own `b` at 0x35f71d8 does; verified 0x35f71d8=0x14000002 -> 0x35f71e0). This region is
-    // HTProtect-encrypted on disk, so expects are the runtime-decoded words (from recon dump) and the gate thread
-    // polls until both decode. The online-matchmaking path it replaces does not work offline anyway. See
-    // docs/design/offline-matches.md.
-    { "BattleBtnControl::OnBattleBtnClick -> MatchingAIBattle (offline bot match)",
-      0x35F70D4ULL, 0xF81E0FFEu /* str x30,[sp,#-0x20]! */,
-      0x35F71E0ULL, 0xA9BE57FEu /* stp x30,x21,[sp,#-0x20]! */ },
+    // (embDBG3 tried forcing OnBattleBtnClick @0x35F70D4 -> MatchingAIBattle to launch the offline bot match.
+    // REVERTED in embDBG4: device-confirmed the patch applied cleanly but (a) forcing MatchingAIBattle out of its
+    // rookie-guide context is INERT — no offlineMode/OnConnectedToMaster/CreateRoom fires, so the launch depends
+    // on runtime LobbyManager/connect state the rookie flow sets up first, not just the static intent the trace
+    // found; and (b) OnBattleBtnClick is the normal Battle button that opens the game-mode select menu
+    // (ShowModeSelectPanel on the non-rookie path), so hijacking it broke mode selection. The offline-match
+    // launch must hook the mode-select -> match flow (or set offlineMode + drive the real room-create sequence)
+    // rather than cold-calling MatchingAIBattle; see docs/design/offline-matches.md.)
 };
 #define N_GATE_PATCHES ((int)(sizeof(GATE_PATCHES) / sizeof(GATE_PATCHES[0])))
 
@@ -477,133 +469,16 @@ static void install_force_onaddlistener_hook(uintptr_t base) {
     }
     LOGI("forcehook: WarehouseWindow::OnEnable -> force OnAddListener @%p (tramp %p)", (void *)site, (void *)tr);
 }
-// ---- developer debug-menu injection: offline bot-match launcher -------------------------------------
-// Surface the game's OWN leftover `AIBattleTest` MonoBehaviour (global namespace, Assembly-CSharp): a
-// compiled-in OnGUI harness whose single GUI.Button calls LobbyManager::CreateRoom to start an OFFLINE bot
-// match (Photon offlineMode + client-side AILogic bots — see docs/design/offline-matches.md). It is ungated;
-// production UI simply never attaches it. We attach it at runtime via the il2cpp C API that libil2cpp.so
-// exports. Unity rejects GameObject ops off the main thread, so this runs from the HomeWindow::OnEnable hook
-// below (called by the main thread when the lobby shows), once (g_dbg_injected guards re-entry). The il2cpp
-// symbols are dynamic exports of the already-loaded libil2cpp.so, resolved through an explicit dlopen handle to
-// that lib (RTLD_DEFAULT cannot see them — it is not in the global group on Android). Every runtime_invoke
-// carries an exception out-param; we bail and log rather than ever let one propagate.
-static volatile int g_dbg_injected = 0; // set 1 only once the component is actually attached
-static volatile int g_dbg_tries = 0;    // bounded attempts across OnEnable fires (avoid a managed-call storm)
-static void cnr_inject_dbgmenu(void) {
-    if (g_dbg_injected) return;
-    if (g_dbg_tries >= 5) return;        // a genuinely-broken resolve stops after 5 lobby entries
-    g_dbg_tries++;                       // a transient early miss (late assembly/decode) still retries next OnEnable
-
-    // RTLD_DEFAULT only searches the global symbol group, and libil2cpp.so is NOT loaded RTLD_GLOBAL on Android,
-    // so its exports are invisible that way (device-confirmed: "il2cpp API unresolved"). Get an explicit handle
-    // instead. The lib is already mapped (we are running its managed code), so RTLD_NOLOAD returns it without a
-    // reload; try its real path first (namespace-proof), then the soname; fall back to a load (idempotent) only
-    // if NOLOAD is refused. dlsym(handle,...) then resolves the lib's own exports regardless of global scope.
-    static void *h;
-    if (!h) {
-        if (g_il2cpp_path[0]) h = dlopen(g_il2cpp_path, RTLD_NOW | RTLD_NOLOAD);
-        if (!h)               h = dlopen("libil2cpp.so", RTLD_NOW | RTLD_NOLOAD);
-        if (!h && g_il2cpp_path[0]) h = dlopen(g_il2cpp_path, RTLD_NOW);
-        if (!h)               h = dlopen("libil2cpp.so", RTLD_NOW);
-        if (!h) { LOGW("dbgmenu: dlopen libil2cpp.so failed: %s", dlerror()); return; }
-    }
-    void *(*dom_get)(void)              = (void *(*)(void))dlsym(h, "il2cpp_domain_get");
-    void **(*dom_asm)(void *, size_t *) = (void **(*)(void *, size_t *))dlsym(h, "il2cpp_domain_get_assemblies");
-    void *(*asm_img)(void *)            = (void *(*)(void *))dlsym(h, "il2cpp_assembly_get_image");
-    const char *(*img_name)(void *)     = (const char *(*)(void *))dlsym(h, "il2cpp_image_get_name");
-    void *(*cls_from_name)(void *, const char *, const char *) =
-        (void *(*)(void *, const char *, const char *))dlsym(h, "il2cpp_class_from_name");
-    void *(*cls_method)(void *, const char *, int) =
-        (void *(*)(void *, const char *, int))dlsym(h, "il2cpp_class_get_method_from_name");
-    void *(*cls_type)(void *)           = (void *(*)(void *))dlsym(h, "il2cpp_class_get_type");
-    void *(*type_obj)(void *)           = (void *(*)(void *))dlsym(h, "il2cpp_type_get_object");
-    void *(*obj_new)(void *)            = (void *(*)(void *))dlsym(h, "il2cpp_object_new");
-    void *(*str_new)(const char *)      = (void *(*)(const char *))dlsym(h, "il2cpp_string_new");
-    void *(*rt_invoke)(void *, void *, void **, void **) =
-        (void *(*)(void *, void *, void **, void **))dlsym(h, "il2cpp_runtime_invoke");
-    if (!dom_get || !dom_asm || !asm_img || !img_name || !cls_from_name || !cls_method || !cls_type ||
-        !type_obj || !obj_new || !str_new || !rt_invoke) { LOGW("dbgmenu: il2cpp API unresolved via handle %p", h); return; }
-
-    void *domain = dom_get();
-    size_t nasm = 0; void **asms = domain ? dom_asm(domain, &nasm) : 0;
-    if (!asms) { LOGW("dbgmenu: no assemblies"); return; }
-    void *csharp = 0, *core = 0;
-    for (size_t i = 0; i < nasm && (!csharp || !core); i++) {
-        void *img = asm_img(asms[i]); if (!img) continue;
-        const char *nm = img_name(img); if (!nm) continue;
-        if (!csharp && strncmp(nm, "Assembly-CSharp", 15) == 0 && (nm[15] == '.' || nm[15] == 0)) csharp = img;
-        if (!core && strncmp(nm, "UnityEngine.CoreModule", 22) == 0 && (nm[22] == '.' || nm[22] == 0)) core = img;
-    }
-    if (!csharp || !core) { LOGW("dbgmenu: image not found (csharp=%p core=%p)", csharp, core); return; }
-
-    void *aib = cls_from_name(csharp, "", "AIBattleTest");
-    void *goCls = cls_from_name(core, "UnityEngine", "GameObject");
-    void *objCls = cls_from_name(core, "UnityEngine", "Object");
-    if (!aib || !goCls || !objCls) { LOGW("dbgmenu: class null (aib=%p go=%p obj=%p)", aib, goCls, objCls); return; }
-
-    void *ctor = cls_method(goCls, ".ctor", 1);          // GameObject..ctor(String)
-    void *ddol = cls_method(objCls, "DontDestroyOnLoad", 1);
-    void *addc = cls_method(goCls, "AddComponent", 1);    // GameObject::AddComponent(Type) (only 1-arg overload)
-    if (!ctor || !ddol || !addc) { LOGW("dbgmenu: method null (ctor=%p ddol=%p addc=%p)", ctor, ddol, addc); return; }
-
-    // new GameObject("CNRDebug"); reference-type args are passed to runtime_invoke as the object pointer itself.
-    void *go = obj_new(goCls);
-    if (!go) { LOGW("dbgmenu: GameObject alloc failed"); return; }
-    void *exc = 0, *args[1];
-    void *nm = str_new("CNRDebug");
-    args[0] = nm; exc = 0; rt_invoke(ctor, go, args, &exc);
-    if (exc) { LOGW("dbgmenu: GameObject .ctor threw"); return; }
-    args[0] = go; exc = 0; rt_invoke(ddol, 0, args, &exc);  // static -> obj=NULL; non-fatal if it throws
-    if (exc) LOGW("dbgmenu: DontDestroyOnLoad threw (non-fatal)");
-    void *typeObj = type_obj(cls_type(aib));                 // System.Type for AIBattleTest
-    if (!typeObj) { LOGW("dbgmenu: AIBattleTest Type null"); return; }
-    args[0] = typeObj; exc = 0; void *comp = rt_invoke(addc, go, args, &exc);
-    if (exc || !comp) { LOGW("dbgmenu: AddComponent(AIBattleTest) failed (exc=%p comp=%p)", exc, comp); return; }
-    g_dbg_injected = 1; // latch only now that the component is attached (earlier returns retry on a later OnEnable)
-    LOGI("dbgmenu: attached AIBattleTest OnGUI (offline bot-match launcher) comp=%p", comp);
-}
-
-// Inline hook on Game.View.HomeWindow::OnEnable (main thread, lobby shown) that calls cnr_inject_dbgmenu once.
-// Same trampoline shape as the inventory fix but it calls a C function (which self-guards and does the il2cpp
-// work) instead of a managed method: save x0/x1/x30, blr &cnr_inject_dbgmenu, restore, run the 4 relocated
-// prologue words, return to site+16.
-static void install_dbgmenu_hook(uintptr_t base) {
-    uintptr_t site = base + 0x431AEC8ULL;              // Game.View.HomeWindow::OnEnable
-    uint32_t orig[4];
-    for (int i = 0; i < 4; i++)
-        if (read_word(site + 4 * i, &orig[i]) != 0) { LOGW("dbgmenu: site not readable @%p", (void *)site); return; }
-    if (orig[0] != 0xF81D0FFEu) { LOGW("dbgmenu: word0 %08x != expect F81D0FFE; skipped", orig[0]); return; }
-    uint32_t *tr = (uint32_t *)alloc_exec_near(site);
-    if (!tr) { LOGW("dbgmenu: alloc failed"); return; }
-    uintptr_t inj = (uintptr_t)&cnr_inject_dbgmenu, ret = site + 16;
-    static const uint32_t code[] = {
-        0xD10083FFu, // 0x00 sub sp,sp,#0x20
-        0xA90007E0u, // 0x04 stp x0,x1,[sp]
-        0xF9000BFEu, // 0x08 str x30,[sp,#0x10]
-        0x58000171u, // 0x0c ldr x17,#0x2c   -> &cnr_inject_dbgmenu (tr[14])
-        0xD63F0220u, // 0x10 blr x17
-        0xF9400BFEu, // 0x14 ldr x30,[sp,#0x10]
-        0xA94007E0u, // 0x18 ldp x0,x1,[sp]
-        0x910083FFu, // 0x1c add sp,sp,#0x20
-        0, 0, 0, 0,  // 0x20..0x2c orig0..3 (relocated below)
-        0x58000091u, // 0x30 ldr x17,#0x10   -> ret (tr[16])
-        0xD61F0220u, // 0x34 br x17
-        0, 0,        // 0x38 &cnr_inject_dbgmenu
-        0, 0,        // 0x40 ret
-    };
-    for (int i = 0; i < 18; i++) tr[i] = code[i];
-    int ok = 1;
-    for (int i = 0; i < 4; i++) tr[8 + i] = reloc_word(orig[i], site + 4 * i, (uintptr_t)&tr[8 + i], &ok);
-    if (!ok) { LOGW("dbgmenu: ADRP out of range; skipped"); munmap(tr, 4096); return; }
-    memcpy(&tr[14], &inj, 8); memcpy(&tr[16], &ret, 8);
-    __builtin___clear_cache((char *)tr, (char *)tr + 0x48);
-    uintptr_t tra = (uintptr_t)tr; uint32_t lo = (uint32_t)tra, hi = (uint32_t)(tra >> 32);
-    if (write_word(site + 8, lo) != 0 || write_word(site + 12, hi) != 0 ||
-        write_word(site + 4, 0xD61F0220u) != 0 || write_word(site + 0, 0x58000051u) != 0) {
-        LOGW("dbgmenu: site patch failed"); return;
-    }
-    LOGI("dbgmenu: HomeWindow::OnEnable hooked -> inject AIBattleTest menu (tramp %p)", (void *)tr);
-}
+// (embDBG..embDBG4: a developer debug-menu injector lived here — it attached the game's leftover AIBattleTest
+// OnGUI harness at runtime via the il2cpp C API, driven by a main-thread HomeWindow::OnEnable hook. It was
+// DEVICE-PROVEN to attach and render ("dbgmenu: attached"), which validates the il2cpp runtime-injection
+// capability (dlopen-handle resolution of il2cpp_* exports + object_new/.ctor/AddComponent via
+// il2cpp_runtime_invoke on the Unity main thread). REMOVED at the user's request once it proved a dead end for
+// LAUNCHING (AIBattleTest's button calls LobbyManager::CreateRoom raw, inert offline). The full implementation
+// is preserved in git history (commits 115eebc / 6e8b2c6) and the approach is documented in
+// docs/design/offline-matches.md, to be restored if we need to drive managed calls — e.g. the offline-match
+// launch via il2cpp (set static NetworkSceneInfo.mIsAIBattle + call PhotonNetwork.set_offlineMode) once the full
+// runtime launch sequence is understood.)
 
 static void install_fix_hooks(uintptr_t base) {
     // The inventory fix: force WarehouseWindow::OnAddListener from OnEnable so the window registers its 0x5A6
@@ -611,8 +486,6 @@ static void install_fix_hooks(uintptr_t base) {
     // pinned this down (DisplayWeapons entry/dispatch, the handler, the subscribe/controller/lifecycle probes)
     // were removed once the root cause was proven.
     install_force_onaddlistener_hook(base);
-    // The offline-match dev menu: attach the leftover AIBattleTest OnGUI harness on the lobby screen.
-    install_dbgmenu_hook(base);
 }
 
 static void *gate_thread(void *_unused) {

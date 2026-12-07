@@ -915,3 +915,17 @@ once offlineMode is set). Loader-only; libcnrsrv.so byte-identical to embEQ4. ap
 Expected: pressing the lobby Battle button drops into an offline match vs 11 bots — to be confirmed on a device
 (watch logcat `gate: ...OnBattleBtnClick -> MatchingAIBattle`; residual risk is the end-of-match result screen,
 a P2 if it stalls on rewards).
+
+**embDBG4 (2026-12-07): REVERT embDBG3 (Battle button) + remove the dev menu.** embDBG3 device result: the gate
+patch applied cleanly but (1) forcing MatchingAIBattle cold is INERT — no Photon/offlineMode/OnConnectedToMaster/
+CreateRoom fired, so the offline launch depends on runtime LobbyManager/connect state the rookie flow sets up
+first (the static trace missed this); and (2) OnBattleBtnClick is the normal Battle button that opens the game-mode
+select menu, so hijacking it broke mode selection. Reverted the OnBattleBtnClick GATE_PATCH. Also removed the
+AIBattleTest IMGUI dev-menu injection at the user's request (research preserved: the il2cpp runtime-injection
+capability was device-proven in embDBG2 and the full offline-launch analysis is in docs/design/offline-matches.md;
+implementation is in git history 115eebc/6e8b2c6). Result: libcnrboot.so is now **byte-identical to the known-good
+embEQ4 loader** (66a163e3…) — inventory fix + slot fix intact, mode menu restored, no dead button. libcnrsrv.so
+byte-identical to embEQ4. apksigner PASS, cert bfa12fc0…c43928. The offline-match launch needs the runtime Photon-
+callback sequence mapped (next attempt; do not force MatchingAIBattle cold or hijack the Battle button). Backend-
+inventory sweep (wf_5417f09e-c58) kicked off in parallel toward "fully initialize the infrastructure"
+(docs/design/infrastructure-map.md).
