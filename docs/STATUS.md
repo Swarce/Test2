@@ -1025,3 +1025,6 @@ game does not log that activity and the expected "LogError" breadcrumbs were an 
 which UI path the player took (the home "Battle Now" mode menu vs the classic-lobby Match button that L2 covers).
 Diagnosis workflow wf_255b3e17-259 is tracing both flows and designing native entry-trace hooks so the next device
 run shows exactly which functions run.
+Player confirmed the path: home "Battle Now" → picked a game mode. That is the ranked/mode-select flow (lever L1
+territory), which never reaches `LobbyMatchCtrl::MatchingJoinRoom`, so the five L2 patches were not exercised. The
+next build targets the mode-select flow.
