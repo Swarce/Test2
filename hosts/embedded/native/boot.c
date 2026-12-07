@@ -356,46 +356,49 @@ static const cnr_word_patch_t EARLY_WORD_PATCHES[] = {
     // ranked BattleWindow path are untouched (ranked = lever L1, later). Also redirected by the same tail-call: the Chaos/Entertainment lobby
     // Match buttons (ChaosModeLobbyWindow::OnPartyMatchBtnClick, EntertainmentModeLobbyMatchingWindow::OnMatchBtnClick)
     // and LobbyManager::ReMatch/OnPhotonCreateRoomFailed/OnPhotonJoinRoomFailed — all become offline bot matches in
-    // their own mSearchGameModeTag (acceptable offline; they could not connect anyway). RE-ENTRY CAVEAT: set_offlineMode
-    // (true) is a silent no-op while offlineMode is still true from a previous bot match; it is reset by
-    // MutiplayWindow BackBtnClick (set_offlineMode(false)) and by PhotonNetwork::Disconnect(). If a match is left by a
-    // route that leaves it true, the next Match is inert (stuck LobbyWaitingCtrl spinner) — confirm on device; the fix
-    // is a call-trampoline doing Disconnect() then MatchingAIBattle (stock ConnectOfflineAsync disconnected first).
-    // Also inert if the peer is GENUINELY connected: set_offlineMode logs "Can't start OFFLINE mode while connected!".
-    // The whole CreateRoom->OnJoinedRoom->scene chain now runs re-entrantly inside the Match click, before
-    // LobbyMatchWindow::MatchingGame's DataReport tail. Device breadcrumbs — boot: three "gate: LobbyMatchCtrl::
-    // MatchingJoinRoom: ..." lines at 0 ms (a word-mismatch/"NOT applied" line = different build). Match (success):
-    // LobbyManager AI branch CreateRoom(mode = selected tab, map AIMapId 0x21|1), OnJoinedRoom, battle scene, no CNR
-    // server traffic, 11 AILogic bots. Failures: "Can't start OFFLINE mode while connected!" (peer connected); no
-    // Photon/OnConnectedToMaster/CreateRoom lines after a Match that follows an earlier bot battle (offlineMode still
-    // true -> needs the Disconnect()-first fix); NRE/IndexOutOfRange in LobbyManager::OnConnectedToMaster (AIMapId or
-    // MapInterface map list missing offline); OnConnectedToMaster returning early (isChangingToMultiplayerBuild true).
+    // their own mSearchGameModeTag (acceptable offline; they could not connect anyway). UI path (device-confirmed via the
+    // match_process analytics event of embMATCH1): Home "Battle Now" -> BattleModeSelectWindow -> Classic card ->
+    // LobbyMatchWindow -> Match -> MatchingGame -> MatchingJoinRoom. The classic-lobby waiting window has NO timeout
+    // (LobbyWaitingWindow::Update skips its 15 s Disconnect+popup branch while LobbyMatchCtrl.IsMatch==1; after 15 s it
+    // only shows Cancel), so any silent failure in the chain below is an endless spinner. Managed logging is off after
+    // boot, which is why the TRACE_TARGETS entry-trace hooks exist. Re-entry and the set_offlineMode fix: see the
+    // companion entries below.
     { "LobbyMatchCtrl::MatchingJoinRoom: b ConnectOfflineAsync -> b MatchingAIBattle (offline bot match)",
       0x3FABE70ULL, 0x17C6D4C6u, 0x17D92CDCu },
     { "LobbyMatchCtrl::MatchingJoinRoom: drop gamemode==KillingCompetition gate (AI path for every lobby mode)",
       0x3FABB60ULL, 0x540018A1u, 0xD503201Fu },
     { "LobbyMatchCtrl::MatchingJoinRoom: always take the AI branch (set mIsAIBattle regardless of level/record)",
       0x3FABB6CULL, 0x360001C0u, 0x1400000Eu },
-    // Companion fixes from the L2 reviews (wf_6f0e02c9-3ea, both reviewers). PhotonNetwork::set_offlineMode(Boolean)
-    // @0x2EEF11C (a) early-returns when value == isOfflineMode (0x2eef19c ldrb [statics+0x61]; cmp; 0x2eef1a4 b.ne;
-    // ret) and (b) refuses with LogError("Can't start OFFLINE mode while connected!") when get_connected() is true
-    // (0x2eef1c4 bl; 0x2eef1c8 tbz w0,#0 -> 0x2eef200 = proceed). Stock ConnectOfflineAsync avoided both by
-    // Disconnect()-ing first; our redirect to MatchingAIBattle skips that, so after one offline bot battle (the result-
-    // window exit only LeaveRoom()s and leaves isOfflineMode true) the SECOND Match press would be a silent no-op: a 15 s
-    // spinner until LobbyWaitingWindow's timeout calls Disconnect() (which resets it) and shows an error popup; the third
-    // press works. Making set_offlineMode(true) idempotent and non-refusing turns re-entry into the fresh-session path:
-    // past the compare and the refusal -> PeerState!=Disconnected ? networkingPeer.Disconnect() : skip -> strb 1 [+0x61]
-    // -> ChangeLocalID(-1) -> SendMonoMessage(OnConnectedToMaster). (b) also covers a genuinely connected peer: the
-    // existing PeerState branch disconnects it exactly as PUN does for a connecting one. Accepted side effect: the one
-    // unconditional set_offlineMode(false) caller (MutiplayWindow BackBtnClick) now also runs the tail when already
-    // false — harmless with a never-connected peer. Both sites are HTProtect-ENCRYPTED at rest (expects are the decoded
-    // words; the gate thread polls — HTProtect has decoded by the gate's first tick in practice, cf. the encrypted
-    // QueryAndroidPackState entry logging "after 0 ms"). To confirm on device: CreateRoom's offline guard
-    // (offlineModeRoom must be null after LeaveRoom) on the second match.
-    { "PhotonNetwork::set_offlineMode: drop the value==isOfflineMode early return (idempotent re-entry)",
-      0x2EEF1A4ULL, 0x54000081u, 0xD503201Fu },
+    // Companion fixes for PhotonNetwork::set_offlineMode(Boolean) @0x2EEF11C. Its head is
+    //   0x2EEF19C ldrb w8,[statics,#0x61] (isOfflineMode) ; 0x2EEF1A0 cmp w8,w21 (w21 = value&1)
+    //   0x2EEF1A4 b.ne 0x2EEF1B4 (continue) ; 0x2EEF1A8 ldp ; ldp ; ret   <- early return is the FALL-THROUGH
+    // and then refuses with LogError("Can't start OFFLINE mode while connected!") when get_connected() is true
+    // (0x2EEF1C8 tbz w0,#0 -> 0x2EEF200 = proceed). Stock ConnectOfflineAsync avoided both by Disconnect()-ing first;
+    // our redirect to MatchingAIBattle skips that, so set_offlineMode(true) must be re-entrant and non-refusing.
+    // embMATCH1 BUG (device-confirmed 2026-12-07, root cause by the wf_255b3e17-259 skeptic): embMATCH1 NOP'd the
+    // b.ne at 0x2EEF1A4, which made the early return UNCONDITIONAL — every set_offlineMode call in the game became a
+    // no-op, so OnConnectedToMaster was never sent and the classic-lobby spinner (no timeout while
+    // LobbyMatchCtrl.IsMatch==1) stayed up forever. Reviews A and B both missed the inversion. Correct fix, one word:
+    // cmp w8,w21 -> cmn w8,w21 (adds wzr,w8,w21). Both operands are 0/1, so Z is set only when both are 0 and the
+    // stock b.ne then skips the early return unless value==false AND offline mode is already off. Result: value=true
+    // always proceeds (re-entry runs the fresh-session path: PeerState!=Disconnected ? peer.Disconnect() : skip ->
+    // strb 1 [+0x61] -> ChangeLocalID(-1) -> SendMonoMessage(OnConnectedToMaster)); value=false behaves exactly as
+    // stock. One atomic word, no transient state. The refusal skip stays as it was (it was correct). Both sites are
+    // HTProtect-ENCRYPTED at rest; the expects are the decoded words and the gate thread polls until they appear.
+    // Leaving a room offline clears offlineModeRoom (PhotonNetwork::LeaveRoom @0x2EF3D54 str xzr,[statics,#0x68]),
+    // so the offline CreateRoom guard at 0x2EF2954 does not block a second match; confirm on device.
+    { "PhotonNetwork::set_offlineMode: cmp->cmn so only (false,false) early-returns (re-entrant offline=true)",
+      0x2EEF1A0ULL, 0x6B15011Fu, 0x2B15011Fu },
     { "PhotonNetwork::set_offlineMode: skip the get_connected refusal (let the PeerState path disconnect)",
       0x2EEF1C8ULL, 0x360001C0u, 0x1400000Eu },
+    // MapInterface::CheckSystemMapMD5(String) @0x34AFA7C hashes the two files of a system map and, on a mismatch
+    // (or an exception), calls CopySystemMapDatas to re-unpack the maps and returns false. All 29 callers treat
+    // false as tampering: LobbyManager::OnJoinedRoom (0x315D2D4 tbz) then calls MutiplayCheatProtectCtrl::Enter,
+    // which we stub to ret, so a failed check would hang the match silently (likely on the first-ever room join of
+    // an install that never went online). Return true after the repair instead: 0x34AFF6C mov w0,wzr -> mov w0,#1
+    // (both the mismatch path and the catch path return through it; 0x34AFF84 `and w0,w0,#1` keeps the value).
+    { "MapInterface::CheckSystemMapMD5: report success after its own CopySystemMapDatas repair",
+      0x34AFF6CULL, 0x2A1F03E0u, 0x52800020u },
 };
 #define N_EARLY_WORD_PATCHES ((int)(sizeof(EARLY_WORD_PATCHES) / sizeof(EARLY_WORD_PATCHES[0])))
 
@@ -553,6 +556,190 @@ static void install_force_onaddlistener_hook(uintptr_t base) {
     }
     LOGI("forcehook: WarehouseWindow::OnEnable -> force OnAddListener @%p (tramp %p)", (void *)site, (void *)tr);
 }
+// ---- diagnostics: entry-trace hooks (embMATCH2) --------------------------------------------------
+// The game turns managed logging off after boot, so the offline-match chain is invisible on device. Each
+// TRACE_TARGETS entry gets ONE word patched: its first instruction becomes `b stub`, where `stub` is a private
+// page within +-128 MiB holding
+//   0x00 ldr x17,=ctx ; 0x04 ldr x16,=cnr_trace_common ; 0x08 br x16 ; 0x0c nop
+//   0x10 <displaced first instruction> ; 0x14 ldr x16,=site+4 ; 0x18 br x16 ; 0x1c nop
+//   0x20 ctx (8) ; 0x28 &cnr_trace_common (8) ; 0x30 site+4 (8)
+// x16/x17 are the AAPCS64 intra-procedure-call scratch registers: a caller may not expect them preserved
+// across a call, so using them at a function entry is invisible to it (linker veneers do the same).
+// cnr_trace_common saves x0-x15, x17, x18, x29, x30, NZCV and q0-q7, logs through cnr_trace_log (first
+// TRACE_MAX hits per site), restores everything and branches to ctx->resume (stub+0x10), which runs the
+// displaced instruction and returns to site+4. Every target's first word is a position-independent frame push
+// (str/stp x30 or sub sp), checked here again: anything PC-relative is refused. The expect word doubles as the
+// decode guard (sites may be HTProtect-encrypted at rest) and the build guard, exactly like EARLY_WORD_PATCHES.
+// The two MutiplayCheatProtect entries are EARLY_STUBS (movz w0,#0 ; ret): their expect is the stub's first
+// word, so they are hooked only after the stub is in place and the displaced word is that movz.
+// Logging goes through __android_log_print, which takes only liblog's own lock; we never hook liblog.
+#define TRACE_MAX 20
+typedef struct { const char *name; uint64_t rva; uint32_t expect; } cnr_trace_target_t;
+static const cnr_trace_target_t TRACE_TARGETS[] = {
+    { "LobbyMatchWindow::MatchingGame",               0x43FE914ULL, 0xF81D0FFEu },
+    { "LobbyMatchCtrl::MatchingJoinRoom",             0x3FAB9D8ULL, 0xF81C0FFEu },
+    { "BattleBtnControl::MatchingAIBattle",           0x35F71E0ULL, 0xA9BE57FEu },
+    { "PhotonNetwork::set_offlineMode",               0x2EEF11CULL, 0xA9BE57FEu },
+    { "PhotonNetwork::Disconnect",                    0x2EEBCB8ULL, 0xF81E0FFEu },
+    { "PhotonNetwork::LeaveRoom",                     0x2EF3C8CULL, 0xD10103FFu },
+    { "LobbyManager::OnConnectedToMaster",            0x315E234ULL, 0xD10243FFu },
+    { "LobbyManager::CreateRoom",                     0x315E608ULL, 0xD10503FFu },
+    { "LobbyManager::CreateRoomAddShadowFileFinshed", 0x3160364ULL, 0xD101C3FFu },
+    { "PhotonNetwork::CreateRoom(s,opt,lobby)",       0x2EF2B34ULL, 0xA9BD5FFEu },
+    { "PhotonNetwork::CreateRoom(s,opt,lobby,exp)",   0x2EF2894ULL, 0xF81C0FFEu },
+    { "PhotonNetwork::EnterOfflineRoom",              0x2EF2BA4ULL, 0xF81C0FFEu },
+    { "LobbyManager::OnJoinedRoom",                   0x315CD74ULL, 0xF81B0FFEu },
+    { "MapInterface::CheckSystemMapMD5",              0x34AFA7CULL, 0xF81B0FFEu },
+    { "LobbyWaitingCtrl::Enter",                      0x3FAEA54ULL, 0xF81E0FFEu },
+    { "LobbyWaitingCtrl::Exit",                       0x3FAEDE0ULL, 0xF81E0FFEu },
+    { "GameStateManager::ChangeGameStateTo",          0x3EA9AF4ULL, 0xF81C0FFEu },
+    { "NetworkLogic::Start",                          0x33096E0ULL, 0xA9BD5FFEu },
+    { "MutiplayCheatProtectCtrl::Enter (stubbed)",    0x3FB5E90ULL, 0x52800000u },
+    { "LoadScenes::MutiplayCheatProtectEnter (stubbed)", 0x37A3254ULL, 0x52800000u },
+};
+#define N_TRACE_TARGETS ((int)(sizeof(TRACE_TARGETS) / sizeof(TRACE_TARGETS[0])))
+
+typedef struct { const char *name; uint32_t hits; uintptr_t resume; } cnr_trace_ctx_t;
+static cnr_trace_ctx_t g_trace_ctx[N_TRACE_TARGETS];
+
+// Called only from cnr_trace_common: x0 = ctx, x1..x4 = the hooked method's x0..x3. Returns the resume address.
+__attribute__((visibility("hidden"), used))
+uintptr_t cnr_trace_log(cnr_trace_ctx_t *c, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
+    uint32_t n = __atomic_add_fetch(&c->hits, 1, __ATOMIC_RELAXED);
+    if (n <= TRACE_MAX)
+        LOGI("trace: %s #%u x0=%p x1=%p x2=%p x3=%p tid=%d", c->name, n, (void *)a0, (void *)a1, (void *)a2,
+             (void *)a3, (int)gettid());
+    return c->resume;
+}
+
+#if defined(__aarch64__)
+__asm__(
+    ".text\n"
+    ".balign 16\n"
+    ".globl cnr_trace_common\n"
+    ".hidden cnr_trace_common\n"
+    ".type cnr_trace_common,%function\n"
+    "cnr_trace_common:\n"
+    "    sub  sp, sp, #0x140\n"
+    "    stp  x0, x1, [sp, #0x00]\n"
+    "    stp  x2, x3, [sp, #0x10]\n"
+    "    stp  x4, x5, [sp, #0x20]\n"
+    "    stp  x6, x7, [sp, #0x30]\n"
+    "    stp  x8, x9, [sp, #0x40]\n"
+    "    stp  x10, x11, [sp, #0x50]\n"
+    "    stp  x12, x13, [sp, #0x60]\n"
+    "    stp  x14, x15, [sp, #0x70]\n"
+    "    stp  x17, x18, [sp, #0x80]\n"
+    "    stp  x29, x30, [sp, #0x90]\n"
+    "    mrs  x9, nzcv\n"
+    "    str  x9, [sp, #0xa0]\n"
+    "    stp  q0, q1, [sp, #0xb0]\n"
+    "    stp  q2, q3, [sp, #0xd0]\n"
+    "    stp  q4, q5, [sp, #0xf0]\n"
+    "    stp  q6, q7, [sp, #0x110]\n"
+    "    add  x29, sp, #0x90\n"
+    "    mov  x4, x3\n"
+    "    mov  x3, x2\n"
+    "    mov  x2, x1\n"
+    "    mov  x1, x0\n"
+    "    mov  x0, x17\n"
+    "    bl   cnr_trace_log\n"
+    "    mov  x16, x0\n"
+    "    ldp  q6, q7, [sp, #0x110]\n"
+    "    ldp  q4, q5, [sp, #0xf0]\n"
+    "    ldp  q2, q3, [sp, #0xd0]\n"
+    "    ldp  q0, q1, [sp, #0xb0]\n"
+    "    ldr  x9, [sp, #0xa0]\n"
+    "    msr  nzcv, x9\n"
+    "    ldp  x29, x30, [sp, #0x90]\n"
+    "    ldp  x17, x18, [sp, #0x80]\n"
+    "    ldp  x14, x15, [sp, #0x70]\n"
+    "    ldp  x12, x13, [sp, #0x60]\n"
+    "    ldp  x10, x11, [sp, #0x50]\n"
+    "    ldp  x8, x9, [sp, #0x40]\n"
+    "    ldp  x6, x7, [sp, #0x30]\n"
+    "    ldp  x4, x5, [sp, #0x20]\n"
+    "    ldp  x2, x3, [sp, #0x10]\n"
+    "    ldp  x0, x1, [sp, #0x00]\n"
+    "    add  sp, sp, #0x140\n"
+    "    br   x16\n"
+    ".size cnr_trace_common, .-cnr_trace_common\n");
+#endif
+extern char cnr_trace_common[];
+
+// 1 if a displaced first word cannot run from another address (PC-relative): refuse the site.
+static int trace_word_pc_relative(uint32_t w) {
+    if ((w & 0x1F000000u) == 0x10000000u) return 1; // ADR / ADRP
+    if ((w & 0x7C000000u) == 0x14000000u) return 1; // B / BL
+    if ((w & 0xFF000010u) == 0x54000000u) return 1; // B.cond
+    if ((w & 0x7E000000u) == 0x34000000u) return 1; // CBZ / CBNZ
+    if ((w & 0x7E000000u) == 0x36000000u) return 1; // TBZ / TBNZ
+    if ((w & 0x3B000000u) == 0x18000000u) return 1; // LDR / LDRSW / PRFM (literal)
+    return 0;
+}
+
+// One RWX page whose start is within B range (+-128 MiB, with margin) of `site`; 0 if none is free.
+static void *alloc_exec_b_range(uintptr_t site) {
+    long ps = sysconf(_SC_PAGESIZE);
+    const uintptr_t R = 120ULL << 20;
+    uintptr_t lo = site > R ? site - R : (uintptr_t)ps, hi = site + R;
+    FILE *f = fopen("/proc/self/maps", "re");
+    if (!f) return 0;
+    char line[256]; uintptr_t prev = 0; void *got = 0;
+    while (!got && fgets(line, sizeof(line), f)) {
+        unsigned long s, e;
+        if (sscanf(line, "%lx-%lx", &s, &e) != 2) continue;
+        if (prev && s > prev) {
+            uintptr_t glo = prev > lo ? prev : lo, ghi = s < hi ? s : hi;
+            if (ghi >= glo + (uintptr_t)ps) {
+                // take the end of the gap nearest the site
+                uintptr_t a = (glo > site) ? glo : ((ghi - (uintptr_t)ps) & ~((uintptr_t)ps - 1));
+                if (a < glo) a = glo;
+                void *p = mmap((void *)a, (size_t)ps, PROT_READ | PROT_WRITE | PROT_EXEC,
+                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+                if (p != MAP_FAILED) {
+                    int64_t d = (int64_t)(uintptr_t)p - (int64_t)site;
+                    if (d > -(1LL << 27) + 4096 && d < (1LL << 27) - 4096) got = p;
+                    else munmap(p, (size_t)ps);
+                }
+            }
+        }
+        prev = e;
+    }
+    fclose(f);
+    return got;
+}
+
+// Install one hook. Returns 1 installed, -1 refused (terminal), 0 not ready yet (retry next tick).
+static int install_trace(uintptr_t base, int i) {
+    const cnr_trace_target_t *t = &TRACE_TARGETS[i];
+    uintptr_t site = base + t->rva;
+    uint32_t w0 = 0;
+    if (read_word(site, &w0) != 0 || w0 != t->expect) return 0;
+    if (trace_word_pc_relative(w0)) { LOGW("trace: %s first word %08x is PC-relative; refused", t->name, w0); return -1; }
+    uint32_t *st = (uint32_t *)alloc_exec_b_range(site);
+    if (!st) { LOGW("trace: %s no page within branch range; refused", t->name); return -1; }
+    cnr_trace_ctx_t *c = &g_trace_ctx[i];
+    c->name = t->name; c->hits = 0; c->resume = (uintptr_t)&st[4];
+    st[0] = 0x58000111u; // ldr x17, #0x20
+    st[1] = 0x58000130u; // ldr x16, #0x28
+    st[2] = 0xD61F0200u; // br  x16
+    st[3] = 0xD503201Fu; // nop
+    st[4] = w0;          // displaced first instruction (position-independent, checked above)
+    st[5] = 0x580000F0u; // ldr x16, #0x30
+    st[6] = 0xD61F0200u; // br  x16
+    st[7] = 0xD503201Fu; // nop
+    uintptr_t ctx = (uintptr_t)c, common = (uintptr_t)cnr_trace_common, ret = site + 4;
+    memcpy(&st[8], &ctx, 8); memcpy(&st[10], &common, 8); memcpy(&st[12], &ret, 8);
+    __builtin___clear_cache((char *)st, (char *)&st[14]);
+    int64_t d = (int64_t)(uintptr_t)st - (int64_t)site;
+    uint32_t b = 0x14000000u | (uint32_t)((d >> 2) & 0x03FFFFFFu);
+    int rc = write_word(site, b);
+    if (rc != 0) { LOGW("trace: %s site write failed (errno=%d)", t->name, -rc); munmap(st, (size_t)sysconf(_SC_PAGESIZE)); return -1; }
+    LOGI("trace: hooked %s @%p (was %08x, stub %p)", t->name, (void *)site, w0, (void *)st);
+    return 1;
+}
+
 // (embDBG..embDBG4: a developer debug-menu injector lived here — it attached the game's leftover AIBattleTest
 // OnGUI harness at runtime via the il2cpp C API, driven by a main-thread HomeWindow::OnEnable hook. It was
 // DEVICE-PROVEN to attach and render ("dbgmenu: attached"), which validates the il2cpp runtime-injection
@@ -584,10 +771,11 @@ static void *gate_thread(void *_unused) {
     int bdone[N_GATE_PATCHES]; memset(bdone, 0, sizeof(bdone));
     int sdone[N_EARLY_STUBS]; memset(sdone, 0, sizeof(sdone));
     int wdone[N_EARLY_WORD_PATCHES]; memset(wdone, 0, sizeof(wdone));
+    int tdone[N_TRACE_TARGETS]; memset(tdone, 0, sizeof(tdone));
 #ifdef CNR_MINIMAL
     int left = N_GATE_PATCHES; // minimal: only the sign-in gate branch; no anti-cheat/ff_late stubs
 #else
-    int left = N_GATE_PATCHES + N_EARLY_STUBS + N_EARLY_WORD_PATCHES;
+    int left = N_GATE_PATCHES + N_EARLY_STUBS + N_EARLY_WORD_PATCHES + N_TRACE_TARGETS;
 #endif
     for (int tick = 0; tick < 3000 && left > 0; tick++) { // poll every 10 ms, up to ~30 s
         for (int i = 0; i < N_GATE_PATCHES; i++) {
@@ -629,6 +817,11 @@ static void *gate_thread(void *_unused) {
             else         LOGW("gate: %s @%p FAILED (mprotect errno=%d)", p->name, (void *)at, -rc);
             wdone[i] = 1; left--;
         }
+        // Entry-trace hooks go last in the tick, so a stub/word patch at the same site is already in place.
+        for (int i = 0; i < N_TRACE_TARGETS; i++) {
+            if (tdone[i]) continue;
+            if (install_trace(g_il2cpp_base, i) != 0) { tdone[i] = 1; left--; }
+        }
 #endif
         if (left > 0) usleep(10 * 1000);
     }
@@ -655,8 +848,14 @@ static void *gate_thread(void *_unused) {
         LOGW("gate: %s NOT applied: word %08x, expected %08x",
              EARLY_WORD_PATCHES[i].name, w, EARLY_WORD_PATCHES[i].expect);
     }
+    for (int i = 0; i < N_TRACE_TARGETS; i++) {
+        if (tdone[i]) continue;
+        uint32_t w = 0;
+        read_word(g_il2cpp_base + TRACE_TARGETS[i].rva, &w);
+        LOGW("trace: %s NOT hooked: first word %08x, expected %08x", TRACE_TARGETS[i].name, w, TRACE_TARGETS[i].expect);
+    }
 #endif
-    (void)sdone; (void)wdone;
+    (void)sdone; (void)wdone; (void)tdone;
     return 0;
 }
 
