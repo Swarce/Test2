@@ -1150,3 +1150,27 @@ easter-egg-not-triggered LogError and the ads-not-ready warning are stock noise)
 MutiplayResultCtrl.NewGame 4 s later. New, not blocking: one NullReferenceException in BattleCtrl::CheckBattleScore
 (lr rva 3f6bd90) on returning home; base utype 1 (a name string, sent while typing) and
 `NewExtendUgcItemLimitRequest` are unhandled.
+
+**embMATCH6 (2026-12-07): player-like bots (Tier 3) — expected; to be confirmed on a device.** Loader only (server
+unchanged, ecff5db9…). New hosts/embedded/native/ai_hooks.c (#included by boot.c), design in
+docs/design/ai-behaviour.md; spec workflow wf_75d6c6e8-e4a (4 specs, each adversarially verified, plus a synthesis
+with a compile harness). Contents:
+- Tier 1/2 words (aim spread 0.8°→3°, slower turning, no blind through-wall acquisition, 10 m all-round radius,
+  less chasing through walls, shorter bursts with more reload pauses, isOptimize behaviours, coherent left/right
+  strafing on 3 m legs with a 0.61 s tick, peek-weighted Warning cycle, retaliation) minus the dropped 0x4140FA0,
+  0x32307D4 and the Search backpedal 0x4140D80; free-for-all damage 1.3x→1.0x (0x387F7FC).
+- Five inline hooks (b → slot → C function with the il2cpp prototype; original via trampoline): AttackState::Execute
+  (peek state machine REACT→ENGAGE→DUCK→HOLD→PEEK with a capped 0.25–0.4 s reaction, last-seen recorder),
+  FindHidePosition (cover = gun line AND head line blocked, same floor, ≤8 candidates, 1 s cache keyed by flags),
+  FindClosetTarget (go to the last-seen position, then sweep near it, then stock), GetWalkDir (strafe/backpedal/idle
+  legs for AI bots, no Unity calls), RandomJump (per-frame tick). Two-phase all-or-nothing install, per-bot table
+  with weak GC handles, kill switch after 3 anomalies or if `files/cnr_no_t3` exists (checked every 300 frames). Hop
+  off (T3_ENABLE_HOP=0).
+Reviews (wf_de8ce37b-83a: ABI, install, behaviour lenses, each finding verified) found no blockers; fixed: cover cache
+keyed by flags, head-line cover test, search ring fallback, nextTime heal on every pass-through, walk freshness,
+busy stamp, hold stutter, same-floor cover, process_vm_readv probe. A fix verifier then found no blockers; its
+remaining items are applied too. libcnrboot.so a3fa274e…; split `cnr-b01embMATCH6-config.arm64_v8a.apk` signed
+bfa12fc0….
+Breadcrumbs: `ai: <name> @rva … -> …` per word; `t3: hooked …` ×5 and `t3: 5 hooks installed (hop=0)`; in the first
+match `t3: main thread tid=…` and `t3: learned klass …`; `t3: stats` about every 1800 frames (sm, ph R/E/D/H/P,
+hide/close/walk, cover); failures `t3: anomaly`, `t3: KILL SWITCH`, `t3: NOT installed`, `ai: NOT applied`.

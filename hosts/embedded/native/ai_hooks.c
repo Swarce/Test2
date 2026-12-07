@@ -394,7 +394,7 @@ static t3_v3 t3_bot_pos(t3_bot_t *e, void *ai) {
 #define CV_RING_MIN     2.0f
 #define CV_THREAT_MIN   5.0f
 #define CV_MAX_CAND     14
-#define CV_MAX_LC       8
+#define CV_MAX_LC       8       // candidates tested per search (each costs up to 2 Linecasts: gun + head line)
 #define CV_CACHE_S      1.0f
 #define CV_CACHE_MOVE   2.0f
 #define CF_GAME_LOS     1       // thr is mTarget's live position: hold test may use CheckObstacleWithTarget
@@ -476,10 +476,12 @@ static int cnr_find_cover(t3_bot_t *e, void *ai, t3_v3 thr, t3_v3 *out, int flag
     t3_v3 best = bot;
     if (!(flags & CF_NO_HOLD) && d_bt >= CV_THREAT_MIN) {            // already in cover?
         lc++;
-        int b = (flags & CF_GAME_LOS) ? (T3C(t3_fn_b, T3_RVA_CHECKOBST)(ai, 0) & 1) : t3_los_blocked(bot, thr_eye, mask);
+        int b = (flags & CF_GAME_LOS) ? ((T3C(t3_fn_b, T3_RVA_CHECKOBST)(ai, 0) & 1) && t3_lc_blocked_h(bot, thr, CV_HEAD_H, mask))
+                                      : t3_los_blocked(bot, thr_eye, mask);   // gun line (game) + head line
         if (b) { found = 1; best = bot; }
     }
-    if (!found && has_prev && t3_dxz(prev, bot) <= CV_NP_MAX && t3_cover_score(bot, thr, d_bt, prev) >= 0.f &&
+    if (!found && has_prev && t3_dxz(prev, bot) <= CV_NP_MAX && fabsf(prev.y - bot.y) <= 1.5f &&
+        t3_cover_score(bot, thr, d_bt, prev) >= 0.f &&
         (!(flags & CF_NO_HOLD) || t3_dxz(prev, bot) >= CV_RING_MIN)) {   // hysteresis: keep the old cover
         lc++;
         if (t3_los_blocked(prev, thr_eye, mask)) { found = 1; best = prev; }
@@ -580,9 +582,10 @@ static void pk_engage(t3_bot_t *e, void *self) {
     T3_RD(float, self, ST_NEXTTIME) = g_t3_now - PK_FORCE_TICK;   // one stock tick this frame
 }
 static void pk_hold(t3_bot_t *e, void *ai, t3_v3 me) {
-    if (t3_dxz(me, e->cover) <= 1.0f) T3C(t3_fn_setf, T3_RVA_SETSPEED)(ai, 0.f, 0);   // else keep walking in (review G5)
+    float far = t3_dxz(me, e->cover);
+    if (far <= 1.0f) T3C(t3_fn_setf, T3_RVA_SETSPEED)(ai, 0.f, 0);   // else keep walking in (review G5)
     pk_phase(e, PH_HOLD);
-    e->t_until = g_t3_now + t3_rand(PK_HOLD_MIN, PK_HOLD_MAX);
+    e->t_until = g_t3_now + t3_rand(PK_HOLD_MIN, PK_HOLD_MAX) + (far > 1.0f ? far / 4.5f : 0.f);   // PK_HOLD_CAP bounds it
 }
 // Returns 1 = suppress the stock tick this frame, 0 = run stock unmodified (ENGAGE / pass-through).
 static int pk_pre(t3_bot_t *e, void *self, void *ai) {
@@ -673,6 +676,7 @@ static void h_exec(void *self, void *ai, const void *mi) {
     float saved = T3_RD(float, self, ST_NEXTTIME);
     if (saved > now + 60.f) saved = now - PK_FORCE_TICK;   // heal a suppress value left by an unwound throw
     if (suppress) T3_RD(float, self, ST_NEXTTIME) = now + PK_SUPPRESS;
+    else if (T3_RD(float, self, ST_NEXTTIME) > now + 60.f) T3_RD(float, self, ST_NEXTTIME) = saved;   // healed
     o_exec(self, ai, mi);                        // exactly once; stock dead-target switch + RotateToTarget always run
     if (suppress) T3_RD(float, self, ST_NEXTTIME) = saved;
     if (e->ai == ai && T3_RD(void *, ai, AI_STATE) != self) e->phase = PH_NONE;   // stock left AttackState
@@ -721,7 +725,7 @@ static t3_v3 h_closest(void *ai, int32_t addtive, const void *mi) {
     if (age < 0.f || age >= LK_SWEEP_T) return o_closest(ai, eff, mi);
     e->lk_handled++;
     g_st_close_own++;
-    g_busy_close = g_t3_frame;                   // the C-only part below (o_closest calls are not re-entrant here)
+    g_busy_close = g_t3_frame;                   // until return; a throw from o_closest leaves it for this frame only
     t3_v3 lk = e->ls_pos, out = lk;
     if (age < LK_GO_T) { out.x += t3_rand(-0.5f, 0.5f); out.z += t3_rand(-0.5f, 0.5f); }
     else {
@@ -740,12 +744,14 @@ static t3_v3 h_closest(void *ai, int32_t addtive, const void *mi) {
             t3_v3 ring = t3v(lk.x + r * c, lk.y, lk.z + r * s);
             // NavMeshAgent.Raycast traces from the BOT, so its hit is an edge between the bot and the ring point,
             // not a snap of the ring point (review G2). SetDestination snaps the raw point itself; use the ray only
-            // to fall back to lk when the ring point is clearly unreachable in a straight line from lk's side.
+            // to fall back to lk when the bot is near lk and the ring point is clearly blocked from there.
             void *ag = T3_RD(void *, ai, AI_AGENT);
-            if (t3_alive(ag) && (T3C(t3_fn_b, T3_RVA_ENABLED)(ag, 0) & 1) && (T3C(t3_fn_b, T3_RVA_ONMESH)(ag, 0) & 1)) {
+            t3_v3 me = t3_bot_pos(e, ai);   // the ray starts at the bot, so it only says something about ring when near lk
+            if (t3_dxz(me, lk) < 4.f && t3_alive(ag) && (T3C(t3_fn_b, T3_RVA_ENABLED)(ag, 0) & 1) &&
+                (T3C(t3_fn_b, T3_RVA_ONMESH)(ag, 0) & 1)) {
                 t3_navhit h; memset(&h, 0, sizeof h);
                 int hit = T3C(t3_fn_navray, T3_RVA_NAVRAY)(ag, ring, &h, 0) & 1;
-                if (hit && h.hit && t3_dxz(h.pos, ring) > 1.0f && t3_dxz(h.pos, lk) > 1.0f) ring = lk;
+                if (hit && h.hit && t3_dxz(h.pos, ring) > 1.0f) ring = lk;
             }
             out = ring;
         }
