@@ -800,3 +800,15 @@ lifecycle before committing a fix: WarehouseWindow::OnEnable (does it fire on op
 WarehouseWindow::OnRemoveListener (is 0x5A6 stripped on hide?). New `wh-lifecycle` diag line. If OnEnable fires
 but OnAddListener doesn't -> fix = force OnAddListener(this) from the OnEnable hook (methodInfo unused). Loader-only;
 apksigner PASS, cert bfa12fc0…c43928. Diagnostic build.
+
+**embINV14 (2026-12-07): THE FIX — force WarehouseWindow::OnAddListener from OnEnable.** embINV13 device log
+settled the lifecycle: on opening the inventory, OnEnable RAN (window=0x69fb7ced80) but OnAddListener never ran
+and OnRemoveListener never ran — so the window's 0x5A6 weapon-list listener is simply never registered (the base
+lifecycle's OnAddListener invocation is skipped), and the broadcast is dropped. Fix: an inline hook on
+WarehouseWindow::OnEnable (0x4550978) that force-calls OnAddListener(this,0) once per window instance (its
+MethodInfo arg is unused; OnRemoveListener never fires so one registration persists). Custom call-trampoline
+preserves x0/x1/x30 across the call, relocates the 4 PI prologue words, returns to OnEnable+16; all 17 opcodes
+capstone-verified; trampoline allocated within ADRP range. Self-verifying via the retained diag: after the force,
+wh-subscribe should read "OnAddListener RAN" and wh-handler "INVOKED", and the grid should show the 18 owned
+weapons. Loader-only; libcnrsrv.so unchanged; apksigner PASS, cert bfa12fc0…c43928. First FIX build (not a probe);
+awaiting device confirmation.

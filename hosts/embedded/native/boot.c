@@ -465,6 +465,57 @@ static void install_capture_hook(uintptr_t base, uintptr_t site_rva, uint32_t ex
     }
     LOGI("caphook[%s]: hooked @%p -> tramp %p", tag, (void *)site, (void *)tr);
 }
+// THE FIX: WarehouseWindow::OnEnable runs on open but the base lifecycle never calls the window's
+// OnAddListener, so its 0x5A6 weapon-list listener is never registered and the broadcast is dropped (device-
+// proven: OnEnable RAN, OnAddListener never ran, OnRemoveListener never ran, broadcast count=18). We hook
+// OnEnable's entry and force-call OnAddListener(this) once per window instance (its MethodInfo arg is unused;
+// OnRemoveListener never fires so one registration sticks). After this the window receives 0x5A6 and renders the
+// owned weapons. Trampoline preserves x0/x1/x30 across the call, runs the 4 original (PI) prologue words, returns.
+static volatile uintptr_t g_wh_forced_inst;   // last WarehouseWindow we force-registered (guards against re-add)
+static void install_force_onaddlistener_hook(uintptr_t base) {
+    uintptr_t site = base + 0x4550978ULL;              // WarehouseWindow::OnEnable
+    uint32_t orig[4];
+    for (int i = 0; i < 4; i++)
+        if (read_word(site + 4 * i, &orig[i]) != 0) { LOGW("forcehook: site not readable @%p", (void *)site); return; }
+    if (orig[0] != 0xA9BC67FEu) { LOGW("forcehook: word0 %08x != expect A9BC67FE; skipped", orig[0]); return; }
+    uint32_t *tr = (uint32_t *)alloc_exec_near(site);
+    if (!tr) { LOGW("forcehook: alloc failed"); return; }
+    uintptr_t g_oe = (uintptr_t)&g_wh_onenable, g_fi = (uintptr_t)&g_wh_forced_inst;
+    uintptr_t onaddl = base + 0x454F4A0ULL, ret = site + 16;
+    static const uint32_t code[] = {
+        0x580002D1u, // 0x00 ldr x17,#0x58   -> &g_wh_onenable
+        0xF9000220u, // 0x04 str x0,[x17]     (diag: g_wh_onenable = this)
+        0xD10083FFu, // 0x08 sub sp,sp,#0x20
+        0xA90007E0u, // 0x0c stp x0,x1,[sp]
+        0xF9000BFEu, // 0x10 str x30,[sp,#0x10]
+        0x58000271u, // 0x14 ldr x17,#0x4c   -> &g_wh_forced_inst
+        0xF9400230u, // 0x18 ldr x16,[x17]
+        0xEB00021Fu, // 0x1c cmp x16,x0
+        0x540000A0u, // 0x20 b.eq #0x14       (already forced -> skip to 0x34)
+        0xF9000220u, // 0x24 str x0,[x17]     (g_wh_forced_inst = this)
+        0xD2800001u, // 0x28 mov x1,#0        (MethodInfo = 0; x0 already = this)
+        0x580001F0u, // 0x2c ldr x16,#0x3c   -> OnAddListener addr
+        0xD63F0200u, // 0x30 blr x16          (OnAddListener(this,0))
+        0xF9400BFEu, // 0x34 ldr x30,[sp,#0x10]
+        0xA94007E0u, // 0x38 ldp x0,x1,[sp]
+        0x910083FFu, // 0x3c add sp,sp,#0x20
+        0, 0, 0, 0,  // 0x40..0x4c orig0..3 (filled below)
+        0x58000111u, // 0x50 ldr x17,#0x20   -> ret
+        0xD61F0220u, // 0x54 br x17
+    };
+    for (int i = 0; i < 22; i++) tr[i] = code[i];
+    int ok = 1;
+    for (int i = 0; i < 4; i++) tr[16 + i] = reloc_word(orig[i], site + 4 * i, (uintptr_t)&tr[16 + i], &ok);
+    if (!ok) { LOGW("forcehook: ADRP out of range; skipped"); munmap(tr, 4096); return; }
+    memcpy(&tr[22], &g_oe, 8); memcpy(&tr[24], &g_fi, 8); memcpy(&tr[26], &onaddl, 8); memcpy(&tr[28], &ret, 8);
+    __builtin___clear_cache((char *)tr, (char *)tr + 0x78);
+    uintptr_t tra = (uintptr_t)tr; uint32_t lo = (uint32_t)tra, hi = (uint32_t)(tra >> 32);
+    if (write_word(site + 8, lo) != 0 || write_word(site + 12, hi) != 0 ||
+        write_word(site + 4, 0xD61F0220u) != 0 || write_word(site + 0, 0x58000051u) != 0) {
+        LOGW("forcehook: site patch failed"); return;
+    }
+    LOGI("forcehook: WarehouseWindow::OnEnable -> force OnAddListener @%p (tramp %p)", (void *)site, (void *)tr);
+}
 static void install_capture_hooks(uintptr_t base) {
     // Entry: store x0 (this) -> g_wh_ctrl. str x0,[x17] = 0xF9000220. expect sub sp,sp,#0xc0 = 0xD10303FF.
     install_capture_hook(base, WH_DISPLAYWEAPONS_RVA, 0xD10303FFu, 0xF9000220u, &g_wh_ctrl, "entry");
@@ -482,8 +533,9 @@ static void install_capture_hooks(uintptr_t base) {
     install_capture_hook(base, WH_ONADDLISTENER_RVA, 0xF81D0FFEu, 0xF9000220u, &g_wh_subscribed, "subscribe");
     // The OTHER candidate 0x5A6 receiver: WarehouseWeaponController::OnRefreshList_Weapon. store x2 (list) -> g_wc_list.
     install_capture_hook(base, WC_ONREFRESH_RVA, 0xA9BD5FFEu, 0xF9000222u, &g_wc_list, "wc-handler");
-    // Lifecycle: does WarehouseWindow enable on open, and is its 0x5A6 listener being stripped by OnRemoveListener?
-    install_capture_hook(base, 0x4550978ULL, 0xA9BC67FEu, 0xF9000220u, &g_wh_onenable, "onenable");
+    // FIX: force the window's OnAddListener (registers its 0x5A6 weapon-list listener) from OnEnable.
+    install_force_onaddlistener_hook(base);
+    // Keep watching OnRemoveListener: it must stay not-run for the single forced registration to persist.
     install_capture_hook(base, 0x454FF0CULL, 0xF81D0FFEu, 0xF9000220u, &g_wh_removed, "onremove");
 }
 
