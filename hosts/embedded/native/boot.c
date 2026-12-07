@@ -366,37 +366,48 @@ static int read_ptr(uintptr_t addr, uintptr_t *out) {
 // logging in the hot path). The 4-word prologue (sub sp; stp x29,x30; stp x28,x27; stp x26,x25) is all
 // position-independent, so it is copied verbatim into the trampoline. Patched once at the boot settle window,
 // long before any UI loads DisplayWeapons, so the 16-byte site rewrite is never torn by a concurrent call.
-static volatile uintptr_t g_wh_ctrl;          // last WarehouseWeaponListCtrl 'this' seen by DisplayWeapons
+static volatile uintptr_t g_wh_ctrl;          // DisplayWeapons ENTRY: 'this' (x0) — proves the method runs
+static volatile uintptr_t g_wh_disp_list;     // DisplayWeapons DISPATCH (0x3FE2FE4): broadcast list (x19) — proves
+                                              // the 0x5A6 event is actually raised (vs a silent throw in phase-2)
 #define WH_DISPLAYWEAPONS_RVA 0x3FE25CCULL
-#define WH_PROLOGUE0 0xD10303FFu              // sub sp, sp, #0xc0 (decoded-at-runtime expect)
-static void install_capture_hook(uintptr_t base) {
-    uintptr_t site = base + WH_DISPLAYWEAPONS_RVA;
+#define WH_DISPATCH_RVA       0x3FE2FE4ULL
+// Generic entry/point capture hook: at `site_rva` (4 position-independent words), stash register `src` into
+// `*gp`, run the 4 original words, return to site+16. `str_insn` is `str x<src>,[x17]` pre-encoded. `expect0`
+// is the decoded first word (0 = don't check). Patched at the boot settle window, before any UI call.
+static void install_capture_hook(uintptr_t base, uintptr_t site_rva, uint32_t expect0, uint32_t str_insn,
+                                 volatile uintptr_t *gp, const char *tag) {
+    uintptr_t site = base + site_rva;
     uint32_t orig[4];
     for (int i = 0; i < 4; i++) {
-        if (read_word(site + 4 * i, &orig[i]) != 0) { LOGW("caphook: site not readable yet @%p", (void *)site); return; }
+        if (read_word(site + 4 * i, &orig[i]) != 0) { LOGW("caphook[%s]: site not readable yet @%p", tag, (void *)site); return; }
     }
-    if (orig[0] != WH_PROLOGUE0) { LOGW("caphook: prologue %08x != expect %08x; skipped", orig[0], WH_PROLOGUE0); return; }
-    // Trampoline: ldr x17,#0x28; str x0,[x17]; <orig0..3>; ldr x17,#8; br x17; .quad ret; .quad &g_wh_ctrl
+    if (expect0 && orig[0] != expect0) { LOGW("caphook[%s]: word0 %08x != expect %08x; skipped", tag, orig[0], expect0); return; }
     uint32_t *tr = (uint32_t *)mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (tr == MAP_FAILED) { LOGW("caphook: mmap failed errno=%d", errno); return; }
-    uintptr_t ret = site + 16, gptr = (uintptr_t)&g_wh_ctrl;
+    if (tr == MAP_FAILED) { LOGW("caphook[%s]: mmap failed errno=%d", tag, errno); return; }
+    uintptr_t ret = site + 16, gptr = (uintptr_t)gp;
     tr[0] = 0x58000151u;            // ldr x17, #0x28  -> gptr (slots 10/11)
-    tr[1] = 0xF9000220u;            // str x0, [x17]
+    tr[1] = str_insn;               // str x<src>, [x17]
     tr[2] = orig[0]; tr[3] = orig[1]; tr[4] = orig[2]; tr[5] = orig[3];
     tr[6] = 0x58000051u;            // ldr x17, #8     -> ret (slots 8/9)
     tr[7] = 0xD61F0220u;            // br x17
     memcpy(&tr[8], &ret, 8);
     memcpy(&tr[10], &gptr, 8);
     __builtin___clear_cache((char *)tr, (char *)tr + 48);
-    // Patch the site: ldr x17,#8; br x17; .quad trampoline. Write the far data words first, the entry word last,
-    // so a (theoretical) concurrent entry never sees a half-formed jump.
     uintptr_t tra = (uintptr_t)tr;
     uint32_t lo = (uint32_t)tra, hi = (uint32_t)(tra >> 32);
     if (write_word(site + 8, lo) != 0 || write_word(site + 12, hi) != 0 ||
         write_word(site + 4, 0xD61F0220u) != 0 || write_word(site + 0, 0x58000051u) != 0) {
-        LOGW("caphook: site patch failed"); return;
+        LOGW("caphook[%s]: site patch failed", tag); return;
     }
-    LOGI("caphook: WarehouseWeaponListCtrl::DisplayWeapons entry hooked @%p -> tramp %p", (void *)site, (void *)tr);
+    LOGI("caphook[%s]: hooked @%p -> tramp %p", tag, (void *)site, (void *)tr);
+}
+static void install_capture_hooks(uintptr_t base) {
+    // Entry: store x0 (this) -> g_wh_ctrl. str x0,[x17] = 0xF9000220. expect sub sp,sp,#0xc0 = 0xD10303FF.
+    install_capture_hook(base, WH_DISPLAYWEAPONS_RVA, 0xD10303FFu, 0xF9000220u, &g_wh_ctrl, "entry");
+    // Dispatch: store x19 (broadcast list) -> g_wh_disp_list. str x19,[x17] = 0xF9000233. expect movz w0,#0x5a6
+    // = 0x5280B4C0. If this global is set after opening the inventory, the 0x5A6 event IS raised (phase-2 did not
+    // throw); if it stays null while entry fired, DisplayWeapons returns before dispatch (silent phase-2 throw).
+    install_capture_hook(base, WH_DISPATCH_RVA, 0x5280B4C0u, 0xF9000233u, &g_wh_disp_list, "dispatch");
 }
 
 // --- inventory diagnostic (read-only): why is the warehouse empty? ---------------------------------
@@ -467,6 +478,13 @@ static void *diag_thread(void *_unused) {
             LOGI("DIAG wh-ctrl=%p isCollection=%u curType=%u list=%p listCount=%d (tick %d)",
                  (void *)ctrl, isColl, wtype, (void *)list, (int)lcount, tick);
         } else { LOGI("DIAG wh-ctrl: DisplayWeapons not called yet (tick %d)", tick); }
+        // (D) DISPATCH reached? g_wh_disp_list set by the 0x3FE2FE4 hook = the 0x5A6 broadcast list. If entry
+        // fired (ctrl set) but this stays null, DisplayWeapons returns before the broadcast (silent phase-2
+        // throw on the All path) => fix is in DisplayWeapons. If this is set, the event IS raised but the
+        // WarehouseWindow handler never rendered it (no throw seen) => the fault is event delivery / subscription.
+        uintptr_t dl = g_wh_disp_list; uint32_t dcount = 0xFFFFFFFF;
+        if (dl) { read_word(dl + 0x18, &dcount); LOGI("DIAG wh-dispatch list=%p count=%d (tick %d)", (void *)dl, (int)dcount, tick); }
+        else { LOGI("DIAG wh-dispatch: 0x5A6 broadcast NOT reached yet (tick %d)", tick); }
     }
     LOGI("DIAG: done (owned_logged=%d cat_logged=%d)", owned_logged, cat_logged);
     return 0;
@@ -604,7 +622,7 @@ static void *patch_thread(void *_unused) {
         else LOGW("showall: %s @%p FAILED (mprotect errno=%d)", WORD_PATCHES[i].name, (void *)at, -rc);
     }
     LOGI("showall: applied %d/%d store-list show-all patches", wok, N_WORD_PATCHES);
-    install_capture_hook(g_il2cpp_base); // probe: capture WarehouseWeaponListCtrl 'this' (remove once resolved)
+    install_capture_hooks(g_il2cpp_base); // probe: capture DisplayWeapons entry + dispatch (remove once resolved)
     return 0;
 }
 

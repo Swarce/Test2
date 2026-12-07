@@ -736,3 +736,18 @@ tick for ~2 min. Trampoline ARM64 encodings capstone-verified; 4 position-indepe
 verbatim; patched at boot settle before any UI loads DisplayWeapons. Loader-only; apksigner PASS, cert
 bfa12fc0…c43928. Diagnostic build — decides upstream (DisplayWeapons builds empty/throws/not-called) vs
 downstream (window sink) in one device log.
+
+**embINV9 (2026-12-07): upstream PROVEN good — DisplayWeapons builds the 18-item list; probe now splits the
+downstream fault.** embINV8's capture hook on WarehouseWeaponListCtrl::DisplayWeapons showed on-device:
+`wh-ctrl isCollection=0 curType=0 listCount=18` (and curType=11 -> 0 when switching types) — i.e. DisplayWeapons
+runs on the inventory Weapon tab and builds a correct 18-item owned list into [ctrl+0x38]. No managed exception
+appeared. So the parse/build is fine and the empty grid + "Count: ???" is purely downstream in the
+WarehouseWindow sink (OnRefreshList_Weapon @0x4553D4C -> RefreshWeaponList @0x4552FDC). Static trace: the handler
+bails to a noreturn throw helper (0x2bc1cec) on any head null-check (window+0x48 grid container), but NO throw was
+logged, and if it had completed it would print "Count: N" not the "???" placeholder — so the handler is NOT being
+invoked, OR DisplayWeapons returns before the 0x5A6 broadcast (a silent, caught phase-2 throw on the All path).
+embINV9 adds a second capture hook at the DISPATCH site (0x3FE2FE4, movz w0,#0x5a6) storing the broadcast list
+(x19) -> g_wh_disp_list. New diag line `wh-dispatch`: if set after opening the inventory, the event IS raised
+(=> delivery/subscription fault in WarehouseWindow); if it stays null while entry fired, DisplayWeapons throws
+before dispatch (=> fix inside DisplayWeapons' All-case grade-grouping 0x3FE2B04). Generic hook installer;
+encodings capstone-verified. Loader-only; apksigner PASS, cert bfa12fc0…c43928. Diagnostic build.
