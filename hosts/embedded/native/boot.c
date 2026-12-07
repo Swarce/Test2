@@ -410,6 +410,18 @@ static const cnr_word_patch_t EARLY_WORD_PATCHES[] = {
     // 0x3E98F4C tbnz w0,#0,0x3E98F88 (IsNullOrEmpty(token)) -> b 0x3E98F88 (skip the connect, clear the busy flag).
     { "PhotonCustomExtensions.ConnectUsingSettings async: always take the empty-token skip (no live Photon connect)",
       0x3E98F4CULL, 0x370001E0u, 0x1400000Fu },
+    // DIAGNOSTIC (embMATCH3, revert once the battle spawns): keep Unity's managed logger on. GameUILogic::Start
+    // turns it off ~3 s after boot (Debug.unityLogger.logEnabled = false via ILogger slot 2 @0x355D7DC, the only
+    // disable site), so the exception that aborts NetworkLogic::Start in the offline bot battle was swallowed.
+    // Logger::set_logEnabled 0x6CC9708 'and w8,w1,#1' -> 'mov w8,#1': every write stores true, and Unity's
+    // uncaught-exception path then logs 'E Unity: <Exception>: <msg>' with the managed stack. Outside the
+    // HTProtect range, so it lands at tick 0, well before GameUILogic::Start.
+    { "DIAG Logger::set_logEnabled: always true (expose swallowed managed exceptions)",
+      0x6CC9708ULL, 0x12000028u, 0x52800028u },
+    // DIAGNOSTIC: Logger::set_filterLogType 0x6CC971C 'str w1,[x0,#0x1c]' -> 'ret', so a later
+    // BuglyManager::SetupUnityLoggerFilter cannot narrow the filter to Exception and hide PUN's LogError lines.
+    { "DIAG Logger::set_filterLogType: ignore (keep the default filter)",
+      0x6CC971CULL, 0xB9001C01u, 0xD65F03C0u },
 };
 #define N_EARLY_WORD_PATCHES ((int)(sizeof(EARLY_WORD_PATCHES) / sizeof(EARLY_WORD_PATCHES[0])))
 
@@ -584,44 +596,139 @@ static void install_force_onaddlistener_hook(uintptr_t base) {
 // The two MutiplayCheatProtect entries are EARLY_STUBS (movz w0,#0 ; ret): their expect is the stub's first
 // word, so they are hooked only after the stub is in place and the displaced word is that movz.
 // Logging goes through __android_log_print, which takes only liblog's own lock; we never hook liblog.
-#define TRACE_MAX 20
-typedef struct { const char *name; uint64_t rva; uint32_t expect; } cnr_trace_target_t;
+#define TRACE_MAX 40
+// Per-target flags (embMATCH3):
+//  TF_ARMER  hitting this site (NetworkLogic::Start) arms the TF_ARM sites and resets their hit counters, so
+//            each battle start gets a fresh TRACE_MAX budget for them;
+//  TF_ARM    log only while armed (generic helpers that boot would otherwise use up);
+//  TF_EXC    x0 is an Il2CppException*: log its class name and message;
+//  TF_STR0   x0 is an il2cpp object, usually a String: log the text (or the class name if not a String).
+// All object reads go through process_vm_readv (safe_read), so a bad pointer only prints '?'.
+#define TF_ARMER 1u
+#define TF_ARM   2u
+#define TF_EXC   4u
+#define TF_STR0  8u
+typedef struct { const char *name; uint64_t rva; uint32_t expect; uint32_t flags; } cnr_trace_target_t;
 static const cnr_trace_target_t TRACE_TARGETS[] = {
-    { "LobbyMatchWindow::MatchingGame",               0x43FE914ULL, 0xF81D0FFEu },
-    { "LobbyMatchCtrl::MatchingJoinRoom",             0x3FAB9D8ULL, 0xF81C0FFEu },
-    { "BattleBtnControl::MatchingAIBattle",           0x35F71E0ULL, 0xA9BE57FEu },
-    { "PhotonNetwork::set_offlineMode",               0x2EEF11CULL, 0xA9BE57FEu },
-    { "PhotonNetwork::Disconnect",                    0x2EEBCB8ULL, 0xF81E0FFEu },
-    { "PhotonNetwork::LeaveRoom",                     0x2EF3C8CULL, 0xD10103FFu },
-    { "LobbyManager::OnConnectedToMaster",            0x315E234ULL, 0xD10243FFu },
-    { "LobbyManager::CreateRoom",                     0x315E608ULL, 0xD10503FFu },
-    { "LobbyManager::CreateRoomAddShadowFileFinshed", 0x3160364ULL, 0xD101C3FFu },
-    { "PhotonNetwork::CreateRoom(s,opt,lobby)",       0x2EF2B34ULL, 0xA9BD5FFEu },
-    { "PhotonNetwork::CreateRoom(s,opt,lobby,exp)",   0x2EF2894ULL, 0xF81C0FFEu },
-    { "PhotonNetwork::EnterOfflineRoom",              0x2EF2BA4ULL, 0xF81C0FFEu },
-    { "LobbyManager::OnJoinedRoom",                   0x315CD74ULL, 0xF81B0FFEu },
-    { "MapInterface::CheckSystemMapMD5",              0x34AFA7CULL, 0xF81B0FFEu },
-    { "LobbyWaitingCtrl::Enter",                      0x3FAEA54ULL, 0xF81E0FFEu },
-    { "LobbyWaitingCtrl::Exit",                       0x3FAEDE0ULL, 0xF81E0FFEu },
-    { "GameStateManager::ChangeGameStateTo",          0x3EA9AF4ULL, 0xF81C0FFEu },
-    { "NetworkLogic::Start",                          0x33096E0ULL, 0xA9BD5FFEu },
-    { "PhotonNetwork::ConnectUsingSettings(String)",  0x2EF0DECULL, 0xD10143FFu },
-    { "PhotonCustomExtensions::ConnectUsingSettings", 0x3E985DCULL, 0xD10303FFu },
-    { "LobbyManager::OnDisconnectedFromPhoton",       0x3161254ULL, 0xF81E0FFEu },
-    { "LobbyManager::ReMatch",                        0x315FA98ULL, 0xF81E0FFEu },
-    { "MutiplayCheatProtectCtrl::Enter (stubbed)",    0x3FB5E90ULL, 0x52800000u },
-    { "LoadScenes::MutiplayCheatProtectEnter (stubbed)", 0x37A3254ULL, 0x52800000u },
+    { "LobbyMatchWindow::MatchingGame",               0x43FE914ULL, 0xF81D0FFEu, 0 },
+    { "LobbyMatchCtrl::MatchingJoinRoom",             0x3FAB9D8ULL, 0xF81C0FFEu, 0 },
+    { "BattleBtnControl::MatchingAIBattle",           0x35F71E0ULL, 0xA9BE57FEu, 0 },
+    { "PhotonNetwork::set_offlineMode",               0x2EEF11CULL, 0xA9BE57FEu, 0 },
+    { "PhotonNetwork::Disconnect",                    0x2EEBCB8ULL, 0xF81E0FFEu, 0 },
+    { "PhotonNetwork::LeaveRoom",                     0x2EF3C8CULL, 0xD10103FFu, 0 },
+    { "LobbyManager::OnConnectedToMaster",            0x315E234ULL, 0xD10243FFu, 0 },
+    { "LobbyManager::CreateRoom",                     0x315E608ULL, 0xD10503FFu, 0 },
+    { "LobbyManager::CreateRoomAddShadowFileFinshed", 0x3160364ULL, 0xD101C3FFu, 0 },
+    { "PhotonNetwork::CreateRoom(s,opt,lobby)",       0x2EF2B34ULL, 0xA9BD5FFEu, 0 },
+    { "PhotonNetwork::CreateRoom(s,opt,lobby,exp)",   0x2EF2894ULL, 0xF81C0FFEu, 0 },
+    { "PhotonNetwork::EnterOfflineRoom",              0x2EF2BA4ULL, 0xF81C0FFEu, 0 },
+    { "LobbyManager::OnJoinedRoom",                   0x315CD74ULL, 0xF81B0FFEu, 0 },
+    { "MapInterface::CheckSystemMapMD5",              0x34AFA7CULL, 0xF81B0FFEu, 0 },
+    { "LobbyWaitingCtrl::Enter",                      0x3FAEA54ULL, 0xF81E0FFEu, 0 },
+    { "LobbyWaitingCtrl::Exit",                       0x3FAEDE0ULL, 0xF81E0FFEu, 0 },
+    { "GameStateManager::ChangeGameStateTo",          0x3EA9AF4ULL, 0xF81C0FFEu, 0 },
+    { "NetworkLogic::Start",                          0x33096E0ULL, 0xA9BD5FFEu, TF_ARMER },
+    { "PhotonNetwork::ConnectUsingSettings(String)",  0x2EF0DECULL, 0xD10143FFu, 0 },
+    { "PhotonCustomExtensions::ConnectUsingSettings", 0x3E985DCULL, 0xD10303FFu, 0 },
+    { "LobbyManager::OnDisconnectedFromPhoton",       0x3161254ULL, 0xF81E0FFEu, 0 },
+    { "LobbyManager::ReMatch",                        0x315FA98ULL, 0xF81E0FFEu, 0 },
+    { "MutiplayCheatProtectCtrl::Enter (stubbed)",    0x3FB5E90ULL, 0x52800000u, 0 },
+    { "LoadScenes::MutiplayCheatProtectEnter (stubbed)", 0x37A3254ULL, 0x52800000u, 0 },
+    // embMATCH3: the battle-scene spawn chain inside NetworkLogic::Start, in call order. The last one that fires
+    // before the managed exception names the failing step (il2cpp shares one throw call per function, so the
+    // helper lr alone only names the function).
+    { "NetworkSceneInfo::SetMode",                    0x333F830ULL, 0xF81E0FFEu, 0 },
+    { "NetworkLogic::InitPlayer",                     0x3309AE4ULL, 0xD102C3FFu, 0 },
+    { "SkinConfigManager::GetCurEquippedSkin",        0x30E6A0CULL, 0xF81E0FFEu, 0 },
+    { "GameRPCManager::ModeTeamAllocate",             0x350EB0CULL, 0xD100C3FFu, 0 },
+    { "PhotonNetwork::Instantiate",                   0x2EF52E8ULL, 0xD10283FFu, TF_STR0 },
+    { "NetworkLogic::AddLocalPlayerComponent",        0x330C7F4ULL, 0xFC170FEEu, 0 },
+    { "PlayerLogic::set_team",                        0x326BC8CULL, 0xF81E0FFEu, 0 },
+    { "NetworkLogic::OnChangedWeapon",                0x330A644ULL, 0xA9BE57FEu, 0 },
+    { "NetworkLogic::LoadNavMeshScenes",              0x330A77CULL, 0xD102C3FFu, 0 },
+    { "NavMesh::AddNavMeshData",                      0x6C68CECULL, 0xA9BE57FEu, 0 },
+    { "NetworkLogic::InitAllAIPlayer",                0x330B204ULL, 0xFC1D0FE8u, 0 },
+    { "NetworkLogic::InitAIPlayer",                   0x330B2E8ULL, 0xD10203FFu, 0 },
+    { "PhotonNetwork::InstantiateSceneObject",        0x2EF58B8ULL, 0xD10303FFu, TF_STR0 },
+    { "CommonCtrl::ReqUpdateAvatarRecord",            0x3F427ACULL, 0xF81D0FFEu, 0 },
+    { "CommonCtrl::AddOrUpdateCustomFlag",            0x3F3C2B4ULL, 0xA9BE57FEu, 0 },
+    { "NetworkLogic::DelayMutiplayPlayerJoined",      0x330AED8ULL, 0xF81E0FFEu, 0 },
+    { "NetworkLogic.<DelayMutiplayPlayerJoined>::MoveNext", 0x3338AF8ULL, 0xF81E0FFEu, 0 },
+    // Generic sinks, armed by NetworkLogic::Start. For the three il2cpp throw helpers lr-4 is the managed
+    // faulting call site. The NRE/IOOR helpers take no arguments (x0 is junk). For vm::Exception::Raise the lr
+    // points inside the helper that called it, not at managed code; it also misses rethrows.
+    { "il2cpp raise NullReferenceException",          0x2BC1CECULL, 0xF81F0FFEu, TF_ARM },
+    { "il2cpp raise IndexOutOfRangeException",        0x2BC1CF4ULL, 0xF81F0FFEu, TF_ARM },
+    { "il2cpp_codegen_raise_exception",               0x2BC1BB8ULL, 0xF81F0FFEu, TF_ARM | TF_EXC },
+    { "il2cpp vm::Exception::Raise",                  0x2C3E0A0ULL, 0xA9BF4FFEu, TF_ARM | TF_EXC },
+    { "Debug::LogError(Object)",                      0x6C983B8ULL, 0xA9BE57FEu, TF_ARM | TF_STR0 },
+    { "ObsoleteResources::LoadAsset",                 0x48DB7F4ULL, 0xF81D0FFEu, TF_ARM | TF_STR0 },
 };
 #define N_TRACE_TARGETS ((int)(sizeof(TRACE_TARGETS) / sizeof(TRACE_TARGETS[0])))
 
-typedef struct { const char *name; uint32_t hits; uintptr_t resume; } cnr_trace_ctx_t;
+typedef struct { const char *name; uint32_t hits; uintptr_t resume; uint32_t flags; } cnr_trace_ctx_t;
 static cnr_trace_ctx_t g_trace_ctx[N_TRACE_TARGETS];
+static volatile int g_trace_armed;
+
+// Copy len bytes from addr without risking a fault (process_vm_readv on our own pid). 0 on success.
+static int safe_read(uintptr_t addr, void *out, size_t len) {
+    if (addr < 0x10000) return -1;
+    struct iovec local = { out, len }, remote = { (void *)addr, len };
+    return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == (ssize_t)len ? 0 : -1;
+}
+
+// il2cpp class name of an object: *(*(obj)+0x10). Writes "?" on any failure.
+static void trace_class_name(uintptr_t obj, char *buf, size_t cap) {
+    uintptr_t klass = 0, np = 0;
+    snprintf(buf, cap, "?");
+    if (safe_read(obj, &klass, 8) || safe_read(klass + 0x10, &np, 8)) return;
+    char tmp[64] = {0};
+    for (size_t i = 0; i + 1 < sizeof(tmp); i++) {
+        if (safe_read(np + i, &tmp[i], 1) || tmp[i] == 0) { tmp[i] = 0; break; }
+        if ((unsigned char)tmp[i] < 0x20 || (unsigned char)tmp[i] > 0x7e) tmp[i] = '.';
+    }
+    snprintf(buf, cap, "%s", tmp);
+}
+
+// Il2CppString (length int32 @+0x10, UTF-16 @+0x14) to printable ASCII, at most cap-1 chars. "?" on failure.
+static void trace_string(uintptr_t str, char *buf, size_t cap) {
+    int32_t len = 0;
+    snprintf(buf, cap, str ? "?" : "null");
+    if (!str || safe_read(str + 0x10, &len, 4) || len < 0 || len > 4096) return;
+    size_t n = (size_t)len < cap - 1 ? (size_t)len : cap - 1;
+    uint16_t w[256];
+    if (n > 256) n = 256;
+    if (n && safe_read(str + 0x14, w, n * 2)) return;
+    for (size_t i = 0; i < n; i++) buf[i] = (w[i] >= 0x20 && w[i] < 0x7f) ? (char)w[i] : '.';
+    buf[n] = 0;
+}
 
 // Called only from cnr_trace_common: x0 = ctx, x1..x4 = the hooked method's x0..x3, x5 = its caller (x30).
 // Returns the resume address.
 __attribute__((visibility("hidden"), used))
 uintptr_t cnr_trace_log(cnr_trace_ctx_t *c, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t lr) {
+    if (c->flags & TF_ARMER) {
+        // A battle scene started: arm the generic sinks with a fresh budget for this battle.
+        for (int i = 0; i < N_TRACE_TARGETS; i++)
+            if (g_trace_ctx[i].flags & TF_ARM) __atomic_store_n(&g_trace_ctx[i].hits, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_trace_armed, 1, __ATOMIC_RELEASE);
+    }
+    if ((c->flags & TF_ARM) && !__atomic_load_n(&g_trace_armed, __ATOMIC_ACQUIRE)) return c->resume;
     uint32_t n = __atomic_add_fetch(&c->hits, 1, __ATOMIC_RELAXED);
+    if (n <= TRACE_MAX && (c->flags & (TF_EXC | TF_STR0))) {
+        char cls[64], txt[200];
+        trace_class_name(a0, cls, sizeof(cls));
+        if (c->flags & TF_EXC) {
+            uintptr_t msg = 0;
+            if (safe_read(a0 + 0x18, &msg, 8)) msg = 0; // Il2CppException.message
+            trace_string(msg, txt, sizeof(txt));
+        } else if (strcmp(cls, "String") == 0) {
+            trace_string(a0, txt, sizeof(txt));
+        } else {
+            snprintf(txt, sizeof(txt), "-");
+        }
+        LOGI("trace: %s #%u obj=%s \"%s\"", c->name, n, cls, txt);
+    }
     if (n <= TRACE_MAX) {
         // lr = the hooked method's caller (the stub enters with b and leaves with br, so x30 is untouched);
         // printed as an libil2cpp RVA when it falls inside the library, so it maps straight onto out/rva.tsv.
@@ -742,7 +849,7 @@ static int install_trace(uintptr_t base, int i) {
     uint32_t *st = (uint32_t *)alloc_exec_b_range(site);
     if (!st) { LOGW("trace: %s no page within branch range; refused", t->name); return -1; }
     cnr_trace_ctx_t *c = &g_trace_ctx[i];
-    c->name = t->name; c->hits = 0; c->resume = (uintptr_t)&st[4];
+    c->name = t->name; c->hits = 0; c->resume = (uintptr_t)&st[4]; c->flags = t->flags;
     st[0] = 0x58000111u; // ldr x17, #0x20
     st[1] = 0x58000130u; // ldr x16, #0x28
     st[2] = 0xD61F0200u; // br  x16
