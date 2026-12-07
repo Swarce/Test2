@@ -36,12 +36,13 @@ public sealed class EquipCodecTests
 
     [Fact]
     public void EquippedData_limit_and_weapons_is_exact()
-        // EquippedData{ weaponLimitNum=3, weapons=EquippedList{4542 sys} }.
-        => Assert.Equal("080312070a0508be231001", Hex(EquipCodec.EquippedData(3, new[] { Sys(0, 4542) })));
+        // EquippedData{ weaponLimitNum=3, weapons=EquippedList{4542 sys}, skins=EquippedList{} }.
+        => Assert.Equal("080312070a0508be2310011a00", Hex(EquipCodec.EquippedData(3, new[] { Sys(0, 4542) })));
 
     [Fact]
-    public void EquippedData_empty_weapons_is_just_limit()
-        => Assert.Equal("0803", Hex(EquipCodec.EquippedData(3, Array.Empty<EquippedWeapon>())));
+    public void EquippedData_empty_still_writes_weapons_and_skins()
+        // An empty weapons AND skins list are always written (12 00, 1a 00): the client dereferences both.
+        => Assert.Equal("080312001a00", Hex(EquipCodec.EquippedData(3, Array.Empty<EquippedWeapon>())));
 
     [Fact]
     public void CommonResponseSuccess_equip_callId1_is_exact()
@@ -159,8 +160,8 @@ public sealed class EquipCodecTests
         a.SystemWeapons.Add(4542);
         a.EquippedWeapons.Add(Sys(0, 4542));
         var bytes = AvatarDataBuilder.Build(a, _ => (5, 7));
-        // field 6 (equippeds) tag = (6<<3)|2 = 0x32; EquippedData{limit=8, weapons=[4542 sys]} = 080812070a0508be231001
-        Assert.Contains("320b080812070a0508be231001", Hex(bytes));
+        // field 6 (equippeds) tag = (6<<3)|2 = 0x32; EquippedData{limit=8, weapons=[4542 sys], skins=[]} = 080812070a0508be2310011a00
+        Assert.Contains("320d080812070a0508be2310011a00", Hex(bytes));
     }
 
     [Fact]
@@ -168,7 +169,7 @@ public sealed class EquipCodecTests
     {
         var a = new LocalAccount();
         a.SystemWeapons.Add(4542);
-        // Even with nothing equipped, field 6 carries EquippedData{weaponLimitNum=8}: 32 02 08 08.
-        Assert.Contains("32020808", Hex(AvatarDataBuilder.Build(a, _ => (5, 7))));
+        // Even with nothing equipped, field 6 carries EquippedData{weaponLimitNum=8, weapons=[], skins=[]}.
+        Assert.Contains("3206080812001a00", Hex(AvatarDataBuilder.Build(a, _ => (5, 7))));
     }
 }

@@ -55,8 +55,10 @@ public static class AvatarDataBuilder
         // field 2: systemSkins (packed uint32)
         w.PackedUInt32(FSystemSkins, a.SystemSkins);
 
-        // field 3: props (AvatarPropsData) — only the parts we grant (weaponEffects map<uint32,uint32=1>)
-        if (a.WeaponEffects.Count > 0)
+        // field 3: props (AvatarPropsData) — only the parts we grant (weaponEffects map<uint32,uint32=1>).
+        // ALWAYS written, even empty: several lobby readers dereference AvatarData.props without a null check
+        // (honor medals, coupons, debris counts), and AvatarPropsData has no singular message fields, so an
+        // empty message is complete. Absent and empty differ only in whether those readers crash.
         {
             var props = new ProtoWriter();
             foreach (var id in a.WeaponEffects)
@@ -69,10 +71,11 @@ public static class AvatarDataBuilder
             w.LenField(FProps, props.ToArray());
         }
 
-        // field 6: equippeds (EquippedData{weaponLimitNum, weapons=EquippedList{repeated EquippedItem{id,isSystem}}}).
-        // Always emitted — the real server always carries EquippedData{weaponLimitNum,...}, and a fresh account
-        // needs the slot count delivered so it can make its FIRST equip; an empty weapons list is correct ("no
-        // loadout yet"). The equipped loadout survives relogin (slot = list position; isSystem preserved).
+        // field 6: equippeds (EquippedData{weaponLimitNum, weapons=EquippedList{repeated EquippedItem{id,isSystem}},
+        // skins=EquippedList}). Always emitted — the real server always carries EquippedData{weaponLimitNum,...}, and
+        // a fresh account needs the slot count delivered so it can make its FIRST equip. weapons and skins are always
+        // written, empty when there is nothing equipped (see EquipCodec.EquippedData: the client crashes on a null
+        // list). The equipped loadout survives relogin (slot = list position; isSystem preserved).
         uint limit = a.WeaponLimitNum != 0 ? a.WeaponLimitNum
                    : Math.Max(EquipCodec.DefaultWeaponSlots, (uint)a.EquippedWeapons.Count);
         w.LenField(FEquippeds, EquipCodec.EquippedData(limit, a.EquippedWeapons));

@@ -96,9 +96,10 @@ public sealed class KbeHandshakeTests
         Assert.Equal(AvatarDef.Method_onConnectInitSuccessNew, rm.U8()); // uint8 method alias 23
         rm.U64();                                  // avatarId
         rm.U64();                                  // now
-        // datas (AvatarData): a fresh account owns nothing, but AvatarData always carries the default equipped
-        // loadout (field 6 = EquippedData{weaponLimitNum=8}) so the client knows its unlocked weapon slots.
-        Assert.Equal("32020808", Convert.ToHexString(rm.Blob()).ToLowerInvariant());
+        // datas (AvatarData): a fresh account owns nothing, but AvatarData always carries an empty props (field 3)
+        // and the default equipped loadout (field 6 = EquippedData{weaponLimitNum=8, weapons=[], skins=[]}) so the
+        // client knows its unlocked weapon slots and never meets a null list.
+        Assert.Equal("1a003206080812001a00", Convert.ToHexString(rm.Blob()).ToLowerInvariant());
         Assert.Empty(rm.Blob());                   // extra (empty LoginExtraData)
         Assert.Equal(rm.End, rm.Pos);
     }

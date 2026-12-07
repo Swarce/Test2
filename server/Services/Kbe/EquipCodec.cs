@@ -36,6 +36,7 @@ public static class EquipCodec
     // EquippedData field numbers.
     private const int FEqLimit = 1;       // uint32 weaponLimitNum
     private const int FEqWeapons = 2;     // EquippedList
+    private const int FEqSkins = 3;       // EquippedList (equipped character skin)
 
     /// <summary>EquippedList{ repeated EquippedItem{ id, isSystem } equippeds=1 }. The payload of
     /// onEquippedListChanged and the inner message of EquippedData.weapons. Slot = position (ascending by Slot).</summary>
@@ -52,12 +53,20 @@ public static class EquipCodec
         return list.ToArray();
     }
 
-    /// <summary>EquippedData{ weaponLimitNum, weapons=EquippedList }. The AvatarData.equippeds sub-message.</summary>
+    /// <summary>EquippedData{ weaponLimitNum, weapons=EquippedList, skins=EquippedList }. The AvatarData.equippeds
+    /// sub-message. weapons and skins are ALWAYS written, even when empty (a zero-length field still makes the client
+    /// construct the list): the client dereferences both without a null check. A null skins list made
+    /// NewUserDataPrefs.GetEquippedSkin throw a NullReferenceException at every login (home-screen preview) and in
+    /// NetworkLogic.InitPlayer, which aborted the offline battle's spawn (embMATCH3 device log). A null weapons list
+    /// throws in GetEquippedWeapons, reached from InitPlayer and from the first-equip response handler. An empty
+    /// skins list makes the client fall back to its own SystemConfig default skin (the first free skin in the local
+    /// system_skin config), so the server need not know any skin id. Skin equipping is not modelled yet.</summary>
     public static byte[] EquippedData(uint weaponLimitNum, IReadOnlyCollection<EquippedWeapon> weapons)
     {
         var eq = new ProtoWriter();
         eq.VarintField(FEqLimit, weaponLimitNum);
-        if (weapons.Count > 0) eq.LenField(FEqWeapons, EquippedList(weapons));
+        eq.LenField(FEqWeapons, EquippedList(weapons));
+        eq.LenField(FEqSkins, Array.Empty<byte>());
         return eq.ToArray();
     }
 
