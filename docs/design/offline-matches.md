@@ -92,4 +92,38 @@ These are compiled-in components with no gate; they surface only when a `GameObj
 
 Open design question for P0/P1: the **trigger** (how/when we invoke the lever offline) — repurpose an existing
 lobby button (e.g. force `OnBattleBtnClick`'s rookie-guide branch via a `get_mNeedApplyRookieGuideB`→true
-stub), force-call from a hook, or attach one of the dev `OnGUI` harnesses. To be chosen at P0 build time.
+stub), force-call from a hook, or attach one of the dev `OnGUI` harnesses.
+
+## Chosen first build: surface a dev menu (user direction, 2026-12-07)
+
+The user chose "debug menu first": surface one of the leftover `OnGUI` harnesses as an on-screen menu that
+doubles as the match/bot launcher and a test bench.
+
+- **Target harness:** `AIBattleTest` (global namespace, `Assembly-CSharp`). `OnGUI` @0x30298C4 is near
+  dependency-free — `Screen` size, one `GUI.Button`, `NewUserDataPrefs::GetAvatarRecord`, `Random.Range`, then
+  `LobbyManager::CreateRoom(...)` @0x315E608 (the one-click offline bot room). Safe to attach anywhere. (Later:
+  add `GMTester` @0x436A0D4 and `LoadMapTest`/`SingleModeTest` for more buttons.)
+- **Feasibility:** libil2cpp.so exports the full il2cpp C API (241 syms incl. `il2cpp_class_from_name`,
+  `il2cpp_domain_get`/`_get_assemblies`, `il2cpp_assembly_get_image`, `il2cpp_class_get_method_from_name`,
+  `il2cpp_class_get_type`, `il2cpp_type_get_object`, `il2cpp_object_new`, `il2cpp_runtime_invoke`). Resolve via
+  `dlsym(RTLD_DEFAULT, …)`.
+- **Mechanism (must run on the Unity main thread — our boot threads are background):** inline-hook
+  `Game.View.HomeWindow::OnEnable()` @0x431AEC8 (fires when the lobby shows, post-init, fully interactive),
+  reusing the force-OnAddListener trampoline infra. On first fire (global once-guard), run the injector:
+  1. `domain = il2cpp_domain_get()`; iterate `il2cpp_domain_get_assemblies` → `il2cpp_assembly_get_image` →
+     find image name `Assembly-CSharp` (and `UnityEngine.CoreModule` for GameObject/Object).
+  2. `aib = il2cpp_class_from_name(csharp_img, "", "AIBattleTest")`.
+  3. Create a persistent host: `GameObject` class → `il2cpp_object_new` + invoke `.ctor(string name)`
+     ("CNRDebug") → `UnityEngine.Object::DontDestroyOnLoad(go)`.
+  4. `type = il2cpp_type_get_object(il2cpp_class_get_type(aib))`;
+     `m = il2cpp_class_get_method_from_name(GameObject_class, "AddComponent", 1)`;
+     `il2cpp_runtime_invoke(m, go, {type}, &exc)`.
+  5. Every `il2cpp_runtime_invoke` passes an exception out-param; bail + log on non-null, never propagate.
+- **Safety / review focus:** the calling thread is already an attached managed thread (it is running
+  `HomeWindow::OnEnable`), so no `thread_attach`. Risks to verify before ship: exact method signatures
+  (`GameObject.ctor(string)`, `DontDestroyOnLoad`, non-generic `AddComponent(Type)`), the once-guard, null
+  image/class handling, exception swallowing, and HTProtect-CRC on the new hook (prior hooks survive). Two-
+  reviewer pass (correctness/il2cpp-API + behaviour/threading/risk) before the APK is cut; device log confirms.
+- **P1 use:** `AIBattleTest`'s button already calls `LobbyManager::CreateRoom` with a `GameMode` — once the menu
+  is up and launches an offline room, wire bot count (`NetworkLogic.AIPlayerNum>0`) and consume the end-of-match
+  `onMatchBattleResult`/`CompetitionResult` so the client doesn't hang on rewards.
