@@ -1182,3 +1182,16 @@ by f=15697, exec 34473 (sm 34417), peek phases R/E/D/H/P = 235/229/65/37/17, cov
 About 1800 frames per 16.5 s, so the frame rate held. Mode 2 match ran to the end (CompetitionResultRequest win,
 kills=32) and the result screen showed; the BattleCtrl::CheckBattleScore NRE on returning home is the same as
 before. How the bots feel is for the player to say.
+
+**embMATCH7 PREVIEW (2026-12-08): avatar/profile services + Bots v2 — expected; to be confirmed on a device.**
+Preview build made before the last review round (the deferred avatar items in 430ec7d are not yet reviewed).
+libcnrboot.so 2115c108…, libcnrsrv.so 96d2f6d9…; split `cnr-b01embMATCH7preview-config.arm64_v8a.apk` signed
+bfa12fc0…. Server (one wave, all avatar work): name/signature/icon/frame/bubble props and their requests, records
+(key 10 pinned 0), user flags restored at login, UGC slot extension, weapon level, store/custom-weapon echo and
+fail-closed rows, profile /api (SetUserIcon, rank basic, own profile, battle level, match history, survival),
+alias 42/79/87 pushes, login-reward handler. Loader: B1 retune (harder), B2 per-bot profiles + no wall tracking +
+per-bot FOV, B3 hearing/damage awareness, B5 target re-pick, reload rush, low-HP retreat; per-group install with
+markers files/cnr_no_b2, cnr_no_b3, cnr_no_b5 (global files/cnr_no_t3 unchanged).
+Breadcrumbs: `t3: group … installed`/`NOT installed`, `t3: record10=0`, `t3: profile …`, `t3: stats … pht … rot= chk=
+dmg= heard= repick= rush= retreat=`; server `<- reqModifyAvatarNickName(len=…) -> …`, `<- reqUpdateAvatarRecord(10, …)
+-> ignored`, `NewExtendUgcItemLimitRequest -> …`.
