@@ -320,7 +320,8 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                 Log.Info("kbe", "<- TryAddWeaponRelationRequest -> Success (no relations)");
                 break;
             case "OperateUserFlagsRequest":
-                // Applied locally by the client first, with a null callback: persist only, never reply.
+                // Applied locally by the client first; persist only, no reply (a stock reply would only make the client
+                // re-apply the same flag, see AvatarProfileHandlers.OperateUserFlags).
                 _profile.OperateUserFlags(conn.AccountId, callId, anyValue);
                 break;
             case "NewExtendUgcItemLimitRequest":
@@ -351,14 +352,15 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
     /// <summary>
     /// After a newly recorded CompetitionResult: onModeAchievementUpdate(mode, cumulative ModeAchievementData) when the
     /// mode is a real one with history (AllMode 0 never is), then onServerNotifyList(RemoveConfig "BattleSeason"). The
-    /// totals come from a snapshot taken after the record, so they include this match; the blob is the same bytes the
+    /// totals are the running per-mode counters (LocalAccount.ModeCounters, not bounded by MatchHistory.Max, so they never
+    /// go down) from a snapshot taken after the record, so they include this match; the blob is the same bytes the
     /// login AvatarData field 5 entry carries. A connection that never logged in has no account: nothing is pushed.
     /// </summary>
     private async Task PushAfterRecordedMatch(Conn conn, NetworkStream s, int eid, uint mode)
     {
         var acc = _store.Get(conn.AccountId);
         if (acc == null) return;
-        if (mode != 0 && MatchHistory.ByMode(acc.MatchHistory).TryGetValue(mode, out var t))
+        if (mode != 0 && MatchHistory.ModeTotalsOf(acc).TryGetValue(mode, out var t))
         {
             await SendMethod(conn, s, eid, AvatarDef.Method_onModeAchievementUpdate, AvatarProfileCodec.ModeAchievementUpdateArgs(mode, t));
             Log.Info("kbe", $"-> onModeAchievementUpdate(mode={mode}, total={t.Total}, wins={t.Wins}, kills={t.Kills}, " +

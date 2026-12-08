@@ -75,7 +75,8 @@ INT32 **properties** (aliases 3–16) set to ~2e9 at login; the 4 string props (
 (AvatarId % 100000). Avatar profile methods (rename 1, icon frame 2, chat bubble 3, signature 4, records 125, custom
 action 54, slot messages 119, private-chat echo 8, weapon-slot unlock 46; quiet drops 5/53/65/77) are in
 `AvatarProfileHandlers`; expected; to be confirmed on a device. `AvatarData.achievements` (field 5) carries per-mode
-totals from the local match history at login. `reqBuySystemWeapon` echoes and persists the level, and the login weapon
+totals at login: running per-mode counters raised with each recorded match (seeded once from the local match
+history for an older save), so they are not limited to the 200 stored matches. `reqBuySystemWeapon` echoes and persists the level, and the login weapon
 replay and `WeaponExtraData.level` carry it, so an upgrade is expected to stick (to be confirmed on a device). Auto-equip:
 the stock client auto-equips a weapon when the level it stores, `Max(minLv, reply lv)`, equals its minimum
 (`CommonCtrl::OnBuySystemWeaponResult` 0x3F2E11C). That covers a fresh buy in-session (lv 1, stock behaviour) and every
@@ -92,7 +93,10 @@ share-score step to 150/300/30, unreachable offline) and persists it before the 
 5/6), limits the client gates behind VIP, and malformed requests get `code=2` NotPermitted, which the client shows as a
 "Request_Timeout" popup. Always ErrorCode=1 with the exact type_url; alias 33 is never pushed; no gems are deducted (the
 client deducts none either). Expected; to be confirmed on a device. After an unlock the UGC editor/upload path opens;
-its `/api` replies (`ugc/AddUserFile` …) are still the empty fallback (untraced).
+its `/api` replies (`ugc/AddUserFile` …) are still the empty fallback (untraced). Unlocking Map 3 or MapPrefab 9 also
+changes the custom-map mode lock state (`CustomModeRoomListWindow::InitLockState`,
+`MutiplayTeamInfoWindow::get_IsMapSlotLock`, `ChooseMapPrefabCtrl::Enter`): check those screens after an unlock
+(expected; to be confirmed on a device).
 
 User flags (R-5) — **handled**: `OperateUserFlagsRequest` is persisted (no reply) the way the client's
 `SetUserFlagLocally` applies it: flagType 1/2 are the daily/weekly buckets (anything else permanent), a request in a new
@@ -101,12 +105,16 @@ UTC day / week (Monday 00:00 UTC) clears that bucket first, opType 1 upserts and
 current period); with no flags the blob stays empty as before. Alias 23's `now` and the bucket stamps come from the same
 server clock (`AccountStore.Clock`), from which the client derives its own period stamps. Expected effect: flags the
 client set (e.g. classic-match counter 10, huge-weapon check 28, UGC skin guide 27) stop being forgotten at relogin; to
-be confirmed on a device.
+be confirmed on a device. Accepted limitation: the client stamps with its own synced clock and the server with its wall
+clock, so a write within a few seconds of 00:00 UTC (or Monday 00:00 UTC) can land in the other period, i.e. one
+daily/weekly counter resets early or late.
 
 Mode achievements (R-2) — **handled**: after a newly recorded `CompetitionResultRequest` (resends excluded), after its
 `onCommonResponse`, the server pushes alias 42 `onModeAchievementUpdate(INT32 GameMode, BLOB ModeAchievementData)` with
-that mode's cumulative totals over the stored history (totalNum, winNum, killedNum, deathNum, time in seconds, mvpNum;
-goldLikeNum stays 0). The client replaces its `modeAchievements[mode]` entry with it (no UI refresh of its own), so the
+that mode's cumulative totals (totalNum, winNum, killedNum, deathNum, time in seconds, mvpNum; goldLikeNum stays 0).
+The totals are running per-mode counters kept beside the history and never trimmed, so they keep counting past the 200
+stored matches and never go down; a save written before them is seeded once from its stored history at the next
+recorded match. The client replaces its `modeAchievements[mode]` entry with it (no UI refresh of its own), so the
 profile Record tab is expected to show the new numbers the next time it is opened, without a relogin; the blob is the
 same bytes as the login `AvatarData.achievements` entry value. AllMode 0 gets no push. Expected; to be confirmed on a
 device.
@@ -116,7 +124,9 @@ in the delayed login task (~1.5 s after login) and again after every newly recor
 `HomePageIAPController.battleSeason` into an empty season (index 0): the profile then sends `GetAvatarsBattleLevel`,
 `GetAvatarsBattleSoloLevel` and `GetAvatarLastBattleResultList` (seasonIndex 0), which the profile handlers already
 answer, and `BattleCtrl::CheckBattleScore` stops raising its caught NullReferenceException on every return home. The
-ranked-season UI stays closed (gated on index != 0). Prerequisite, done in the same change: every
+ranked-season UI stays closed (gated on index != 0). Device checks: the store item count must stay the same (with a
+non-null season of index 0, the `ActivityConfigManager` `Season_` rule turns true for any flag whose season id parses as
+0), and a benign Unity error line `SoloRankScore_0` may appear once a solo entry exists. Prerequisite, done in the same change: every
 `PhotonBattleResult` record carries `scores` (field 4) with the player's team key 0 — a win `{0:1, 1:0}`, a loss
 `{0:0, 1:1}` — because the battle-rank tab indexes `scores[record.team]` and throws KeyNotFoundException without it.
 `BattleLevel` entries always carry their value (level/score 0 = the first segment). No real BattleSeason config and no

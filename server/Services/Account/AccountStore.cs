@@ -79,6 +79,12 @@ public sealed class LocalAccount
     public List<MatchRecord> MatchHistory { get; set; } = [];
     public ulong NextMatchId { get; set; } = 1;
 
+    // Running per-mode totals (GameMode -> counters, AllMode 0 excluded), raised once per newly recorded match and never
+    // trimmed, so AvatarData.achievements (field 5) and the alias 42 push keep counting past MatchHistory.Max. null in a
+    // save written before they existed: seeded once from MatchHistory at the next recorded match, and until then the
+    // readers fall back to the history (MatchHistory.ModeTotalsOf), so an old save reads exactly as before.
+    public Dictionary<uint, ModeCounters>? ModeCounters { get; set; }
+
     // Daily login rewards (research R-4): the four values the client keeps for its 30-day sign-in panel, in the client's
     // own units. LoginsLastReceivedDate = unix second of UTC 00:00 of the day of the last claim (0 = never); LoginsCount =
     // claims in the current month (0..30); LoginsYear / LoginsMonth = the UTC year / month (1..12) they belong to (0 in a
@@ -121,6 +127,7 @@ public sealed class LocalAccount
         c.WeaponInlayCards = WeaponInlayCards.Select(x => x.Clone()).ToList();
         c.EquippedWeaponSkins = [.. EquippedWeaponSkins];
         c.MatchHistory = MatchHistory.Select(m => m.Clone()).ToList();
+        c.ModeCounters = ModeCounters?.ToDictionary(kv => kv.Key, kv => kv.Value.Clone());
         c.WeaponGradeCores = new Dictionary<uint, uint>(WeaponGradeCores);
         return c;
     }
@@ -188,6 +195,44 @@ public sealed class MatchRecord
     public MatchRecord Clone() => (MatchRecord)MemberwiseClone();
 }
 
+/// <summary>The running totals of one GameMode (see <see cref="LocalAccount.ModeCounters"/>); the same sums as
+/// <see cref="MatchTotals"/>, saturating at uint.MaxValue.</summary>
+public sealed class ModeCounters
+{
+    public uint Total { get; set; }
+    public uint Wins { get; set; }
+    public uint Kills { get; set; }
+    public uint Deaths { get; set; }
+    public uint Assists { get; set; }
+    public uint Time { get; set; }
+    public uint Mvp { get; set; }
+    public ulong NewestMatchTime { get; set; }   // MatchTotals.LastShownTime (not on the wire)
+
+    public static ModeCounters From(MatchTotals t) => new()
+    {
+        Total = t.Total, Wins = t.Wins, Kills = t.Kills, Deaths = t.Deaths, Assists = t.Assists, Time = t.Time,
+        Mvp = t.Mvp, NewestMatchTime = t.LastShownTime,
+    };
+
+    public MatchTotals ToTotals() => new(Total, Wins, Kills, Deaths, Assists, Time, Mvp, NewestMatchTime);
+
+    public void Add(MatchRecord m)
+    {
+        Total = Sat(Total, 1);
+        if (m.IsWin) Wins = Sat(Wins, 1);
+        Kills = Sat(Kills, m.Kills);
+        Deaths = Sat(Deaths, m.Deaths);
+        Assists = Sat(Assists, m.Assists);
+        Time = Sat(Time, m.LastTime);
+        if (m.IsMvp) Mvp = Sat(Mvp, 1);
+        NewestMatchTime = Math.Max(NewestMatchTime, m.ShownTime);
+    }
+
+    private static uint Sat(uint a, uint b) => a > uint.MaxValue - b ? uint.MaxValue : a + b;
+
+    public ModeCounters Clone() => (ModeCounters)MemberwiseClone();
+}
+
 /// <summary>Which owned-item collection a purchase lands in.</summary>
 public enum OwnedKind { SystemWeapon, SystemSkin, SystemArmor, SystemWeaponSkin, TexturePkg, WeaponEffect }
 
@@ -203,6 +248,7 @@ public sealed class AccountFile
 [JsonSerializable(typeof(Dictionary<uint, uint>))]
 [JsonSerializable(typeof(List<UserFlag>))]
 [JsonSerializable(typeof(List<MatchRecord>))]
+[JsonSerializable(typeof(Dictionary<uint, ModeCounters>))]
 [JsonSerializable(typeof(List<WeaponInlayCard>))]
 internal sealed partial class AccountJson : JsonSerializerContext;
 

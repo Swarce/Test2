@@ -82,7 +82,8 @@ public static class AvatarDef
     public const byte Method_onCustomActionResultNew = 25;
     /// <summary>onModeAchievementUpdate(INT32 GameMode, BLOB ModeAchievementData) — avatar_table.txt:147 (42 163). Sent
     /// after every newly recorded CompetitionResultRequest (resends excluded), after its onCommonResponse, with the mode's
-    /// cumulative totals; the client replaces its modeAchievements[mode] entry (research R-2).</summary>
+    /// cumulative totals (the running LocalAccount.ModeCounters, not limited to the last MatchHistory.Max matches); the
+    /// client replaces its modeAchievements[mode] entry (research R-2).</summary>
     public const byte Method_onModeAchievementUpdate = 42;
     /// <summary>onModifyAvatarNickNameResult(INT32, UNICODE name, UINT8 useCard) — avatar_table.txt:148 (43 129).</summary>
     public const byte Method_onModifyAvatarNickNameResult = 43;

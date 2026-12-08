@@ -51,7 +51,8 @@ public static class LoginExtraDataBuilder
     /// </summary>
     public static byte[] Build(LocalAccount a, ulong now)
     {
-        // Last row wins for a duplicate (bucket, key) (only possible from a hand-edited save).
+        // Last row wins for a duplicate (bucket, key) (only possible from a hand-edited save or a raw flagType row;
+        // AvatarProfileHandlers.OperateUserFlags collapses them on its next write to that key).
         var buckets = new SortedDictionary<int, long>[3];
         for (int i = 0; i < 3; i++) buckets[i] = new SortedDictionary<int, long>();
         foreach (var f in a.UserFlags) buckets[NormalizeFlagType(f.FlagType)][f.Key] = f.Value;

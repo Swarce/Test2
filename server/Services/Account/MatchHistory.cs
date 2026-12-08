@@ -35,7 +35,8 @@ public readonly record struct MatchTotals(uint Total, uint Wins, uint Kills, uin
 /// The client resends that request every 5 s (up to 12 times) until it is answered, with the same body, so a record is
 /// de-duplicated on (createTime, mode, kills). When the client sent no createTime (0), the key cannot tell two
 /// matches apart, so only a repeat of the newest record within <see cref="ResendWindowSeconds"/> counts as a resend.
-/// Bounded to <see cref="Max"/> records (oldest dropped).
+/// Bounded to <see cref="Max"/> records (oldest dropped); the per-mode running totals
+/// (<see cref="LocalAccount.ModeCounters"/>) are not.
 /// </summary>
 public static class MatchHistory
 {
@@ -58,14 +59,22 @@ public static class MatchHistory
         store.MutateIf(accountId, a =>
         {
             if (IsResend(a.MatchHistory, r, now)) return false;     // a resend changes nothing: no save, no backup rotation
-            a.MatchHistory.Add(new MatchRecord
+            // A save from before the running totals: seed them once from the history it still holds.
+            a.ModeCounters ??= ByMode(a.MatchHistory).ToDictionary(kv => kv.Key, kv => ModeCounters.From(kv.Value));
+            var rec = new MatchRecord
             {
                 Id = a.NextMatchId++,
                 Mode = r.Mode, MapName = r.MapName, IsWin = r.IsWin, Kills = r.Kills, HeadShots = r.HeadShots,
                 Assists = r.Assists, MaxKill = r.MaxKill, Deaths = r.Deaths, Damage = r.Damage, Hurt = r.Hurt,
                 CreateTime = r.CreateTime, LastTime = r.LastTime, Rating = r.Rating, IsAIBattle = r.IsAIBattle,
                 IsMvp = r.IsMvp, RecordedAt = now,
-            });
+            };
+            a.MatchHistory.Add(rec);
+            if (rec.Mode != 0)
+            {
+                if (!a.ModeCounters.TryGetValue(rec.Mode, out var c)) a.ModeCounters[rec.Mode] = c = new ModeCounters();
+                c.Add(rec);
+            }
             if (a.MatchHistory.Count > Max) a.MatchHistory.RemoveRange(0, a.MatchHistory.Count - Max);
             added = true;
             return true;
@@ -88,6 +97,20 @@ public static class MatchHistory
     {
         var d = new SortedDictionary<uint, MatchTotals>();
         foreach (var g in history.Where(m => m.Mode != 0).GroupBy(m => m.Mode)) d[g.Key] = MatchTotals.Of(g);
+        return d;
+    }
+
+    /// <summary>
+    /// Per-mode totals for AvatarData.achievements (field 5) and the alias 42 push, ascending by mode: the running
+    /// <see cref="LocalAccount.ModeCounters"/>, which keep counting past <see cref="Max"/>; for a save that has not
+    /// recorded a match since they were added, <see cref="ByMode"/> over the history (what it read before).
+    /// </summary>
+    public static SortedDictionary<uint, MatchTotals> ModeTotalsOf(LocalAccount a)
+    {
+        if (a.ModeCounters == null) return ByMode(a.MatchHistory);
+        var d = new SortedDictionary<uint, MatchTotals>();
+        foreach (var (mode, c) in a.ModeCounters)
+            if (mode != 0 && c.Total != 0) d[mode] = c.ToTotals();
         return d;
     }
 

@@ -120,9 +120,10 @@ public static class AvatarDataBuilder
         // field 4: records map<uint32, uint32> (ascending keys; key 10 is never emitted, see AvatarDef.PinnedRecordKey).
         AvatarProfileCodec.WriteRecords(w, a.Records);
 
-        // field 5: achievements (AchievementData{modeAchievements map<uint32 mode, ModeAchievementData>}) aggregated
-        // from the local match history; omitted while the history is empty. The profile's classic-mode record rows read it.
-        AvatarProfileCodec.WriteAchievements(w, MatchHistory.ByMode(a.MatchHistory));
+        // field 5: achievements (AchievementData{modeAchievements map<uint32 mode, ModeAchievementData>}): the running
+        // per-mode totals (MatchHistory.ModeTotalsOf; the history itself for a save that predates them); omitted while
+        // there is no recorded match. The profile's classic-mode record rows read it.
+        AvatarProfileCodec.WriteAchievements(w, MatchHistory.ModeTotalsOf(a));
 
         // field 6: equippeds (EquippedData{weaponLimitNum, weapons=EquippedList{repeated EquippedItem{id,isSystem}},
         // skins=EquippedList}). Always emitted — the real server always carries EquippedData{weaponLimitNum,...}, and

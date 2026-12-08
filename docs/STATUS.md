@@ -1195,3 +1195,8 @@ markers files/cnr_no_b2, cnr_no_b3, cnr_no_b5 (global files/cnr_no_t3 unchanged)
 Breadcrumbs: `t3: group … installed`/`NOT installed`, `t3: record10=0`, `t3: profile …`, `t3: stats … pht … rot= chk=
 dmg= heard= repick= rush= retreat=`; server `<- reqModifyAvatarNickName(len=…) -> …`, `<- reqUpdateAvatarRecord(10, …)
 -> ignored`, `NewExtendUgcItemLimitRequest -> …`.
+Final review of the deferred items (wf_ebdf1d8d-9d2, wire + risk lenses, verified): 5 findings, all fixed after the
+preview — per-mode running counters so record totals keep counting past the 200 stored matches (the alias 42 push
+replaces the client's entry), duplicate user-flag rows collapse, the flag cap ignores stale daily/weekly rows,
+comment and doc corrections. Tests 293 / 287 pass / 6 skip. These fixes are NOT in the preview APK; they ship in the
+next build.

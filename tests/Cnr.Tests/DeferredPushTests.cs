@@ -78,6 +78,58 @@ public sealed class DeferredPushTests
         Assert.EndsWith(Hex(AvatarProfileCodec.ModeAchievementDataBytes(Sample1)), Hex(w.ToArray()));
     }
 
+    private static ResultCodec.MatchResult Match(uint mode, bool win, ulong createTime) =>
+        new(win, 1, 0) { Mode = mode, Deaths = 1, LastTime = 10, CreateTime = createTime };
+
+    [Fact]
+    public void Mode_totals_keep_counting_past_the_200_stored_matches()
+    {
+        var (store, acc, _, _, dir) = NewProfile();
+        // 200 mode-2 matches, the oldest the only win; then match 201, a loss, pushes the win out of the history.
+        for (ulong i = 1; i <= MatchHistory.Max; i++) Assert.True(MatchHistory.Record(store, acc.AccountId, Match(2, i == 1, 1_700_000_000 + i)));
+        Assert.True(MatchHistory.Record(store, acc.AccountId, Match(2, false, 1_700_001_000)));
+        var a = store.Get(acc.AccountId)!;
+        Assert.Equal(MatchHistory.Max, a.MatchHistory.Count);
+        Assert.Equal(0u, MatchHistory.ByMode(a.MatchHistory)[2].Wins);                    // the trimmed window lost the win
+        var t = MatchHistory.ModeTotalsOf(a)[2];
+        Assert.Equal((201u, 1u, 201u, 201u, 2010u, 0u), (t.Total, t.Wins, t.Kills, t.Deaths, t.Time, t.Mvp));
+        // alias 42 args (python-checked): mode 2, blob {1:201, 2:1, 3:201, 5:201, 6:2010}.
+        Assert.Equal("020000000e00000008c901100118c90128c90130da0f", Hex(AvatarProfileCodec.ModeAchievementUpdateArgs(2, t)));
+        // The login field 5 carries the same totals.
+        Assert.Contains("2a140a120802120e08c901100118c90128c90130da0f", Hex(AvatarDataBuilder.Build(a)));
+        // A resend changes nothing (no double count); the counters survive a reload; snapshots are deep.
+        Assert.False(MatchHistory.Record(store, acc.AccountId, Match(2, false, 1_700_001_000)));
+        var again = new AccountStore(dir, new TestClock(T0)).Get(acc.AccountId)!;
+        Assert.Equal(t, MatchHistory.ModeTotalsOf(again)[2]);
+        again.ModeCounters![2].Total = 1;
+        Assert.Equal(201u, store.Get(acc.AccountId)!.ModeCounters![2].Total);
+        // AllMode 0 is recorded in the history but never counted.
+        Assert.True(MatchHistory.Record(store, acc.AccountId, Match(0, true, 1_700_002_000)));
+        Assert.Equal([2u], MatchHistory.ModeTotalsOf(store.Get(acc.AccountId)!).Keys.ToArray());
+    }
+
+    [Fact]
+    public void An_old_save_reads_its_history_until_the_next_match_seeds_the_running_totals()
+    {
+        var dir = TestData.TempDir();
+        File.WriteAllText(Path.Combine(dir, "accounts.json"), """
+            {"Version":1,"NextId":10000002,"Accounts":[{"AccountId":10000001,"AvatarId":10000001,"AccountName":"tester",
+             "NextMatchId":3,"MatchHistory":[
+              {"Id":1,"Mode":2,"IsWin":true,"Kills":1,"Deaths":1,"CreateTime":1700000001,"LastTime":10,"RecordedAt":1700000001},
+              {"Id":2,"Mode":2,"IsWin":false,"Kills":1,"Deaths":1,"CreateTime":1700000002,"LastTime":10,"RecordedAt":1700000002}]}]}
+            """);
+        var store = new AccountStore(dir, new TestClock(T0));
+        var legacy = store.Get(10_000_001)!;
+        Assert.Null(legacy.ModeCounters);
+        Assert.Equal(MatchHistory.ByMode(legacy.MatchHistory)[2], MatchHistory.ModeTotalsOf(legacy)[2]);
+        Assert.Contains("2a100a0e0802120a08021001180228023014", Hex(AvatarDataBuilder.Build(legacy)));   // {1:2,2:1,3:2,5:2,6:20}
+
+        Assert.True(MatchHistory.Record(store, 10_000_001, Match(2, false, 1_700_000_003)));
+        var a = new AccountStore(dir, new TestClock(T0)).Get(10_000_001)!;
+        Assert.NotNull(a.ModeCounters);
+        Assert.Equal("0803100118032803301e", Hex(AvatarProfileCodec.ModeAchievementDataBytes(MatchHistory.ModeTotalsOf(a)[2])));
+    }
+
     // ---- R-6: alias 79 BattleSeason RemoveConfig, PhotonBattleResult.scores -----------------------------------
 
     [Fact]

@@ -279,7 +279,10 @@ public sealed class AvatarProfileHandlers(AccountStore store)
     /// (<see cref="LoginExtraDataBuilder"/>). Mirrors SetUserFlagLocally: flagType 1/2 are the daily/weekly buckets and
     /// anything else is permanent; for a daily/weekly request whose bucket stamp is not the current period (from the
     /// store's clock, the same clock as alias 23's <c>now</c>) the bucket is cleared and re-stamped first, whatever the
-    /// opType; then opType 1 upserts, 2 removes, anything else changes nothing. No reply: the stock reply would only make
+    /// opType; then opType 1 upserts, 2 removes, anything else changes nothing. Both act on every stored row of the same
+    /// (bucket, key), so duplicates from a hand-edited save collapse into one. At the <see cref="MaxUserFlags"/> cap, rows
+    /// of a daily/weekly bucket from an earlier period (never emitted at login) are dropped before a new row is refused.
+    /// No reply: the stock reply would only make
     /// the client apply the same change again (NewUserDataPrefs handler b__137_95), so leaving it out changes nothing
     /// visible. A malformed body is logged and ignored.
     /// </summary>
@@ -320,20 +323,36 @@ public sealed class AvatarProfileHandlers(AccountStore store)
                 }
             }
             if (opType is not (1 or 2)) return changed;
-            int i = a.UserFlags.FindIndex(x => LoginExtraDataBuilder.NormalizeFlagType(x.FlagType) == ft && x.Key == key);
+            bool Same(UserFlag x) => LoginExtraDataBuilder.NormalizeFlagType(x.FlagType) == ft && x.Key == key;
             if (opType == 2)
             {
-                if (i < 0) return changed;
-                a.UserFlags.RemoveAt(i);
-                return true;
+                // Every row of this (bucket, key): a hand-edited save can hold more than one.
+                return a.UserFlags.RemoveAll(Same) > 0 || changed;
             }
+            int i = a.UserFlags.FindIndex(Same);
             if (i >= 0)
             {
-                if (a.UserFlags[i].Value == value && a.UserFlags[i].FlagType == ft) return changed;
-                a.UserFlags[i].FlagType = ft;
-                a.UserFlags[i].Value = value;
+                var row = a.UserFlags[i];
+                // Collapse duplicates of the same (bucket, key) into this row, so the login builder (which takes the
+                // last row) cannot hand back a stale value from another one.
+                int dups = a.UserFlags.RemoveAll(x => !ReferenceEquals(x, row) && Same(x));
+                if (dups == 0 && row.Value == value && row.FlagType == ft) return changed;
+                row.FlagType = ft;
+                row.Value = value;
                 return true;
             }
+            // Rows of a daily/weekly bucket from an earlier period are never emitted at login (their stamp is not the
+            // current period); drop them before the cap test so dead rows cannot crowd out a live flag. Emptying a stale
+            // bucket and re-stamping it is invisible on the wire: an empty bucket is not written either way.
+            if (a.UserFlags.Count >= MaxUserFlags)
+                foreach (int b in new[] { LoginExtraDataBuilder.Daily, LoginExtraDataBuilder.Weekly })
+                {
+                    ulong period = LoginExtraDataBuilder.PeriodStart(b, now);
+                    if ((b == LoginExtraDataBuilder.Daily ? a.DailyFlagsStamp : a.WeeklyFlagsStamp) == period) continue;
+                    if (a.UserFlags.RemoveAll(x => LoginExtraDataBuilder.NormalizeFlagType(x.FlagType) == b) == 0) continue;
+                    if (b == LoginExtraDataBuilder.Daily) a.DailyFlagsStamp = period; else a.WeeklyFlagsStamp = period;
+                    changed = true;
+                }
             if (a.UserFlags.Count >= MaxUserFlags) { result = $"not stored ({MaxUserFlags} flags)"; return changed; }
             a.UserFlags.Add(new UserFlag { FlagType = ft, Key = key, Value = value });
             return true;

@@ -220,6 +220,72 @@ public sealed class UgcLimitAndUserFlagTests
     }
 
     [Fact]
+    public void Duplicate_rows_of_one_bucket_and_key_collapse_on_upsert_and_all_go_on_remove()
+    {
+        // Only a hand-edited save (or a raw flagType row) can hold two rows for the same normalised (bucket, key).
+        var (store, acc, h, _, _) = New();
+        store.Mutate(acc.AccountId, a =>
+        {
+            a.UserFlags.Add(new UserFlag { FlagType = 3, Key = 10, Value = 1 });          // raw ft 3 = permanent
+            a.UserFlags.Add(new UserFlag { FlagType = 0, Key = 10, Value = 2 });
+            a.UserFlags.Add(new UserFlag { FlagType = 0, Key = 11, Value = 4 });
+        });
+        h.OperateUserFlags(acc.AccountId, 1, Flag(1, 0, 10, 5));
+        var a = store.Get(acc.AccountId)!;
+        Assert.Equal([(0, 10, 5L), (0, 11, 4L)], a.UserFlags.Select(f => (f.FlagType, f.Key, f.Value)).ToArray());
+        Assert.Equal("2a0c1a04080a10051a04080b1004", Hex(LoginExtraDataBuilder.Build(a, T0)));   // 10:5, not the stale 10:2
+
+        // Same value already in the first row: the duplicate still goes (and the save changes).
+        store.Mutate(acc.AccountId, x => x.UserFlags.Add(new UserFlag { FlagType = 0, Key = 10, Value = 2 }));
+        h.OperateUserFlags(acc.AccountId, 2, Flag(1, 0, 10, 5));
+        Assert.Equal([(0, 10, 5L), (0, 11, 4L)], store.Get(acc.AccountId)!.UserFlags.Select(f => (f.FlagType, f.Key, f.Value)).ToArray());
+
+        store.Mutate(acc.AccountId, x => x.UserFlags.Add(new UserFlag { FlagType = 7, Key = 10, Value = 9 }));
+        h.OperateUserFlags(acc.AccountId, 3, Flag(2, 0, 10, 0));                            // remove: every row of key 10
+        var f = Assert.Single(store.Get(acc.AccountId)!.UserFlags);
+        Assert.Equal((0, 11, 4L), (f.FlagType, f.Key, f.Value));
+    }
+
+    [Fact]
+    public void At_the_cap_stale_daily_and_weekly_rows_are_dropped_before_a_new_flag_is_refused()
+    {
+        var (store, acc, h, _, dir) = New();
+        store.Mutate(acc.AccountId, a =>
+        {
+            // A save from before the buckets were stamped (stamps 0): 100 daily + 100 weekly dead rows, 56 permanent.
+            for (int k = 0; k < 100; k++) a.UserFlags.Add(new UserFlag { FlagType = 1, Key = k, Value = 1 });
+            for (int k = 0; k < 100; k++) a.UserFlags.Add(new UserFlag { FlagType = 2, Key = k, Value = 1 });
+            for (int k = 0; k < 56; k++) a.UserFlags.Add(new UserFlag { FlagType = 0, Key = k, Value = 1 });
+        });
+        Assert.Equal(AvatarProfileHandlers.MaxUserFlags, store.Get(acc.AccountId)!.UserFlags.Count);
+
+        h.OperateUserFlags(acc.AccountId, 1, Flag(1, 0, 1000, 7));                          // permanent, new key
+        var a = new AccountStore(dir, new TestClock(T0)).Get(acc.AccountId)!;                // persisted
+        Assert.Equal(57, a.UserFlags.Count);
+        Assert.All(a.UserFlags, x => Assert.Equal(0, x.FlagType));
+        Assert.Contains(a.UserFlags, x => x.Key == 1000 && x.Value == 7);
+        Assert.Equal((1796774400UL, 1796601600UL), (a.DailyFlagsStamp, a.WeeklyFlagsStamp));
+        // The dead rows were never emitted: the login blob is the permanent flags alone, ending with 1000:7.
+        var permOnly = new LocalAccount();
+        for (int k = 0; k < 56; k++) permOnly.UserFlags.Add(new UserFlag { FlagType = 0, Key = k, Value = 1 });
+        permOnly.UserFlags.Add(new UserFlag { FlagType = 0, Key = 1000, Value = 7 });
+        string after = Hex(LoginExtraDataBuilder.Build(a, T0));
+        Assert.Equal(Hex(LoginExtraDataBuilder.Build(permOnly, T0)), after);
+        Assert.EndsWith("1a0508e8071007", after);
+
+        // Live rows of the current period still count: a full set of current daily rows refuses a new key.
+        store.Mutate(acc.AccountId, x =>
+        {
+            x.UserFlags.Clear();
+            for (int k = 0; k < AvatarProfileHandlers.MaxUserFlags; k++) x.UserFlags.Add(new UserFlag { FlagType = 1, Key = k, Value = 1 });
+        });
+        h.OperateUserFlags(acc.AccountId, 2, Flag(1, 0, 2000, 1));
+        var full = store.Get(acc.AccountId)!;
+        Assert.Equal(AvatarProfileHandlers.MaxUserFlags, full.UserFlags.Count);
+        Assert.DoesNotContain(full.UserFlags, x => x.Key == 2000);
+    }
+
+    [Fact]
     public void An_old_save_without_the_new_fields_loads_with_defaults()
     {
         const string oldSave = """
