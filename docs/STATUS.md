@@ -1174,3 +1174,11 @@ bfa12fc0….
 Breadcrumbs: `ai: <name> @rva … -> …` per word; `t3: hooked …` ×5 and `t3: 5 hooks installed (hop=0)`; in the first
 match `t3: main thread tid=…` and `t3: learned klass …`; `t3: stats` about every 1800 frames (sm, ph R/E/D/H/P,
 hide/close/walk, cover); failures `t3: anomaly`, `t3: KILL SWITCH`, `t3: NOT installed`, `ai: NOT applied`.
+
+**embMATCH6 DEVICE RESULT (2026-12-08): Tier 3 runs clean.** All AI words applied and `t3: 5 hooks installed (hop=0)`
+at boot; in the match `t3: main thread`, the three klasses learned, then `t3: stats` every ~1800 frames with 11 bots:
+by f=15697, exec 34473 (sm 34417), peek phases R/E/D/H/P = 235/229/65/37/17, cover 130 searches / 120 found
+(lc 362), hide 63/72 and close 39/283 answered by the hooks, walk 111478 leg samples, kill=0, no anomaly, no crash.
+About 1800 frames per 16.5 s, so the frame rate held. Mode 2 match ran to the end (CompetitionResultRequest win,
+kills=32) and the result screen showed; the BattleCtrl::CheckBattleScore NRE on returning home is the same as
+before. How the bots feel is for the player to say.
