@@ -75,12 +75,19 @@ INT32 **properties** (aliases 3–16) set to ~2e9 at login; the 4 string props (
 (AvatarId % 100000). Avatar profile methods (rename 1, icon frame 2, chat bubble 3, signature 4, records 125, custom
 action 54, slot messages 119, private-chat echo 8, weapon-slot unlock 46; quiet drops 5/53/65/77) are in
 `AvatarProfileHandlers`; expected; to be confirmed on a device. `AvatarData.achievements` (field 5) carries per-mode
-totals from the local match history at login; `reqBuySystemWeapon` echoes and persists the level (an upgrade sticks), and
-the login weapon replay and `WeaponExtraData.level` carry it.
+totals from the local match history at login. `reqBuySystemWeapon` echoes and persists the level, and the login weapon
+replay and `WeaponExtraData.level` carry it, so an upgrade is expected to stick (to be confirmed on a device). Auto-equip:
+the stock client auto-equips a weapon when the level it stores, `Max(minLv, reply lv)`, equals its minimum
+(`CommonCtrl::OnBuySystemWeaponResult` 0x3F2E11C). That covers a fresh buy in-session (lv 1, stock behaviour) and every
+replayed weapon that was never upgraded (the old replay's lv 0 did it for all of them: the embEQ4 device log); an
+upgraded weapon's replay no longer does. The patched game NOPs that call (boot.c `WORD_PATCHES`, 0x3F2E14C), so there
+nothing auto-equips. `notifyCustomAction(1 WatchAdsForGem)` gets -1 (a 200 with no rewards would throw in
+`CommonCtrl::OnCustomActionResult`); no ads offline.
 
 Economy — **handled**: 9 `reqBuy*` utypes (33,36,37,38,39,44,71,88,124) → `result=200` + echoed id via the matching
 `onBuy*Result` alias (11–19) → client grants locally (`reqBuyWeaponEffect` 71 now echoes the requested `num`, which the
-client adds as the reward count); equip/unequip via `reqCommonRequest`(126) → `onCommonResponse`(21) +
+client adds as the reward count; the summed count is stored and sent back as the `props.weaponEffects` value at login,
+expected; to be confirmed on a device); equip/unequip via `reqCommonRequest`(126) → `onCommonResponse`(21) +
 `onEquippedListChanged`(30); `PropsChanged`(46). Single mode: `reqLoadSingleGame`(80) → `onLoadSingleGameResult`(39).
 
 Rest of the table (Wave 6) — **handled, table-driven** in `AvatarStoreHandlers` (one row per utype: request args, reply
@@ -96,7 +103,10 @@ expected; to be confirmed on a device:
   the Avatar handler skips straight to fireOut, so the spinner closes and nothing changes):* 41 armor reforge save (an
   empty 200 would wipe the armor's properties), 70 custom armor activation (no ArmorProperty to give), 99/101/108 inlay
   debris and weapon-component exchanges (no counts server-side), and the event/promo rows 45, 89, 110, 111, 113, 114,
-  116, 121, 122.
+  116, 121, 122. Row 45 (LuckGift `reqNewSlots`): the spinner closes, but `CommonCtrl::OnSlotsResult` then dereferences
+  the null RewardList the Avatar layer passes on any non-200, so a device log is expected to show one
+  `Event::processOutEvents: event=onSlotsResult ... NullReferenceException` ERROR line per tap (caught; no crash).
+  67's echo is bounded (a WeaponProperty over 4 KB fails closed), and no frame over 65535 bytes is ever sent.
 - *createGuild* (10) → `onCreateGuildResult(-103)` ("Guild_NameExist"); the only guild call reachable without a guild.
 
 **Inert (log-and-ignore, socket stays up; a spinner, if any, times out after ~31 s):** the other 30 base utypes —

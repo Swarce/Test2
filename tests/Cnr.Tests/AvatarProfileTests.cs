@@ -638,4 +638,96 @@ public sealed class AvatarProfileTests
         w.LenField(3, any.ToArray());
         return w.ToArray();
     }
+
+    // ---- review fixes: WatchAdsForGem refused, size caps, no nickname in the log ------------------------------
+
+    [Fact]
+    public async Task Custom_action_watch_ads_for_gem_is_refused_non_200()
+    {
+        var (store, acc) = NewStore();
+        var h = new AvatarProfileHandlers(store);
+        // action 1 (WatchAdsForGem), str "", extra 5: -1 (a 200 with no RewardList throws in CommonCtrl::OnCustomActionResult).
+        var frames = await Call(h, acc.AccountId, "010000003600" + "01000000" + "00000000" + "05000000" + "00000000" + "00000000");
+        Assert.Equal(["fa0115000100000019ffffffff010000000500000000000000"], frames);
+        Assert.Empty(store.Get(acc.AccountId)!.Records);
+        // The other actions keep their 200 (action 2: no record).
+        frames = await Call(h, acc.AccountId, "010000003600" + "02000000" + "00000000" + "05000000" + "00000000" + "00000000");
+        Assert.Equal(["fa0115000100000019c8000000020000000500000000000000"], frames);
+    }
+
+    [Fact]
+    public async Task Records_are_capped_new_keys_still_answered_but_not_stored()
+    {
+        var (store, acc) = NewStore();
+        store.Mutate(acc.AccountId, a => { for (uint k = 100; k < 100 + AvatarProfileHandlers.MaxRecords; k++) a.Records[k] = 1; });
+        var h = new AvatarProfileHandlers(store);
+        // New key 4 over the cap: the reply still goes out (the client applies it in-session) but nothing is stored.
+        Assert.Equal(["fa011100010000005dc80000000400000002000000"], await Call(h, acc.AccountId, "010000007d000400000002000000"));
+        var rec = store.Get(acc.AccountId)!.Records;
+        Assert.Equal(AvatarProfileHandlers.MaxRecords, rec.Count);
+        Assert.False(rec.ContainsKey(4));
+        // An existing key still updates.
+        await Call(h, acc.AccountId, "010000007d006400000007000000");                 // (100, 7)
+        Assert.Equal(7u, store.Get(acc.AccountId)!.Records[100]);
+        // SetRecord never stores the pinned key.
+        var a = new LocalAccount();
+        Assert.False(AvatarProfileHandlers.SetRecord(a, AvatarDef.PinnedRecordKey, 1));
+        Assert.Empty(a.Records);
+    }
+
+    [Fact]
+    public async Task Icon_frames_and_chat_bubbles_drop_the_oldest_past_the_cap()
+    {
+        var (store, acc) = NewStore();
+        store.Mutate(acc.AccountId, a =>
+        {
+            for (uint i = 1; i <= AvatarProfileHandlers.MaxIconFrames; i++) a.UserIconFrames.Add(1000 + i);
+            for (uint i = 1; i <= AvatarProfileHandlers.MaxChatBubbles; i++) a.ChatBubbles.Add(2000 + i);
+        });
+        var h = new AvatarProfileHandlers(store);
+        await Call(h, acc.AccountId, "010000000200" + "39050000");                   // frame 1337
+        await Call(h, acc.AccountId, "010000000300" + "39050000");                   // bubble 1337
+        var now = store.Get(acc.AccountId)!;
+        Assert.Equal(AvatarProfileHandlers.MaxIconFrames, now.UserIconFrames.Count);
+        Assert.Equal(1337u, now.UserIconFrames[^1]);
+        Assert.DoesNotContain(1001u, now.UserIconFrames);
+        Assert.Equal(AvatarProfileHandlers.MaxChatBubbles, now.ChatBubbles.Count);
+        Assert.Equal(1337u, now.ChatBubbles[^1]);
+        Assert.DoesNotContain(2001u, now.ChatBubbles);
+    }
+
+    [Fact]
+    public void User_flags_are_capped_existing_flags_still_update()
+    {
+        var (store, acc) = NewStore();
+        store.Mutate(acc.AccountId, a =>
+        {
+            for (int k = 0; k < AvatarProfileHandlers.MaxUserFlags; k++) a.UserFlags.Add(new UserFlag { FlagType = 0, Key = k, Value = 1 });
+        });
+        var h = new AvatarProfileHandlers(store);
+        static byte[] Req(int op, int flag, int key, long value)
+        {
+            var w = new ProtoWriter();
+            w.VarintField(1, (ulong)op); w.VarintField(2, (ulong)flag); w.VarintField(3, (ulong)key); w.VarintField(4, (ulong)value);
+            return w.ToArray();
+        }
+        h.OperateUserFlags(acc.AccountId, 1, Req(1, 1, 9999, 1));                    // new flag over the cap
+        h.OperateUserFlags(acc.AccountId, 2, Req(1, 0, 3, 5));                       // existing flag
+        var flags = store.Get(acc.AccountId)!.UserFlags;
+        Assert.Equal(AvatarProfileHandlers.MaxUserFlags, flags.Count);
+        Assert.DoesNotContain(flags, f => f.Key == 9999);
+        Assert.Equal(5, flags.Single(f => f.FlagType == 0 && f.Key == 3).Value);
+    }
+
+    [Fact]
+    public async Task Rename_log_line_carries_the_length_not_the_name()
+    {
+        var (store, acc) = NewStore();
+        // Synthetic name; the handler logs synchronously (Capture completes at once), so the line is in the tail.
+        await Call(new AvatarProfileHandlers(store), acc.AccountId, "01000000010009000000" + Convert.ToHexString("Zq7Synthx"u8) + "00");
+        var tail = Log.Tail();
+        Assert.DoesNotContain(tail, l => l.Contains("Zq7Synthx"));
+        Assert.Contains(tail, l => l.Contains("reqModifyAvatarNickName(len=9, useCard=0)"));
+        Assert.Equal("Zq7Synthx", store.Get(acc.AccountId)!.Nickname);
+    }
 }

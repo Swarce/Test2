@@ -316,6 +316,9 @@ public sealed class AvatarStoreTests
         // reqBuyWeaponEffect(2000, 100) -> onBuyWeaponEffectResult(200, 2000, 100): the client adds num=arg3.
         await KbeHandshakeTests.SendVar(s, KbeMsg.Base_onRemoteMethodCall, b => { b.I32(1); b.U16(71); b.U32(2000); b.I32(100); });
         Assert.Equal("fa0111000100000013c8000000d007000064000000", await Next());
+        // A second buy of the same effect (num 5): the reply echoes 5, the stored count is the in-session sum 105.
+        await KbeHandshakeTests.SendVar(s, KbeMsg.Base_onRemoteMethodCall, b => { b.I32(1); b.U16(71); b.U32(2000); b.I32(5); });
+        Assert.Equal("fa0111000100000013c8000000d007000005000000", await Next());
 
         // Dead (29 reqGuildDonate) and guild-only (15 reqQuitGuild) utypes get no reply ...
         await KbeHandshakeTests.SendVar(s, KbeMsg.Base_onRemoteMethodCall, b => { b.I32(1); b.U16(29); b.I32(1); b.I32(2); });
@@ -330,5 +333,139 @@ public sealed class AvatarStoreTests
         var saved = new AccountStore(dir, new SystemClock()).ForWorld("tester");
         Assert.Contains(2000u, saved.SystemWeaponSkins);
         Assert.Contains(2000u, saved.WeaponEffects);
+        Assert.Equal(105u, saved.WeaponEffectCounts[2000]);
+    }
+
+    // ---- review fixes: effect counts, the 67 blob bound, oversize frames, inlay caps, no-op saves, save failures
+
+    [Fact]
+    public void AvatarData_weapon_effect_value_is_the_stored_count_else_1()
+    {
+        // props (field 3) = AvatarPropsData{weaponEffects (field 8) = {3: count}}; nothing else is emitted for this account.
+        var a = new LocalAccount { WeaponEffects = [3] };
+        Assert.StartsWith("1a06420408031001", Hex(AvatarDataBuilder.Build(a, Cfg)));       // older save: no count -> 1
+        a.WeaponEffectCounts[3] = 105;
+        Assert.StartsWith("1a06420408031069", Hex(AvatarDataBuilder.Build(a, Cfg)));       // 105
+        a.WeaponEffectCounts[3] = 300;
+        Assert.StartsWith("1a074205080310ac02", Hex(AvatarDataBuilder.Build(a, Cfg)));     // 300 (two-byte varint)
+
+        // The sum: a newly owned effect starts from 0, an owned one from its count (1 when none was stored); clamped.
+        var b = new LocalAccount { WeaponEffects = [4] };
+        Assert.Equal(6u, AvatarDataBuilder.AddWeaponEffectCount(b, 4, newlyOwned: false, 5));
+        Assert.Equal(1u, AvatarDataBuilder.AddWeaponEffectCount(b, 9, newlyOwned: true, 0));
+        b.WeaponEffectCounts[4] = AvatarDataBuilder.MaxWeaponEffectCount;
+        Assert.Equal(AvatarDataBuilder.MaxWeaponEffectCount, AvatarDataBuilder.AddWeaponEffectCount(b, 4, newlyOwned: false, int.MaxValue));
+
+        // Snapshot deep-copies the counts.
+        var store = new AccountStore(TestData.TempDir(), new SystemClock());
+        var id = store.ForWorld("tester").AccountId;
+        store.Mutate(id, x => x.WeaponEffectCounts[3] = 7);
+        store.Get(id)!.WeaponEffectCounts[3] = 1;
+        Assert.Equal(7u, store.Get(id)!.WeaponEffectCounts[3]);
+    }
+
+    [Fact]
+    public async Task Reset_custom_weapon_attribute_echo_is_bounded()
+    {
+        var (_, acc, h, _) = New();
+        // A WeaponProperty of MaxEchoBlobBytes is echoed with 200 ...
+        var ok = Assert.Single(await Call(h, acc.AccountId, Req(67, w => { w.U32(2000); w.U8(1); w.Blob(new byte[AvatarStoreHandlers.MaxEchoBlobBytes]); })));
+        Assert.Equal(AvatarDef.SuccessCode, BitConverter.ToInt32(Bytes(ok), 9));
+        // ... one byte more fails closed (-1, id, empty blob): a maximal request's echo would not fit a KBE frame.
+        Assert.Equal("fa011100010000004dffffffffd007000000000000",
+            Assert.Single(await Call(h, acc.AccountId, Req(67, w => { w.U32(2000); w.U8(1); w.Blob(new byte[AvatarStoreHandlers.MaxEchoBlobBytes + 1]); }))));
+    }
+
+    [Fact]
+    public async Task Oversize_payload_is_refused_and_the_stream_stays_in_sync()
+    {
+        KbeListener.GuildInitDelayMs = 60_000;
+        var dir = TestData.TempDir();
+        var store = new AccountStore(dir, new SystemClock());
+        await using var kbe = new KbeListener(store);
+        int port = kbe.Start("127.0.0.1", 0);
+        using var c = new TcpClient();
+        await c.ConnectAsync("127.0.0.1", port);
+        var s = c.GetStream();
+        await KbeHandshakeTests.SendVar(s, KbeMsg.Baseapp_hello, b => { b.Str("1.1.10"); b.Str("0.1.0"); b.Blob(Array.Empty<byte>()); });
+        await KbeHandshakeTests.ReadVar(s);
+        await KbeHandshakeTests.SendVar(s, KbeMsg.Baseapp_loginBaseapp, b => { b.Str("tester"); b.Str(""); });
+        for (int i = 0; i < 4; i++) await KbeHandshakeTests.ReadVar(s);
+        ulong aid = store.ForWorld("tester").AccountId;
+
+        Assert.False(await kbe.TrySend(aid, KbeMsg.Client_onRemoteMethodCall, new byte[KbeListener.MaxPayload + 1]));
+        Assert.True(await kbe.TrySend(aid, KbeMsg.Client_onRemoteMethodCall, [1, 0, 0, 0, 0x2a]));
+        var (id, r) = await KbeHandshakeTests.ReadVar(s);          // the next frame is the small one, not a wrapped length
+        Assert.Equal(KbeMsg.Client_onRemoteMethodCall, id);
+        Assert.Equal(5, r.End - r.Pos);
+    }
+
+    [Fact]
+    public async Task Inlay_cards_are_stored_only_for_bounded_slots_and_entries()
+    {
+        var (store, acc, h, _) = New();
+        // Index 8 (past MaxInlaySlots) is echoed but not stored; index 7 is stored.
+        Assert.Equal("fa01160001000000" + "3a" + "c8000000" + "01" + "07000000" + "37000000" + "08000000",
+            Assert.Single(await Call(h, acc.AccountId, Req(103, w => { w.U8(1); w.U32(7); w.U32(55); w.I32(AvatarStoreHandlers.MaxInlaySlots); }))));
+        Assert.Empty(store.Get(acc.AccountId)!.WeaponInlayCards);
+        await Call(h, acc.AccountId, Req(103, w => { w.U8(1); w.U32(7); w.U32(55); w.I32(7); }));
+        Assert.Single(store.Get(acc.AccountId)!.WeaponInlayCards);
+
+        // At the entry cap a new slot is not stored, but replacing an existing slot's card still is.
+        store.Mutate(acc.AccountId, a =>
+        {
+            for (int i = a.WeaponInlayCards.Count; i < AvatarStoreHandlers.MaxInlayCardEntries; i++)
+                a.WeaponInlayCards.Add(new WeaponInlayCard { IsSystem = true, WeaponId = 10_000 + (uint)i, Index = 0, CardId = 1 });
+        });
+        await Call(h, acc.AccountId, Req(103, w => { w.U8(1); w.U32(8); w.U32(56); w.I32(0); }));
+        var cards = store.Get(acc.AccountId)!.WeaponInlayCards;
+        Assert.Equal(AvatarStoreHandlers.MaxInlayCardEntries, cards.Count);
+        Assert.DoesNotContain(cards, x => x.WeaponId == 8);
+        await Call(h, acc.AccountId, Req(103, w => { w.U8(1); w.U32(7); w.U32(57); w.I32(7); }));
+        Assert.Equal(57u, store.Get(acc.AccountId)!.WeaponInlayCards.Single(x => x.WeaponId == 7).CardId);
+    }
+
+    [Fact]
+    public async Task No_op_requests_do_not_save_or_rotate_the_backups()
+    {
+        var (store, acc, h, dir) = New();
+        var path = Path.Combine(dir, "accounts.json");
+        // Set up: a skin equipped, weapon 7 at the top grade, one match recorded (each a real change: saved, bak1 = before).
+        await Call(h, acc.AccountId, Req(106, w => w.U32(301)));
+        store.AddOwned(acc.AccountId, OwnedKind.SystemWeapon, 7);
+        store.Mutate(acc.AccountId, a => a.SystemWeaponGrades[7] = AvatarStoreHandlers.MaxGrade);
+        var r = new ResultCodec.MatchResult(true, 5, 1) { Mode = 2, CreateTime = 1_765_000_000 };
+        Assert.True(MatchHistory.Record(store, acc.AccountId, r));
+        var file = File.ReadAllBytes(path);
+        var bak1 = File.ReadAllBytes(path + ".bak1");
+        Assert.NotEqual(file, bak1);
+
+        // No-ops: the same skin again, an unequip with no stored card, 98 at the top grade, the client's result resend.
+        await Call(h, acc.AccountId, Req(106, w => w.U32(301)));
+        await Call(h, acc.AccountId, Req(104, w => { w.U8(1); w.U32(7); w.I32(4); w.I32(1); }));
+        Assert.EndsWith("06000000", Assert.Single(await Call(h, acc.AccountId, Req(98, w => { w.U8(1); w.U32(7); }))));
+        Assert.False(MatchHistory.Record(store, acc.AccountId, r));
+        Assert.False(store.MutateIf(acc.AccountId + 99, _ => true));             // unknown account: false, nothing saved
+        Assert.Equal(file, File.ReadAllBytes(path));
+        Assert.Equal(bak1, File.ReadAllBytes(path + ".bak1"));                    // not rotated
+    }
+
+    [Fact]
+    public async Task A_failed_save_is_logged_and_the_reply_still_goes_out()
+    {
+        var (store, acc, h, dir) = New();
+        var path = Path.Combine(dir, "accounts.json");
+        File.Delete(path);
+        Directory.CreateDirectory(path);                                           // the rename onto it fails (IOException)
+        // The row still answers and the change is kept in memory ...
+        Assert.Equal("fa010d00010000003cc8000000d0070000", Assert.Single(await Call(h, acc.AccountId, Req(107, w => w.U32(2000)))));
+        Assert.True(store.Mutate(acc.AccountId, a => a.Introduction = "x"));
+        Assert.Contains(2000u, store.Get(acc.AccountId)!.SystemWeapons);
+        // ... and written by the next save that succeeds.
+        Directory.Delete(path);
+        store.Mutate(acc.AccountId, a => a.IconId = 3);
+        var again = new AccountStore(dir, new SystemClock()).Get(acc.AccountId)!;
+        Assert.Contains(2000u, again.SystemWeapons);
+        Assert.Equal("x", again.Introduction);
     }
 }

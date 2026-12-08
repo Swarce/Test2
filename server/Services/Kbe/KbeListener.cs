@@ -44,6 +44,7 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
     public async Task<bool> TrySend(ulong accountId, ushort msgId, byte[] payload)
     {
         if (!_live.TryGetValue(accountId, out var live)) return false;
+        if (payload.Length > MaxPayload) { RefuseOversize(msgId, payload.Length); return false; }
         try { await Send(live.Conn, live.Stream, msgId, payload); return true; }
         catch (Exception e) when (e is IOException or ObjectDisposedException or SocketException or OperationCanceledException) { return false; }
     }
@@ -181,8 +182,16 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
         finally { conn.SendLock.Release(); }
     }
 
+    /// <summary>The largest payload a variable-length KBE frame can carry (its length field is a uint16).</summary>
+    internal const int MaxPayload = ushort.MaxValue;
+
+    private static void RefuseOversize(ushort id, int length)
+        => Log.Warn("kbe", $"-> msg {id}: payload {length} B exceeds the {MaxPayload}-byte frame limit; not sent (the stream stays in sync)");
+
     private static Task Send(Conn conn, NetworkStream s, ushort id, byte[] payload)
     {
+        // A longer payload would wrap the uint16 length and the client would parse the rest of it as new messages.
+        if (payload.Length > MaxPayload) { RefuseOversize(id, payload.Length); return Task.CompletedTask; }
         var w = new KbeWriter();
         w.U16(id);
         w.U16((ushort)payload.Length); // our variable-length Client_* replies (msglen -1)
@@ -458,9 +467,15 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                         // Its result handlers show no popup at login (no pending request). Additive to the datas
                         // blob, and idempotent client-side (the add is guarded by a TryGetValue). Weapons only for
                         // now — the reported case; skins/armor can be replayed the same way once this is confirmed.
-                        // The third arg is the persisted level (0 = never upgraded: the client stores its config
-                        // minimum, Max(minLv, lv)). A replay with level > minLv no longer triggers the client's
-                        // auto-equip (it fires only when level == minLv).
+                        // The third arg is the persisted level (0 when none is stored). The client stores
+                        // Math.Max(minLv, lv) as signed ints (Avatar::onBuySystemWeaponResult 0x3D65EA8) and fires that
+                        // Max, not the raw lv, to CommonCtrl::OnBuySystemWeaponResult (w19 boxed at 0x3D66054), which
+                        // auto-equips when it equals GetSystemWeaponMinLv (cmp 0x3F2E11C, bl AutoEquipWeapon 0x3F2E14C).
+                        // So the stock client auto-equips every replayed weapon whose lv <= minLv: always with lv 0 (the
+                        // embEQ4 device log: ~12 EquipWeaponRequests into one slot), never with an upgraded lv > minLv.
+                        // Sending the stored level is never worse than 0 (same Max, and GetSystemWeaponMinLv reads 0 for
+                        // an id missing from its table, 0x426537C, where a stored 1 avoids the match). The patched game
+                        // NOPs that bl (hosts/embedded/native/boot.c WORD_PATCHES), so there no replay auto-equips.
                         if (player.SystemWeapons.Count > 0)
                         {
                             foreach (var wid in player.SystemWeapons)
@@ -571,13 +586,20 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                         {
                             // reqBuyWeaponEffect(uint32 id, int32 num). On 200 the client builds Reward{type 21, num=arg3,
                             // itemId=id} and adds it (onBuyWeaponEffectResult 0x3D68ED0), so the reply carries the requested
-                            // num; 0 would add nothing in-session. A body without num (older senders) reads 0.
+                            // num; 0 would add nothing in-session. A body without num (older senders) reads 0. The count is
+                            // summed into WeaponEffectCounts so the login AvatarData (props.weaponEffects value) matches.
                             uint itemId = r.U32();
                             int num = Math.Max(r.End - r.Pos >= 4 ? r.I32() : 0, 0);
+                            bool added = false; uint count = 0;
+                            _store.Mutate(conn.AccountId, acc =>
+                            {
+                                added = !acc.WeaponEffects.Contains(itemId);
+                                if (added) acc.WeaponEffects.Add(itemId);
+                                count = AvatarDataBuilder.AddWeaponEffectCount(acc, itemId, added, num);
+                            });
                             var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.I32(num);
                             await SendResult(conn, s, eid, AvatarDef.Res.BuyWeaponEffectResult, a);
-                            bool added = _store.AddOwned(conn.AccountId, OwnedKind.WeaponEffect, itemId);
-                            Log.Info("kbe", $"<- reqBuyWeaponEffect(id={itemId}, num={num}) -> result=200 granted{(added ? " +owned" : "")}");
+                            Log.Info("kbe", $"<- reqBuyWeaponEffect(id={itemId}, num={num}) -> result=200 granted{(added ? " +owned" : "")} count={count}");
                             break;
                         }
                         case AvatarDef.Req.BuyTexturePkg:

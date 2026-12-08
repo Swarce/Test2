@@ -84,6 +84,9 @@ _Static_assert(sizeof(t3_navhit) == 0x24, "NavMeshHit layout");
 #define T3_RA_SPSND_RMELEE 0x387C0A0u
 #define T3_RA_SND_MELEE    0x387BE84u
 #define T3_RA_SND_RMELEE   0x387C0ACu
+// grenade throws are not gunshots either: TriggerSound at 0x387FE0C (GrenadeOneShot) / 0x38800E0 (RemoteGrenadeOneShot)
+#define T3_RA_SND_GREN     0x387FE10u
+#define T3_RA_SND_RGREN    0x38800E4u
 #define T3_RVA_GETHP       0x32A735Cu   // NetworkCharacter::GetHP() : Int32 (bots: +0x68; local human: PlayerLogic.curHp) (b5)
 #define T3_RVA_GETMAXHP    0x32A75B0u   // NetworkCharacter::GetMaxHP() : Int32 (bots: 100)                              (b5)
 // game helpers in the HTProtect range (called from C; decode sentinels)
@@ -143,7 +146,8 @@ _Static_assert(sizeof(t3_navhit) == 0x24, "NavMeshHit layout");
 #define HPC_NC       0x60   // HandheldPropControl.mNetworkCharacter (GetBulletTeam, remote branch, 0x3879934)
 #define WS_FIREPT    0x40   // WeaponShoot.firePoint (ldr at 0x387F0FC)
 #define WS_ISAI      0x98   // WeaponShoot.isAIPlayer (ldrb at 0x387F1B8)
-#define SS_NEXTTIME  0x14   // SearchState.nextTime (ldp s8,s1,[x20,#0x14] at 0x4140BE8; delay +0x18)
+#define SS_NEXTTIME  0x14   // SearchState.nextTime (ldp s8,s1,[x20,#0x14] at 0x4140BE8; delay +0x18). Not written since review
+                            // ldr-behav:R1; the b3 sentinel on 0x4140BE8 stays as a SearchState layout pin
 #define DEA_ID       0x04   // DamageEventArgs.Id (attacker playerId; ldr at 0x3230B5C)
 #define DEA_DMG      0x08   // DamageEventArgs.Damage (ldr at 0x3230C38)
 #define NPC_RPAC     0x30   // NetPlayerController -> RemotePlayerAnimatorControl (0x32C2010)
@@ -318,10 +322,16 @@ typedef struct {
     float hurt_t, heard_t, dmg_t;    // dmg_t: last time this bot lost hp (H_DMG or pk_pre)
     void *hurt_by, *heard_by;        // NetworkCharacter pointers: compared only, dereferenced after klass/alive checks
     t3_v3 hurt_pos, heard_pos;
-    float aw_next, aw_due, aw_used_t; t3_v3 aw_pos; void *aw_by; uint8_t aw_hurt;
+    t3_v3 hurt_src, heard_src;       // unfuzzed source of the current episode (hysteresis: same place keeps the point)
+    float hurt_pt_t, heard_pt_t;     // when the episode's point was last (re)set: what consumption compares to aw_used_t
+    float heard_d;                   // bot -> shot distance of the current heard episode
+    float aw_next, aw_due, aw_used_t, aw_react_t; t3_v3 aw_pos; void *aw_by; uint8_t aw_hurt;
+    void *unconf_tgt;                // target given by hearing/damage and not yet seen (compare only): H_CLOSE never goes live
     void *en[AW_EN_MAX]; void *en_human; float en_t; uint8_t en_n;
     // B5 tactics
-    float repick_next, rush_until, rush_t0, rush_poll; uint8_t rush_seen, retreat;
+    float repick_next, rush_until, rush_t0, rush_poll; uint8_t rush_seen, retreat, rt_fresh;
+    // B2 burst / pause: the values found before our first write (given back once when b2 goes off at runtime)
+    float fire_burst0, fire_reload0, fire_burst_w, fire_reload_w; uint8_t fire_saved;
 #if T3_ENABLE_HOP
     void *hop_tr; t3_v3 hop_base; float hop_t0; uint8_t hop_on;
 #endif
@@ -651,6 +661,7 @@ static void pk_go(void *ai, t3_v3 d, float spd) {
 }
 static void pk_phase(t3_bot_t *e, uint8_t ph) {
     e->phase = ph; e->phase_t0 = g_t3_now; e->rush_until = 0.f;   // a rush lives inside one ENGAGE only
+    if (ph == PH_DUCK || ph == PH_HOLD || ph == PH_PEEK) e->rt_fresh = 0;   // B5: in the cover cycle, no "duck at once"
     if (ph < PH_N) g_st_ph[ph]++;
 }
 static void pk_react(t3_bot_t *e, void *ai, int fresh) {
@@ -665,7 +676,8 @@ static void pk_react(t3_bot_t *e, void *ai, int fresh) {
 static void pk_engage(t3_bot_t *e, void *self) {
     const t3_prof_t *pf = t3_prof(e);
     pk_phase(e, PH_ENGAGE);
-    e->t_until = g_t3_now + t3_rand(pf->eng_min, pf->eng_max);
+    // B5 retreat: a short fight after a peek (RT_ENG_*) before the retreat duck applies again (review ldr-behav:R4)
+    e->t_until = g_t3_now + (e->retreat ? t3_rand(RT_ENG_MIN, RT_ENG_MAX) : t3_rand(pf->eng_min, pf->eng_max));
     T3_RD(float, self, ST_NEXTTIME) = g_t3_now - PK_FORCE_TICK;   // one stock tick this frame
 }
 static void pk_hold(t3_bot_t *e, void *ai, t3_v3 me) {
@@ -679,11 +691,29 @@ static void pk_hold(t3_bot_t *e, void *ai, t3_v3 me) {
 // B2: burst duration / reload pause (AILogic +0x70/+0x74, private floats, no write barrier). Written on the
 // PH_NONE -> REACT transition, never at insert: SetFireParam runs from the <Init>d__29 coroutine and may come after the
 // first Update. Only while group b2 is live; values are our own table constants (finite, 1.5..6).
+// The values found there before our first write (SetFireParam's, 0x322C050 / 0x322C08C) are kept in the entry, and
+// re-taken whenever the fields no longer hold what we wrote (SetFireParam ran again), so t3_fire_restore can give them
+// back once when b2 goes off at runtime. The kill switch restores nothing (every hook forwards at once).
 static void t3_apply_fire(t3_bot_t *e, void *ai) {
     if (!g_t3_b2 || g_t3_kill) return;
     const t3_prof_t *pf = t3_prof(e);
-    if (T3_RD(float, ai, AI_BURST) != pf->burst_dur) T3_RD(float, ai, AI_BURST) = pf->burst_dur;
-    if (T3_RD(float, ai, AI_RELOADT) != pf->reload_delay) T3_RD(float, ai, AI_RELOADT) = pf->reload_delay;
+    float cb = T3_RD(float, ai, AI_BURST), cr = T3_RD(float, ai, AI_RELOADT);
+    if (!e->fire_saved || cb != e->fire_burst_w || cr != e->fire_reload_w) {
+        e->fire_saved = cb >= 0.f && cb <= 60.f && cr >= 0.f && cr <= 60.f;   // finite, sane: else never written back
+        e->fire_burst0 = cb; e->fire_reload0 = cr;
+    }
+    if (cb != pf->burst_dur) T3_RD(float, ai, AI_BURST) = pf->burst_dur;
+    if (cr != pf->reload_delay) T3_RD(float, ai, AI_RELOADT) = pf->reload_delay;
+    e->fire_burst_w = pf->burst_dur; e->fire_reload_w = pf->reload_delay;
+}
+// b2 off at runtime (files/cnr_no_b2): put the saved burst / pause back once, only where our value is still in place.
+// Called from H_TICK for a validated entry (ai is the live argument). AttackState.delay is per instance and is not
+// restored: it lasts until the next AttackState (docs).
+static void t3_fire_restore(t3_bot_t *e, void *ai) {
+    if (!e->fire_saved || g_t3_b2 || g_t3_kill || e->ai != ai) return;
+    e->fire_saved = 0;
+    if (T3_RD(float, ai, AI_BURST) == e->fire_burst_w) T3_RD(float, ai, AI_BURST) = e->fire_burst0;
+    if (T3_RD(float, ai, AI_RELOADT) == e->fire_reload_w) T3_RD(float, ai, AI_RELOADT) = e->fire_reload0;
 }
 // ---- B5 (group b5, needs b3 live): tactics inside pk_pre. Re-pick, reload rush, low-HP retreat. Game calls: SetTarget,
 // GetHP/GetMaxHP (human only), positions, and at most RP_LC_BUDGET Linecasts per frame for all bots together.
@@ -826,13 +856,15 @@ static int pk_pre(t3_bot_t *e, void *self, void *ai) {
     if (now - e->pk_last > PK_STALE_DT || now < e->pk_last) e->phase = PH_NONE;   // left Attack by another path
     e->pk_last = now;
     e->pk_frame = g_t3_frame;
-    if (tgt != e->target) { e->target = tgt; e->phase = PH_NONE; e->rush_until = 0.f; e->rush_seen = 0; }
+    if (tgt != e->target) {                      // new target: LOS against it this frame, before the switch and H_ROT (R5)
+        e->target = tgt; e->phase = PH_NONE; e->rush_until = 0.f; e->rush_seen = 0; e->next_los = now;
+    }
     int32_t hp = T3_RD(int32_t, nc, NC_HP); int damaged = hp < e->last_hp; e->last_hp = hp;
     if (hp > e->hp_peak) e->hp_peak = hp;
     if (damaged) e->dmg_t = now;
     if (t3_b5_on() && hp > 0 && hp < RT_HP) {   // B5 low-HP retreat (raw hp, as stock LowHealth 0x323019C)
         if (!e->retreat) {
-            e->retreat = 1; g_st_retreat++;
+            e->retreat = 1; e->rt_fresh = 1; g_st_retreat++;   // rt_fresh: duck at once on entering retreat
             if (!g_t3_once_retreat) { g_t3_once_retreat = 1; LOGI("t3: b5 first low-HP retreat: bot %d hp=%d", (int)e->inst_id, (int)hp); }
         }
     } else e->retreat = 0;
@@ -840,7 +872,10 @@ static int pk_pre(t3_bot_t *e, void *self, void *ai) {
     if (now >= e->next_los || now + 1.f < e->next_los) {
         e->next_los = now + PK_LOS_DT;
         e->los_clear = !(T3C(t3_fn_b, T3_RVA_CHECKOBST)(ai, 0) & 1);
-        if (e->los_clear) { e->ls_pos = tp; e->ls_t = now; e->ls_target = tgt; }
+        if (e->los_clear) {
+            e->ls_pos = tp; e->ls_t = now; e->ls_target = tgt;
+            if (e->unconf_tgt == tgt) e->unconf_tgt = 0;   // seen: the heard/hurt target is confirmed
+        }
     }
     if (e->los_clear) e->last_clear_pos = me;
     int move_tick = now >= e->next_move || now + 1.f < e->next_move;
@@ -859,7 +894,11 @@ static int pk_pre(t3_bot_t *e, void *self, void *ai) {
             if (now >= e->t_until) e->t_until = now + t3_rand(pf->eng_min, pf->eng_max);
             break;
         }
-        if (e->los_clear && now >= e->no_cover_until && (now >= e->t_until || reloading || e->retreat)) {
+        // retreat skips the engage timer only on entering retreat or when hit (this frame, or since ENGAGE began: dmg_t
+        // also comes from H_DMG); after a peek it fights RT_ENG_* first (review ldr-behav:R4)
+        int hit = damaged || (e->dmg_t >= e->phase_t0 && e->dmg_t <= now);
+        if (e->los_clear && now >= e->no_cover_until &&
+            (now >= e->t_until || reloading || (e->retreat && (e->rt_fresh || hit)))) {
             t3_v3 c;
             int r = cnr_find_cover(e, ai, tp, &c, CF_NO_HOLD);
             if (r > 0) {
@@ -970,11 +1009,20 @@ static t3_v3 h_closest(void *ai, int32_t addtive, const void *mi) {
     int32_t eff = addtive - e->lk_handled;
     if (eff < 0) eff = 0;
     void *tgt = T3_RD(void *, ai, AI_TARGET);
+    // A target given by hearing/damage (B3) that the bot has not seen yet: stock's live-position branch (0x322E9B0,
+    // Random(0,10) <= addtive+3) would walk it to the target through walls, so stock answers from its nav-point branch
+    // (addtive -1000) instead (review ldr-behav:R2). Counted as handled so eff stays the stock-answered count.
+    int unconf = tgt && tgt == e->unconf_tgt;    // pointer compare only
     if (e->ls_t <= 0.f || !t3_alive(tgt) || e->ls_target != tgt || e->nc != T3_RD(void *, ai, AI_NC) ||
-        T3_RD(uint8_t, tgt, NC_STATUS) == 3)
+        T3_RD(uint8_t, tgt, NC_STATUS) == 3) {
+        if (unconf) { e->lk_handled++; return o_closest(ai, -1000, mi); }
         return o_closest(ai, eff, mi);
+    }
     float age = g_t3_now - e->ls_t;
-    if (age < 0.f || age >= LK_SWEEP_T) return o_closest(ai, eff, mi);
+    if (age < 0.f || age >= LK_SWEEP_T) {
+        if (unconf) { e->lk_handled++; return o_closest(ai, -1000, mi); }
+        return o_closest(ai, eff, mi);
+    }
     e->lk_handled++;
     g_st_close_own++;
     g_busy_close = g_t3_frame;                   // until return; a throw from o_closest leaves it for this frame only
@@ -1136,6 +1184,11 @@ static void aw_en_refresh(t3_bot_t *e, void *ai) {   // the cache is for pointer
     e->en_human = 0;
     for (int i = 0; i < e->en_n; i++) if (!T3_RD(uint8_t, e->en[i], NC_ISAI)) { e->en_human = e->en[i]; break; }
 }
+// The reaction steers the bot itself (SetDestination + SetSpeed, both core sentinels, as pk_go does) and leaves
+// SearchState.nextTime alone: forcing the stock re-route would add a stock 20% roll to WarnningState (0x4140C44 ->
+// 0x4140C50) per reaction (review ldr-behav:R1). The stock re-route that comes on its own schedule asks H_CLOSE, which
+// answers the same last-seen point. At most one re-route per AW_REROUTE_S per bot; a newer point from the same shooter
+// inside that window only updates the last-seen point (review ldr-behav:R3).
 static void aw_tick(t3_bot_t *e, void *ai) {
     float now = g_t3_now;
     if (e->aw_due > 0.f) {
@@ -1146,10 +1199,16 @@ static void aw_tick(t3_bot_t *e, void *ai) {
         void *en[AW_EN_MAX]; int nen = t3_enemies_live(ai, e->nc, en, AW_EN_MAX), live = 0;
         for (int i = 0; i < nen; i++) if (en[i] == who) { live = 1; break; }   // still an enemy, from the live list
         if (!who || !live || T3_RD(uint8_t, who, NC_STATUS) == 3) return;
-        if (T3_RD(void *, ai, AI_TARGET) != who) T3C(t3_fn_settgt, T3_RVA_SETTARGET)(ai, who, 0);
-        if (T3_RD(void *, ai, AI_TARGET) != who) return;   // SetTarget did not take (IFix): leave stock alone
+        if (T3_RD(void *, ai, AI_TARGET) != who) {
+            T3C(t3_fn_settgt, T3_RVA_SETTARGET)(ai, who, 0);
+            if (T3_RD(void *, ai, AI_TARGET) != who) return;   // SetTarget did not take (IFix): leave stock alone
+            e->unconf_tgt = who;                 // known by ear only until pk_pre sees it (H_CLOSE never goes live)
+        }
         e->ls_pos = e->aw_pos; e->ls_t = now; e->ls_target = who;
-        T3_RD(float, st, SS_NEXTTIME) = now - PK_FORCE_TICK;   // SearchState re-routes now: FindClosetTarget -> H_CLOSE -> ls
+        e->aw_react_t = now;
+        float spd = (t3_rand(0.f, 1.f) < 0.5f ? t3_rand(3.0f, 4.0f) : t3_rand(5.5f, 6.5f)) * t3_prof(e)->move_spd;   // stock Search speeds (0x4140D50..0x4140D68)
+        T3C(t3_fn_setd, T3_RVA_SETDEST)(ai, e->aw_pos, 0);
+        T3C(t3_fn_setf, T3_RVA_SETSPEED)(ai, spd, 0);
         g_st_heard++;
         if (!g_t3_once_react) {
             g_t3_once_react = 1;
@@ -1160,12 +1219,16 @@ static void aw_tick(t3_bot_t *e, void *ai) {
     if (now < e->aw_next && now + 1.f >= e->aw_next) return;
     e->aw_next = now + AW_POLL;
     float t = 0.f; t3_v3 p = { 0, 0, 0 }; void *by = 0; uint8_t hurt = 0;
-    if (e->hurt_by && e->hurt_t > e->aw_used_t && now >= e->hurt_t && now - e->hurt_t < AW_FRESH)
-        { t = e->hurt_t; p = e->hurt_pos; by = e->hurt_by; hurt = 1; }
-    if (e->heard_by && e->heard_t > e->aw_used_t && e->heard_t > t && now >= e->heard_t && now - e->heard_t < AW_FRESH)
-        { t = e->heard_t; p = e->heard_pos; by = e->heard_by; hurt = 0; }
+    if (e->hurt_by && e->hurt_pt_t > e->aw_used_t && now >= e->hurt_t && now - e->hurt_t < AW_FRESH)
+        { t = e->hurt_pt_t; p = e->hurt_pos; by = e->hurt_by; hurt = 1; }
+    if (e->heard_by && e->heard_pt_t > e->aw_used_t && e->heard_pt_t > t && now >= e->heard_t && now - e->heard_t < AW_FRESH)
+        { t = e->heard_pt_t; p = e->heard_pos; by = e->heard_by; hurt = 0; }
     if (!by) return;
     if (!t3_is(T3_RD(void *, ai, AI_STATE), &K_SEARCH)) return;   // Search only (Warning -> Search is B3b, not in this build)
+    if (now >= e->aw_react_t && now - e->aw_react_t < AW_REROUTE_S) {   // re-routed recently
+        if (e->ls_target == by && T3_RD(void *, ai, AI_TARGET) == by) { e->ls_pos = p; e->ls_t = now; e->aw_used_t = t; }
+        return;                                  // same shooter: quiet update; another shooter: wait for the window
+    }
     e->aw_used_t = t; e->aw_pos = p; e->aw_by = by; e->aw_hurt = hurt;
     e->aw_due = now + t3_rand(AW_REACT_MIN, AW_REACT_MAX);
 }
@@ -1184,6 +1247,7 @@ static void h_tick(void *ai, const void *mi) {   // mi: x1 is not set by Update 
     if (!e) { o_tick(ai, mi); return; }
     g_busy_tick = g_t3_frame;
     wd_sample(e, ai);
+    t3_fire_restore(e, ai);                      // b2 switched off at runtime: stock burst / pause back once
     if (g_t3_b3 && !g_t3_kill && e->ai == ai) {  // B3: position for the per-shot distance test, enemy cache, reactions
         t3_bot_pos(e, ai);
         aw_en_refresh(e, ai);
@@ -1229,8 +1293,9 @@ static t3_v2 h_walkdir(void *nc, const void *mi) {
 // H_ROT (group b2): AILogic::RotateToTarget(speed). Callers: IdleState 0x4140AEC, AttackState 0x4140FDC (80% of frames).
 // Stock: this.transform.rotation = Lerp(rotation, LookRotation(flat dir to mTarget), deltaTime*speed), then the hand
 // pitch on +0x60 (0x3231428..0x32317B8). That tracks the LIVE target position through walls. While the bot is hidden
-// (DUCK/HOLD/PEEK, or no LOS with a fresh last-seen) we turn the body toward our aim point ourselves and skip stock
-// (hand pitch keeps its last value); otherwise stock runs with speed * turn_mul.
+// (DUCK/HOLD/PEEK whatever the last-seen age, or no LOS with a last-seen younger than ROT_FRESH_S) we turn the body
+// toward our aim point ourselves and skip stock (hand pitch keeps its last value); otherwise stock runs with
+// speed * turn_mul.
 // ================================================================================================
 #define ROT_FRESH_S LK_SWEEP_T   // last-seen older than this: stock tracking (no "staring at a wall")
 static int rot_aim(t3_bot_t *e, void *ai, t3_v3 *aim) {   // 1 = hidden: aim at *aim, skip stock
@@ -1238,8 +1303,9 @@ static int rot_aim(t3_bot_t *e, void *ai, t3_v3 *aim) {   // 1 = hidden: aim at 
     void *tgt = T3_RD(void *, ai, AI_TARGET);
     if (!tgt || tgt != e->target || e->ls_target != tgt || e->ls_t <= 0.f) return 0;
     float age = g_t3_now - e->ls_t;
-    if (age < 0.f || age >= ROT_FRESH_S) return 0;
-    int hidden = e->phase == PH_DUCK || e->phase == PH_HOLD || e->phase == PH_PEEK || !e->los_clear;
+    int cover = e->phase == PH_DUCK || e->phase == PH_HOLD || e->phase == PH_PEEK;
+    if (age < 0.f || (age >= ROT_FRESH_S && !cover)) return 0;   // in the cover cycle any age keeps our yaw (review R6)
+    int hidden = cover || !e->los_clear;
     if (!hidden) return 0;
     *aim = e->ls_pos;
     if (e->phase == PH_HOLD) {                   // face the corner the target would come round: peek spot + 3 m toward ls
@@ -1313,7 +1379,8 @@ static void *t3_find_pid(void *ai, void *self_nc, int32_t id) {   // attacker by
 }
 static void aw_clear(t3_bot_t *e) {              // the bot died: drop transient state (phase, memories, B5 flags)
     e->phase = PH_NONE; e->hurt_t = e->heard_t = 0.f; e->hurt_by = e->heard_by = e->aw_by = 0; e->aw_due = 0.f;
-    e->rush_until = 0.f; e->rush_seen = 0; e->retreat = 0; e->ls_t = 0.f; e->ls_target = 0;
+    e->rush_until = 0.f; e->rush_seen = 0; e->retreat = 0; e->rt_fresh = 0; e->ls_t = 0.f; e->ls_target = 0;
+    e->hurt_pt_t = e->heard_pt_t = 0.f; e->aw_react_t = 0.f; e->unconf_tgt = 0;
 }
 static void h_dmg(void *ai, const uint8_t *a, const void *mi) {
     g_st_dmg_calls++;
@@ -1326,6 +1393,7 @@ static void h_dmg(void *ai, const uint8_t *a, const void *mi) {
     int ok = nc && nc == e->nc && t3_alive(nc);
     int32_t hp0 = ok ? T3_RD(int32_t, nc, NC_HP) : 0;
     t3_v3 ap = { 0, 0, 0 };
+    void *tgt0 = ok ? T3_RD(void *, ai, AI_TARGET) : 0;   // compared only: did stock retarget in this call?
     if (ok && hp0 > 0 && T3_RD(int32_t, a, DEA_DMG) > 0) {
         att = t3_find_pid(ai, nc, T3_RD(int32_t, a, DEA_ID));
         if (att) { ap = t3_pos(att); if (t3_is_zero(ap) || !isfinite(ap.x + ap.y + ap.z)) att = 0; }
@@ -1340,12 +1408,17 @@ static void h_dmg(void *ai, const uint8_t *a, const void *mi) {
     t3_v3 me = t3_bot_pos(e, ai);
     float d = t3_len3(t3_sub(ap, me)), r = AW_HURT_FRAC * d;
     if (!(r >= AW_HURT_MIN)) r = AW_HURT_MIN;
-    e->hurt_pos = t3_fuzz_disc(ap, r, t3_rand(0.f, 1.f), t3_rand(0.f, 1.f));
+    // same attacker from (about) the same place inside a fresh episode keeps the point: no new fuzz, no new re-route
+    int same = e->hurt_by == att && now >= e->hurt_t && now - e->hurt_t < AW_FRESH && t3_aw_same_place(ap, e->hurt_src, d);
+    if (!same) { e->hurt_pos = t3_fuzz_disc(ap, r, t3_rand(0.f, 1.f), t3_rand(0.f, 1.f)); e->hurt_src = ap; e->hurt_pt_t = now; }
     e->hurt_t = now; e->hurt_by = att; e->dmg_t = now;
     g_st_dmg++;
     int engaged = now >= e->pk_last && now - e->pk_last <= AW_ENGAGED_S && e->los_clear && e->target == att;
     int upd = !engaged && T3_RD(void *, ai, AI_TARGET) == att;   // stock retargeted (80%) and we do not see it
-    if (upd) { e->ls_pos = e->hurt_pos; e->ls_t = now; e->ls_target = att; }
+    if (upd) {
+        e->ls_pos = e->hurt_pos; e->ls_t = now; e->ls_target = att;
+        if (tgt0 != att) e->unconf_tgt = att;    // stock made it the target in this call: not seen yet
+    }
     if (!g_t3_once_dmg) {
         g_t3_once_dmg = 1;
         LOGI("t3: b3 first attacker memory: bot %d d=%.1f m fuzz<=%.1f m last-seen %s", (int)e->inst_id, d, r, upd ? "updated" : "kept");
@@ -1366,7 +1439,8 @@ static void t3_shot_event(void *ws, uintptr_t ra) {
     if (!g_t3_b3 || g_t3_kill || !ws || ((uintptr_t)ws & 7) || !g_t3_main_tid || gettid() != g_t3_main_tid) return;
     if (!K_NETCHAR.klass || g_t3_frame == INT32_MIN || g_busy_shot == g_t3_frame) return;
     uintptr_t off = ra - g_t3_base;
-    if (off == T3_RA_SPSND_MELEE || off == T3_RA_SPSND_RMELEE || off == T3_RA_SND_MELEE || off == T3_RA_SND_RMELEE) return;
+    if (off == T3_RA_SPSND_MELEE || off == T3_RA_SPSND_RMELEE || off == T3_RA_SND_MELEE || off == T3_RA_SND_RMELEE ||
+        off == T3_RA_SND_GREN || off == T3_RA_SND_RGREN) return;   // knife swings and grenade throws are not gunshots
     if (t3_shot_dedupe(g_t3_shot_ring, &g_t3_shot_pos, ws, g_t3_frame)) return;
     void *snc = 0, *hpc = T3_RD(void *, ws, WS_HPC);
     if (hpc && !((uintptr_t)hpc & 7)) {
@@ -1394,9 +1468,14 @@ static void t3_shot_event(void *ws, uintptr_t ra) {
         float d = t3_len3(t3_sub(o, e->me));
         if (!(d < AW_HEAR_R)) continue;
         if (now >= e->pk_last && now - e->pk_last <= AW_ENGAGED_S && e->los_clear) continue;   // LOS-engaged
-        e->heard_pos = t3_fuzz_ring(o, d * t3_rand(AW_HEAR_FUZZ0, AW_HEAR_FUZZ1), t3_rand(0.f, 1.f));
-        e->heard_t = now; e->heard_by = who;
+        // hysteresis (review ldr-behav:R3): a fresh episode keeps its shooter unless another one is clearly closer, and
+        // keeps its point while the same shooter fires from about the same place (only the episode's age is refreshed)
+        int fresh = e->heard_by && now >= e->heard_t && now - e->heard_t < AW_FRESH;
+        if (fresh && who != e->heard_by && !(d < AW_CLOSER * e->heard_d)) continue;
         g_st_heard_rec++;
+        if (fresh && who == e->heard_by && t3_aw_same_place(o, e->heard_src, d)) { e->heard_t = now; e->heard_d = d; continue; }
+        e->heard_pos = t3_fuzz_ring(o, d * t3_rand(AW_HEAR_FUZZ0, AW_HEAR_FUZZ1), t3_rand(0.f, 1.f));
+        e->heard_src = o; e->heard_d = d; e->heard_t = e->heard_pt_t = now; e->heard_by = who;
         if (!g_t3_once_heard) {
             g_t3_once_heard = 1;
             LOGI("t3: b3 first heard shot: bot %d d=%.1f m (%s shooter)", (int)e->inst_id, d, is_ai ? "bot" : "human");

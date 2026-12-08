@@ -151,6 +151,49 @@ public sealed class ProfileApiTests
         KbeListener.GuildInitDelayMs = 60_000;
     }
 
+    [Fact]
+    public async Task Fresh_buy_is_replayed_at_login_with_its_stored_level_1()
+    {
+        KbeListener.GuildInitDelayMs = 60_000;
+        var dir = TestData.TempDir();
+        await using var kbe = new KbeListener(new AccountStore(dir, new SystemClock()));
+        int port = kbe.Start("127.0.0.1", 0);
+
+        using (var c = new TcpClient())
+        {
+            await c.ConnectAsync("127.0.0.1", port);
+            var s = c.GetStream();
+            await KbeHandshakeTests.SendVar(s, KbeMsg.Baseapp_hello, b => { b.Str("1.1.10"); b.Str("0.1.0"); b.Blob([]); });
+            await KbeHandshakeTests.ReadVar(s);
+            await KbeHandshakeTests.SendVar(s, KbeMsg.Baseapp_loginBaseapp, b => { b.Str("tester"); b.Str(""); });
+            for (int i = 0; i < 4; i++) await KbeHandshakeTests.ReadVar(s);
+            // Fresh buy of weapon 5: the client sends lv 1, echoed in-session and stored.
+            await KbeHandshakeTests.SendVar(s, KbeMsg.Base_onRemoteMethodCall, b =>
+            {
+                b.I32(1); b.U16(AvatarDef.Req.BuySystemWeapon); b.U32(5); b.I32(1); b.U8(0); b.U8(0);
+            });
+            var (_, f) = await KbeHandshakeTests.ReadVar(s);
+            Assert.Equal("0100000011c80000000500000001000000", Rest(f));
+        }
+        Assert.Equal(1u, new AccountStore(dir, new SystemClock()).ForWorld("tester").WeaponLevels[5]);
+
+        // Relogin: the replay carries the stored 1. The client fires Max(minLv, lv) to its auto-equip gate, so 0 would
+        // match minLv just the same (auto-equip at every login, the embEQ4 device log), while 1 also avoids the match
+        // when the client's GetSystemWeaponMinLv reads 0 for the id. The patched game NOPs the auto-equip call.
+        KbeListener.GuildInitDelayMs = 50;
+        using var c2 = new TcpClient();
+        await c2.ConnectAsync("127.0.0.1", port);
+        var s2 = c2.GetStream();
+        await KbeHandshakeTests.SendVar(s2, KbeMsg.Baseapp_hello, b => { b.Str("1.1.10"); b.Str("0.1.0"); b.Blob([]); });
+        await KbeHandshakeTests.ReadVar(s2);
+        await KbeHandshakeTests.SendVar(s2, KbeMsg.Baseapp_loginBaseapp, b => { b.Str("tester"); b.Str(""); });
+        for (int i = 0; i < 5; i++) await KbeHandshakeTests.ReadVar(s2);   // login burst + guild-init release
+        var (rid, r) = await KbeHandshakeTests.ReadVar(s2);
+        Assert.Equal(KbeMsg.Client_onRemoteMethodCall, rid);
+        Assert.Equal("0100000011c80000000500000001000000", Rest(r));
+        KbeListener.GuildInitDelayMs = 60_000;
+    }
+
     // ---- Wave 4: ugc ----------------------------------------------------------------------------------------
 
     [Fact]

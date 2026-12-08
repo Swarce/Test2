@@ -142,7 +142,12 @@ site, with rollback) only after its own hook first words and sentinels read thei
 Groups other than core are tried only after core is installed. A group that cannot install logs
 `t3: group <name> NOT installed: ...` and leaves core alone. The kill switch is still global: 3 anomalies or
 `files/cnr_no_t3` make every hook of every group forward to stock. `files/cnr_no_b2` checked at runtime (every 300
-frames) turns group b2 off: its hooks forward to stock and every bot falls back to the "average" profile.
+frames) turns group b2 off: its hooks forward to stock and the peek state machine uses the "average" profile. Values b2
+already wrote into game objects do not all go back at once: the burst / pause (AILogic +0x70 / +0x74) are put back
+once, from H_TICK, to the values found there before the first write (where our value is still in place), but the
+AttackState tick (+0x18) is per AttackState object and stays until the bot's next AttackState. The kill switch writes
+nothing back: after it, burst / pause stay at the profile values until the bot is initialised again (SetFireParam) and
+the tick stays until the next AttackState.
 Group b5 is installed only after b3 (`t3: group b5 NOT installed: group b3 not installed` otherwise), and at runtime
 its logic runs only while b3 is live too, so `files/cnr_no_b3` also stops B5. Not in this build: B4 (H_FIRE per-bot aim
 error), B6 (flank, team call-outs), B3b (switching a Warning bot to Search), the hop (`T3_ENABLE_HOP` 0) and healing.
@@ -184,12 +189,14 @@ Where each field goes:
 - tick: AttackState.delay (+0x18), written before the stock Execute when it differs (always >= 0.15 s).
 - burst / pause: AILogic +0x70 / +0x74, written when the bot enters REACT on a new contact (not at insert: SetFireParam
   runs from a coroutine and could overwrite it). With b2 live this replaces the global burst words for tracked bots.
+  The values found before the first write are kept per bot and put back once if b2 is switched off at runtime.
 - search: the time H_CLOSE walks straight to the last-seen position (4 s x chase) before it sweeps nearby nav points.
 - turn x: H_ROT passes `speed x turn` to the stock RotateToTarget.
 - FOV: H_CHK passes the profile FOV as CheckEnemy's angle. Radius 12 m, 40 m and the LOS requirement stay global.
 
 H_ROT, no through-wall tracking: stock RotateToTarget keeps the body yaw on the target's live position, also behind
-walls. While a bot is in DUCK/HOLD/PEEK, or has no line of sight and a last-seen position younger than 9 s, the hook
+walls. While a bot is in DUCK/HOLD/PEEK (whatever the age of its last-seen position), or has no line of sight and a
+last-seen position younger than 9 s, the hook
 turns the body itself (yaw only, same `deltaTime x speed` rate) toward the last-seen position, or in HOLD toward the
 corner the target would come round (3 m from the peek spot toward the last-seen position), and skips stock. The hand
 pitch keeps its last value meanwhile. With an older last-seen position, or outside AttackState, stock runs.
@@ -202,23 +209,37 @@ the stock OnDamaged exactly once, and records a memory only when the stock code 
 invincible hits leave nothing). The memory is the attacker's position plus an error uniform in a disc of radius
 max(1.5 m, 15% of the distance). When the stock code has made the attacker the bot's target (it does so 80% of the time
 when the bot is not firing) and the bot does not currently see it, the memory also becomes the last-seen point, so H_ROT
-turns toward where the shot came from instead of the attacker's live position, and H_CLOSE searches there. A bot that
-dies drops its memories and its peek phase.
+turns toward where the shot came from instead of the attacker's live position, and H_CLOSE searches there. Hits by the
+same attacker from about the same place (within max(3 m, 25% of the distance), memory younger than 3 s) keep the first
+fuzzed point instead of drawing a new one. While group b3 is live, a bot that dies (through OnDamaged) drops its
+memories and its peek phase.
 
 H_SHOT, hearing. Both sound hooks feed one event per weapon per frame (the game calls TriggerSound only when
-TriggerSpecialSound returns false, at 4 of its 6 call sites). Knife swings are ignored (by the melee callers' return
-addresses). The shooter is the weapon's HandheldPropControl.mNetworkCharacter (what the game uses for remote bullets'
+TriggerSpecialSound returns false, at 4 of its 6 call sites). Knife swings and grenade throws are ignored (by the
+return addresses of the melee callers and of GrenadeOneShot / RemoteGrenadeOneShot). The shooter is the weapon's HandheldPropControl.mNetworkCharacter (what the game uses for remote bullets'
 team), or, for the local player's weapon, the human in the bot's enemy list. Every tracked bot within 35 m that has the
 shooter in its enemy list (this is also the FFA rule: all bots share one team there) and is not in a fight with line of
 sight records a heard point: the firePoint position (1.2 m lowered to the feet) moved by 10-20% of the distance in a
-random direction. The hook does one Transform.get_position per shot and only pointer compares otherwise: no allocation,
+random direction. The heard point has hysteresis: while a bot's heard event is younger than 3 s, a shot by another
+shooter replaces it only when that shooter is closer than 60% of the current one's distance, and further shots by the
+same shooter from within max(3 m, 25% of the distance) of the first one only refresh the event's age (same point, no
+new reaction). The hook does one Transform.get_position per shot and only pointer compares otherwise: no allocation,
 no Linecast, no il2cpp API.
 
-Consumption (H_TICK, polled every 0.25 s per bot): a bot in SearchState with a heard or hurt event younger than 3 s
-waits 0.2-0.5 s (reaction), then, if it is still in Search and the shooter is still in its live enemy list and alive,
-calls SetTarget(shooter), sets the last-seen point to the fuzzed event position and sets SearchState.nextTime to now, so
-the stock search re-routes at once through FindClosetTarget (H_CLOSE walks to the point). Warning bots are not switched
-(B3b, not in this build); Attack bots already turned via the stock OnDamaged.
+Consumption (H_TICK, polled every 0.25 s per bot): a bot in SearchState with a new heard or hurt point (event younger
+than 3 s) waits 0.2-0.5 s (reaction), then, if it is still in Search and the shooter is still in its live enemy list and
+alive, calls SetTarget(shooter) if needed, sets the last-seen point to the fuzzed event position and walks there itself
+(SetDestination + SetSpeed with the stock Search speeds 3-4 or 5.5-6.5 m/s, x profile walk speed). It does not touch
+SearchState.nextTime: forcing the stock re-route would add the stock 20% roll that sends the bot to WarnningState
+(Random(0,10) > 7 at 0x4140C44) to every reaction. The stock re-route that comes on its own schedule (every 1-3 s) asks
+FindClosetTarget, and H_CLOSE answers the same last-seen point. A bot re-routes at most once per 1.75 s; a newer point
+from the same shooter inside that window only updates the last-seen point quietly.
+
+A target the bot got by ear or by being hit, and has not yet seen, is marked unconfirmed until the peek state machine
+sees it (CheckObstacleWithTarget clear). While it is unconfirmed, H_CLOSE never lets stock answer from its live-position
+branch (which walks to the target's live position through walls once the last-seen point is older than 9 s); stock
+answers from its nav-point branch instead. Warning bots are not switched (B3b, not in this build); Attack bots already
+turned via the stock OnDamaged.
 
 ### B5: tactics (group b5)
 
@@ -236,7 +257,8 @@ All inside the peek state machine (no new hooks):
   running, so the bot keeps firing. One rush per reload; it ends early when the reload ends, the bot is close or drops
   below 50 HP.
 - Low-HP retreat: below 30 HP (raw +0x68, the stock LowHealth threshold) a bot ducks to cover as soon as it sees its
-  target (no engage timer), holds 3-6 s, does not shorten the hold when hit, peeks only after 2 s without damage (hard
+  target on entering retreat or when hit (no engage timer); after a peek that finds its target it fights for 1.0-1.5 s
+  before it ducks again. It holds 3-6 s, does not shorten the hold when hit, peeks only after 2 s without damage (hard
   cap 8 s), and never rushes. Healing stays off.
 
 ### Tunables (ai_pure.h)
@@ -248,9 +270,13 @@ All inside the peek state machine (no new hooks):
 | AW_HURT_FRAC / AW_HURT_MIN | 0.15 / 1.5 m | attacker memory error radius |
 | AW_FRESH | 3 s | events older than this are ignored |
 | AW_REACT_MIN / MAX | 0.2 / 0.5 s | Search reaction delay |
+| AW_REROUTE_S | 1.75 s | at most one heard/hurt re-route per bot in this window |
+| AW_SAME_MIN / AW_SAME_FRAC | 3 m / 0.25 | same shooter within max(3 m, 0.25 x distance) keeps the episode's point |
+| AW_CLOSER | 0.6 | another shooter replaces a fresh heard episode only when closer than 0.6 x its distance |
 | RP_PERIOD / RP_LC_BUDGET / RP_MARGIN | 0.5 s / 4 per frame / 25 | re-pick cadence, Linecast budget, switch margin |
 | RU_DMIN / RU_DMAX / RU_HP / RU_TIME / RU_SPEED | 4 m / 20 m / 50 / 1.5 s / 5.5 m/s | reload rush |
 | RT_HP / RT_HOLD_MIN-MAX / RT_QUIET / RT_HOLD_CAP | 30 / 3-6 s / 2 s / 8 s | low-HP retreat |
+| RT_ENG_MIN / MAX | 1.0 / 1.5 s | retreating bot's fight after a peek, before it ducks again |
 
 ### Breadcrumbs (logcat tag of the loader)
 
@@ -278,4 +304,7 @@ tracking through walls (`rot=` own count grows during DUCK/HOLD) and that bots s
 `dmg=` grows only for real hits by enemies, that a bot shot from behind cover turns toward the fuzzed point instead of
 tracking the player through the wall, that `shot=` stays near the real number of shots (dedupe), that bots in Search
 walk toward gunfire (`heard=` reactions), that the human's reload shows up as `rush=` (PlayerStateManager +0x28 == 3 is
-known only statically), that `retreat=` bots hold longer, and that frame rate holds with the per-shot hook.
+known only statically), that `retreat=` bots hold longer and still return fire for about a second after a peek, that
+Search bots that hear gunfire walk toward it without flipping to Warning more often than stock and without changing
+course on every shot, that bots that only heard a player do not home in on the player's live position once the heard
+point goes stale, and that frame rate holds with the per-shot hook.

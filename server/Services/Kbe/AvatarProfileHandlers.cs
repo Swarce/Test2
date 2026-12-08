@@ -23,6 +23,40 @@ public sealed class AvatarProfileHandlers(AccountStore store)
 {
     private long _msgId;
 
+    // Bounds on the persisted collections whose keys the client chooses; each is re-saved on every request, and the
+    // records, frames and bubbles go into every login AvatarData. Far above anything the client uses.
+    /// <summary>Distinct record keys stored; a new key over the cap is not stored (an existing key still updates).</summary>
+    public const int MaxRecords = 256;
+    /// <summary>Distinct (flagType, key) user flags stored; a new flag over the cap is not stored.</summary>
+    public const int MaxUserFlags = 256;
+    /// <summary>Icon frames / chat bubbles listed for the login; the oldest drops out (the current one is the newest).</summary>
+    public const int MaxIconFrames = 256, MaxChatBubbles = 256;
+
+    /// <summary>CustomAction.WatchAdsForGem.</summary>
+    public const int CustomActionWatchAdsForGem = 1;
+    /// <summary>The code notifyCustomAction(WatchAdsForGem) gets; any non-200 works (the client tests == 200 only).</summary>
+    public const int CustomActionRefusedCode = -1;
+
+    /// <summary>Store records[key] = value under the store lock. Key 10 is never stored (D1); a new key over
+    /// <see cref="MaxRecords"/> is refused. Returns true when the account changed.</summary>
+    public static bool SetRecord(LocalAccount a, uint key, uint value)
+    {
+        if (key == AvatarDef.PinnedRecordKey) return false;
+        if (a.Records.TryGetValue(key, out var old)) { a.Records[key] = value; return old != value; }
+        if (a.Records.Count >= MaxRecords) return false;
+        a.Records[key] = value;
+        return true;
+    }
+
+    /// <summary>Add an id to a most-recent-last list, dropping the oldest past <paramref name="max"/>.</summary>
+    private static bool AddBounded(List<uint> list, uint id, int max)
+    {
+        if (list.Contains(id)) return false;
+        list.Add(id);
+        if (list.Count > max) list.RemoveRange(0, list.Count - max);
+        return true;
+    }
+
     /// <summary>True for the base-method utypes this class answers or deliberately drops.</summary>
     public static bool Handles(ushort utype) => utype is
         AvatarDef.Req.ModifyAvatarNickName or AvatarDef.Req.ModifyAvatarIconFrame or AvatarDef.Req.ModifyChatBubble or
@@ -64,11 +98,12 @@ public sealed class AvatarProfileHandlers(AccountStore store)
                 {
                     a.Nickname = name;
                     if (useCard != 0 && a.NickNameCards > 0) a.NickNameCards--;
-                    a.Records[4] = a.Records.GetValueOrDefault(4u) + 1;
+                    SetRecord(a, 4, a.Records.GetValueOrDefault(4u) + 1);
                 });
                 await Props(o, eid, (AvatarDef.Prop_name, KbeMsg.StringProp(name, AvatarProfileCodec.NameMaxBytes)));
                 await Method(o, eid, AvatarDef.Method_onModifyAvatarNickNameResult, AvatarProfileCodec.RenameResult(ok, name, useCard));
-                Log.Info("kbe", $"<- reqModifyAvatarNickName(\"{name}\", useCard={useCard}) -> 511{{13}} + onModifyAvatarNickNameResult(200)");
+                // The chosen name is personal data: logged by length only, like every other user text.
+                Log.Info("kbe", $"<- reqModifyAvatarNickName(len={name.Length}, useCard={useCard}) -> 511{{13}} + onModifyAvatarNickNameResult(200)");
                 break;
             }
             case AvatarDef.Req.ModifyIntroduction:
@@ -90,9 +125,16 @@ public sealed class AvatarProfileHandlers(AccountStore store)
                     Log.Info("kbe", $"<- reqUpdateAvatarRecord({key}, {value}) -> ignored (record {key} pinned 0)");
                     break;
                 }
-                store.Mutate(accountId, a => a.Records[key] = value);
+                bool kept = true;
+                store.MutateIf(accountId, a =>
+                {
+                    kept = a.Records.ContainsKey(key) || a.Records.Count < MaxRecords;
+                    return SetRecord(a, key, value);
+                });
+                // Over the cap the reply still goes out (the client applies it in-session); it only is not stored.
                 await Method(o, eid, AvatarDef.Method_onUpdateAvatarRecordResult, AvatarProfileCodec.RecordResult(ok, key, value));
-                Log.Info("kbe", $"<- reqUpdateAvatarRecord({key}, {value}) -> onUpdateAvatarRecordResult(200)");
+                Log.Info("kbe", $"<- reqUpdateAvatarRecord({key}, {value}) -> onUpdateAvatarRecordResult(200)" +
+                                (kept ? "" : $" (not stored: {MaxRecords} record keys)"));
                 break;
             }
             case AvatarDef.Req.ModifyAvatarIconFrame:
@@ -103,7 +145,7 @@ public sealed class AvatarProfileHandlers(AccountStore store)
                 store.Mutate(accountId, a =>
                 {
                     a.IconFrameId = frameId;
-                    if (frameId > 0 && !a.UserIconFrames.Contains((uint)frameId)) a.UserIconFrames.Add((uint)frameId);
+                    if (frameId > 0) AddBounded(a.UserIconFrames, (uint)frameId, MaxIconFrames);
                 });
                 await Props(o, eid, (AvatarDef.Prop_iconFrameId, AvatarProfileCodec.Int32Prop(frameId)));
                 await Method(o, eid, AvatarDef.Method_onReqModifyAvatarIconFrame, AvatarProfileCodec.IconFrameResult(ok, frameId));
@@ -117,7 +159,7 @@ public sealed class AvatarProfileHandlers(AccountStore store)
                 store.Mutate(accountId, a =>
                 {
                     a.ChatBubbleId = bubbleId;
-                    if (bubbleId > 0 && !a.ChatBubbles.Contains((uint)bubbleId)) a.ChatBubbles.Add((uint)bubbleId);
+                    if (bubbleId > 0) AddBounded(a.ChatBubbles, (uint)bubbleId, MaxChatBubbles);
                 });
                 await Method(o, eid, AvatarDef.Method_onReqModifyChatBubble, AvatarProfileCodec.ChatBubbleResult(ok, bubbleId));
                 Log.Info("kbe", $"<- reqModifyChatBubble({bubbleId}) -> onReqModifyChatBubble(200)");
@@ -129,9 +171,20 @@ public sealed class AvatarProfileHandlers(AccountStore store)
                 string text = r.Unicode();
                 int extra = r.I32();
                 r.I32(); r.I32();                     // a, b (unused by the reply)
+                if (action == CustomActionWatchAdsForGem)
+                {
+                    // CommonCtrl::OnCustomActionResult (0x3F37DF0), action 1 on 200: AdsTimePrefs, then `cbz x19` on the
+                    // RewardList (0x3F3804C), which the Avatar layer passes as null for an empty blob (0x3D69F9C) -> NRE.
+                    // A non-200 still closes the spinner (RequestServerResultCtrl::Exit at 0x3F37FAC, before the 200 test)
+                    // and the Avatar layer skips AddDailyLimitNum. No ads offline, so no gems.
+                    await Method(o, eid, AvatarDef.Method_onCustomActionResultNew,
+                        AvatarProfileCodec.CustomActionResult(CustomActionRefusedCode, action, extra, Array.Empty<byte>()));
+                    Log.Info("kbe", $"<- notifyCustomAction(action={action}, extra={extra}, len={text.Length}) -> onCustomActionResultNew({CustomActionRefusedCode}) (WatchAdsForGem: no ads offline)");
+                    break;
+                }
                 var rec = AvatarProfileCodec.CustomActionRecord(action, extra);
                 if (rec is { } kv && kv.Key != AvatarDef.PinnedRecordKey)
-                    store.Mutate(accountId, a => a.Records[kv.Key] = kv.Value);
+                    store.MutateIf(accountId, a => SetRecord(a, kv.Key, kv.Value));
                 await Method(o, eid, AvatarDef.Method_onCustomActionResultNew,
                     AvatarProfileCodec.CustomActionResult(ok, action, extra, Array.Empty<byte>()));
                 Log.Info("kbe", $"<- notifyCustomAction(action={action}, extra={extra}, len={text.Length}) -> onCustomActionResultNew(200, no rewards)" +
@@ -162,11 +215,13 @@ public sealed class AvatarProfileHandlers(AccountStore store)
             {
                 // newLimit = current + 1, capped at the client's maximum (EquipCodec.MaxWeaponSlots); idempotent at the cap.
                 uint newLimit = 0;
-                if (!store.Mutate(accountId, a =>
+                if (!store.MutateIf(accountId, a =>
                     {
                         uint current = AvatarDataBuilder.WeaponLimit(a);
                         newLimit = Math.Min(current + 1, EquipCodec.MaxWeaponSlots);
+                        if (a.WeaponLimitNum == newLimit) return false;     // already at the cap: no save
                         a.WeaponLimitNum = newLimit;
+                        return true;
                     }))
                     newLimit = EquipCodec.MaxWeaponSlots;
                 await Method(o, eid, AvatarDef.Method_onUnlockWeaponSlotsResult, AvatarProfileCodec.UnlockWeaponSlotsResult(ok, newLimit));
@@ -211,12 +266,24 @@ public sealed class AvatarProfileHandlers(AccountStore store)
         string result = opType switch { 1 => "stored", 2 => "removed", _ => "ignored (unknown opType)" };
         if (opType is 1 or 2)
         {
-            store.Mutate(accountId, a =>
+            store.MutateIf(accountId, a =>
             {
                 int i = a.UserFlags.FindIndex(x => x.FlagType == flagType && x.Key == key);
-                if (opType == 2) { if (i >= 0) a.UserFlags.RemoveAt(i); }
-                else if (i >= 0) a.UserFlags[i].Value = value;
-                else a.UserFlags.Add(new UserFlag { FlagType = flagType, Key = key, Value = value });
+                if (opType == 2)
+                {
+                    if (i < 0) return false;
+                    a.UserFlags.RemoveAt(i);
+                    return true;
+                }
+                if (i >= 0)
+                {
+                    if (a.UserFlags[i].Value == value) return false;
+                    a.UserFlags[i].Value = value;
+                    return true;
+                }
+                if (a.UserFlags.Count >= MaxUserFlags) { result = $"not stored ({MaxUserFlags} flags)"; return false; }
+                a.UserFlags.Add(new UserFlag { FlagType = flagType, Key = key, Value = value });
+                return true;
             });
         }
         Log.Info("kbe", $"<- OperateUserFlagsRequest(op={opType}, flagType={flagType}, key={key}, value={value}) -> {result}, no reply (client callback is null)");

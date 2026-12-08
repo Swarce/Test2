@@ -39,6 +39,25 @@ public static class AvatarDataBuilder
 
     public static byte[] Build(LocalAccount a) => Build(a, WeaponGrades.For);
 
+    /// <summary>Upper bound on a stored weapon-effect count (the reply's num is an INT32).</summary>
+    public const uint MaxWeaponEffectCount = int.MaxValue;
+
+    /// <summary>The count AvatarData carries for an owned weapon effect: the stored count, else 1 (saves written before
+    /// counts were kept, and what AvatarData always sent before).</summary>
+    public static uint WeaponEffectCount(LocalAccount a, uint effectId)
+        => a.WeaponEffectCounts.TryGetValue(effectId, out var n) && n > 0 ? n : 1;
+
+    /// <summary>Add a bought <paramref name="num"/> to an effect's stored count the way the client adds the reward
+    /// in-session (a newly owned effect starts from 0), clamped to 1..<see cref="MaxWeaponEffectCount"/>; returns the new
+    /// count. Called under the store lock.</summary>
+    public static uint AddWeaponEffectCount(LocalAccount a, uint effectId, bool newlyOwned, int num)
+    {
+        ulong prev = newlyOwned ? 0 : WeaponEffectCount(a, effectId);
+        uint count = (uint)Math.Clamp(prev + (ulong)Math.Max(num, 0), 1UL, MaxWeaponEffectCount);
+        a.WeaponEffectCounts[effectId] = count;
+        return count;
+    }
+
     /// <param name="weaponInfo">Resolves a weapon id to its (grade, level) as the client would stamp on a
     /// freshly-owned weapon. Injectable for tests; production uses the config table in <see cref="WeaponGrades"/>.</param>
     public static byte[] Build(LocalAccount a, Func<uint, (uint grade, uint level)> weaponInfo)
@@ -65,7 +84,7 @@ public static class AvatarDataBuilder
         // field 2: systemSkins (packed uint32)
         w.PackedUInt32(FSystemSkins, a.SystemSkins);
 
-        // field 3: props (AvatarPropsData) — only the parts we grant (weaponEffects map<uint32,uint32=1>).
+        // field 3: props (AvatarPropsData) — only the parts we grant (weaponEffects map<uint32 id, uint32 count>).
         // ALWAYS written, even empty: several lobby readers dereference AvatarData.props without a null check
         // (IsHonorMedalActived, GetFlyEffectDebrisCount, GetCharacterItemDebrisCount, the badge and defense-module
         // getters), and AvatarPropsData has no singular message fields, so an empty message is complete. Every other
@@ -77,7 +96,7 @@ public static class AvatarDataBuilder
             {
                 var entry = new ProtoWriter();
                 entry.VarintField(1, id);             // key
-                entry.VarintField(2, 1);              // value (count/level = 1)
+                entry.VarintField(2, WeaponEffectCount(a, id)); // value: the bought count (1 for older saves)
                 props.LenField(FWeaponEffects, entry.ToArray());
             }
             w.LenField(FProps, props.ToArray());
