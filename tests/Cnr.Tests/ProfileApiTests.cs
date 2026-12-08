@@ -374,7 +374,7 @@ public sealed class ProfileApiTests
         var (_, _, h, _, _) = Setup();
         var res = h.GetAvatarsAllData(Call("social", "GetAvatarsAllData", Msg(w => w.LenField(1, [0x81, 0xad, 0xe2, 0x04]))));
         Assert.Equal("riovox.protocol.social.client.GetAvatarsAllDataResponse", res.ResponseType);
-        Assert.Equal("0a250881ade204121e0a10" + Info + "120a1a003206080812001a00", Hex(res.Response));
+        Assert.Equal("0a490881ade20412420a10" + Info + "122e1a003206080812001a00" + TestData.UgcSeed, Hex(res.Response));
         // A bot / other id: no entry (the profile window then does not open — safe).
         Assert.Empty(h.GetAvatarsAllData(Call("social", "GetAvatarsAllData", Msg(w => w.VarintField(1, 42)))).Response);
     }
@@ -467,7 +467,7 @@ public sealed class ProfileApiTests
     public void AvatarData_achievements_field_5_per_mode()
     {
         var (store, acc, _, _, _) = Setup();
-        Assert.Equal("1a003206080812001a00", Hex(AvatarDataBuilder.Build(store.Get(acc.AccountId)!, _ => (1, 1)))); // no field 5 yet
+        Assert.Equal("1a003206080812001a00" + TestData.UgcSeed, Hex(AvatarDataBuilder.Build(store.Get(acc.AccountId)!, _ => (1, 1)))); // no field 5 yet
         TwoMatches(store, acc);
         var w = new ProtoWriter();
         AvatarProfileCodec.WriteAchievements(w, MatchHistory.ByMode(store.Get(acc.AccountId)!.MatchHistory));
@@ -475,7 +475,7 @@ public sealed class ProfileApiTests
         Assert.Equal("2a220a110802120d080110011805280230ac0238010a0d0808120908011802280230f001", Hex(w.ToArray()));
         // In the login blob it sits between records (4) and equippeds (6).
         var data = Hex(AvatarDataBuilder.Build(store.Get(acc.AccountId)!, _ => (1, 1)));
-        Assert.Equal("1a002a220a110802120d080110011805280230ac0238010a0d0808120908011802280230f0013206080812001a00", data);
+        Assert.Equal("1a002a220a110802120d080110011805280230ac0238010a0d0808120908011802280230f0013206080812001a00" + TestData.UgcSeed, data);
     }
 
     [Fact]
@@ -522,7 +522,9 @@ public sealed class ProfileApiTests
         // cursor 2 (the client starts at 0xFFFF... and pages down): only battle 1 remains.
         var res = h.GetAvatarLastBattleResultList(Call("battle-statistic", "GetAvatarLastBattleResultList",
             Msg(w => { w.VarintField(1, Aid); w.VarintField(2, 3); w.VarintField(3, 2); w.VarintField(4, 10); })));
-        Assert.Equal("0a460a320881ade204122b0a1308051002180120d20928c8033002400350ac02120208011a10" + Info + "10ac0230033881ade204400148c086cfc906",
+        // scores (field 4, R-6) {0:1, 1:0} for this win, between lastTime (2) and seasonIndex (6).
+        Assert.Equal("0a520a320881ade204122b0a1308051002180120d20928c8033002400350ac02120208011a10" + Info + "10ac02" +
+                     "22040800100122040801100030033881ade204400148c086cfc906",
             Hex(res.Response));
         var all = h.GetAvatarLastBattleResultList(Call("battle-statistic", "GetAvatarLastBattleResultList",
             Msg(w => { w.VarintField(1, Aid); w.VarintField(2, 3); w.VarintField(3, ulong.MaxValue); w.VarintField(4, 10); })));
@@ -591,13 +593,32 @@ public sealed class ProfileApiTests
             a.LenField(1, System.Text.Encoding.UTF8.GetBytes("type.googleapis.com/riovox.protocol.kbe.client.CompetitionResultRequest"));
             a.LenField(2, ResultRequest(M1));
         });
+        async Task<byte> NextAlias()
+        {
+            var (id, f) = await KbeHandshakeTests.ReadVar(s);
+            Assert.Equal(KbeMsg.Client_onRemoteMethodCall, id);
+            Assert.Equal(1, f.I32());
+            return f.U8();
+        }
         for (ulong call = 1; call <= 3; call++)                           // the first send and two resends
         {
             var req = Msg(w => { w.VarintField(1, call); w.LenField(2, "CompetitionResultRequest"u8.ToArray()); w.LenField(3, any); });
             await KbeHandshakeTests.SendVar(s, KbeMsg.Base_onRemoteMethodCall, b => { b.I32(1); b.U16(AvatarDef.Req.ReqCommonRequest); b.Blob(req); });
-            var (id, _) = await KbeHandshakeTests.ReadVar(s);             // each one is answered
-            Assert.Equal(KbeMsg.Client_onRemoteMethodCall, id);
+            Assert.Equal(AvatarDef.Method_onCommonResponse, await NextAlias());        // each one is answered first
+            if (call == 1)
+            {
+                // Only the newly recorded match: the mode's totals (alias 42, R-2), then the BattleSeason removal (alias 79, R-6).
+                Assert.Equal(AvatarDef.Method_onModeAchievementUpdate, await NextAlias());
+                Assert.Equal(AvatarDef.Method_onServerNotifyList, await NextAlias());
+            }
         }
+        // The resends pushed nothing: the next frame is the answer to this unrelated request.
+        var rel = Msg(w => { w.VarintField(1, 9); w.LenField(2, "TryAddWeaponRelationRequest"u8.ToArray()); });
+        await KbeHandshakeTests.SendVar(s, KbeMsg.Base_onRemoteMethodCall, b => { b.I32(1); b.U16(AvatarDef.Req.ReqCommonRequest); b.Blob(rel); });
+        var (_, relFrame) = await KbeHandshakeTests.ReadVar(s);
+        Assert.Equal(1, relFrame.I32());
+        Assert.Equal(AvatarDef.Method_onCommonResponse, relFrame.U8());
+        Assert.Contains("TryAddWeaponRelationResponse", System.Text.Encoding.UTF8.GetString(relFrame.Blob()));
         var h = new AccountStore(dir, new SystemClock()).ForWorld("tester").MatchHistory;
         var m = Assert.Single(h);
         Assert.Equal((2u, "m_alpha", 5u, 2u, true), (m.Mode, m.MapName, m.Kills, m.Deaths, m.IsMvp));

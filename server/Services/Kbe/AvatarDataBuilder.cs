@@ -18,6 +18,7 @@ public static class AvatarDataBuilder
     private const int FProps = 3;             // AvatarPropsData
     private const int FEquippeds = 6;         // EquippedData (equipped loadout)
     private const int FTexturePkgs = 7;       // repeated uint32 (packed)
+                                              // 8 ugcItems: AvatarProfileCodec.WriteUgcItems
     private const int FSystemArmors = 10;     // map<uint32, SystemArmorExtraData>
     private const int FSystemWeaponSkins = 14;// repeated uint32 (packed)
 
@@ -31,6 +32,8 @@ public static class AvatarDataBuilder
     // AvatarPropsData field numbers.
     private const int FNickNameCard = 2;      // uint32 (rename cards; written only when non-zero)
     private const int FWeaponEffects = 8;     // map<uint32, uint32>
+    private const int FWeaponGradeCores = 15; // map<uint32 coreId, uint32 count>
+    private const int FWeaponGradeStones = 16;// uint32
 
     /// <summary>The unlocked weapon-slot count the login carries (EquippedData.weaponLimitNum): the persisted value,
     /// else the default, never fewer than the equipped weapons.</summary>
@@ -84,7 +87,8 @@ public static class AvatarDataBuilder
         // field 2: systemSkins (packed uint32)
         w.PackedUInt32(FSystemSkins, a.SystemSkins);
 
-        // field 3: props (AvatarPropsData) — only the parts we grant (weaponEffects map<uint32 id, uint32 count>).
+        // field 3: props (AvatarPropsData) — only the parts we grant (nickNameCard, weaponEffects map<uint32 id, uint32 count>,
+        // weaponGradeCores, weaponGradeStones).
         // ALWAYS written, even empty: several lobby readers dereference AvatarData.props without a null check
         // (IsHonorMedalActived, GetFlyEffectDebrisCount, GetCharacterItemDebrisCount, the badge and defense-module
         // getters), and AvatarPropsData has no singular message fields, so an empty message is complete. Every other
@@ -99,6 +103,17 @@ public static class AvatarDataBuilder
                 entry.VarintField(2, WeaponEffectCount(a, id)); // value: the bought count (1 for older saves)
                 props.LenField(FWeaponEffects, entry.ToArray());
             }
+            // 15 weaponGradeCores / 16 weaponGradeStones: the upgrade materials the daily login rewards granted, net of
+            // what grade upgrades spent (PlayerLogins, WeaponGradeMaterials). Omitted while empty / 0; keys ascending,
+            // key and value always written.
+            foreach (var (id, n) in a.WeaponGradeCores.Where(kv => kv.Value != 0).OrderBy(kv => kv.Key))
+            {
+                var entry = new ProtoWriter();
+                entry.VarintField(1, id);
+                entry.VarintField(2, n);
+                props.LenField(FWeaponGradeCores, entry.ToArray());
+            }
+            props.OptVarint(FWeaponGradeStones, a.WeaponGradeStones);
             w.LenField(FProps, props.ToArray());
         }
 
@@ -119,6 +134,11 @@ public static class AvatarDataBuilder
 
         // field 7: texturePkgs (packed uint32)
         w.PackedUInt32(FTexturePkgs, a.TexturePkgs);
+
+        // field 8: ugcItems map<uint32 UserFileType, UgcItemData{limit}>, always the seeded types {1,2,3,7,9,12} with the
+        // stored limit (0 = locked, which reads exactly like a missing key). Seeded at every login so a code=1
+        // NewExtendUgcItemLimit reply never hits the client's KeyNotFound (see AvatarProfileCodec.WriteUgcItems).
+        AvatarProfileCodec.WriteUgcItems(w, a.UgcLimits);
 
         // field 10: systemArmors map<uint32 armorId, SystemArmorExtraData{}> (empty value)
         foreach (var id in a.SystemArmors)

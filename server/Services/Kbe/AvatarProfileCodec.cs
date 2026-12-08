@@ -4,7 +4,7 @@ namespace Cnr.Services.Kbe;
 
 /// <summary>
 /// Pure encoders for the Avatar profile traffic (name, signature, icon frame, chat bubble, records, custom actions,
-/// slot messages, private-chat echo, weapon-slot unlock, UGC-limit fail-closed) and the AvatarData fragments that
+/// slot messages, private-chat echo, weapon-slot unlock, UGC slot limits) and the AvatarData fragments that
 /// carry that state back at login. Same style as <see cref="EquipCodec"/> / <see cref="ResultCodec"/>: no I/O, every
 /// output pinned by a byte-exact test. Argument lists follow the client-method signatures in the runtime entitydef
 /// (alias ids in <see cref="AvatarDef"/>); protobuf field numbers are from the client's AvatarData descriptor.
@@ -167,9 +167,8 @@ public static class AvatarProfileCodec
 
     /// <summary>
     /// AvatarData.achievements (field 5): AchievementData{modeAchievements=1 map&lt;uint32 GameMode,
-    /// ModeAchievementData{totalNum=1, winNum=2, killedNum=3, goldLikeNum=4, deathNum=5, time=6, mvpNum=7}&gt;}, one
-    /// entry per mode in ascending order, the entry value always present. goldLikeNum is not derivable from a
-    /// CompetitionResult and stays 0. Omitted entirely when there is no mode.
+    /// ModeAchievementData&gt;}, one entry per mode in ascending order, the entry value always present (see
+    /// <see cref="ModeAchievementDataBytes"/>). Omitted entirely when there is no mode.
     /// </summary>
     public static void WriteAchievements(ProtoWriter w, IReadOnlyDictionary<uint, MatchTotals> byMode)
     {
@@ -177,19 +176,44 @@ public static class AvatarProfileCodec
         var ach = new ProtoWriter();
         foreach (var (mode, t) in byMode.OrderBy(kv => kv.Key))
         {
-            var v = new ProtoWriter();
-            v.OptVarint(1, t.Total);
-            v.OptVarint(2, t.Wins);
-            v.OptVarint(3, t.Kills);
-            v.OptVarint(5, t.Deaths);
-            v.OptVarint(6, t.Time);
-            v.OptVarint(7, t.Mvp);
             var entry = new ProtoWriter();
             entry.VarintField(1, mode);
-            entry.LenField(2, v.ToArray());
+            entry.LenField(2, ModeAchievementDataBytes(t));
             ach.LenField(1, entry.ToArray());
         }
         w.LenField(FAchievements, ach.ToArray());
+    }
+
+    /// <summary>
+    /// ModeAchievementData{totalNum=1, winNum=2, killedNum=3, goldLikeNum=4, deathNum=5, time=6 (seconds), mvpNum=7}, all
+    /// uint32, zero fields omitted, ascending field order. One writer for both carriers, so the login AvatarData field 5
+    /// entry value and the alias 42 onModeAchievementUpdate blob are byte-identical for the same totals. goldLikeNum is
+    /// not derivable from what is stored (CompetitionResult has no godlike field) and stays 0.
+    /// </summary>
+    public static byte[] ModeAchievementDataBytes(MatchTotals t)
+    {
+        var v = new ProtoWriter();
+        v.OptVarint(1, t.Total);
+        v.OptVarint(2, t.Wins);
+        v.OptVarint(3, t.Kills);
+        v.OptVarint(5, t.Deaths);
+        v.OptVarint(6, t.Time);
+        v.OptVarint(7, t.Mvp);
+        return v.ToArray();
+    }
+
+    /// <summary>
+    /// onModeAchievementUpdate(INT32 mode, BLOB ModeAchievementData) arguments (alias 42, avatar_table.txt:147
+    /// <c>42 163 onModeAchievementUpdate INT32,BLOB</c>). The client parses the blob and REPLACES
+    /// avatarData.achievements.modeAchievements[mode] with it, so it carries the cumulative totals for that mode (research
+    /// R-2).
+    /// </summary>
+    public static byte[] ModeAchievementUpdateArgs(uint mode, MatchTotals t)
+    {
+        var a = new KbeWriter();
+        a.I32((int)mode);
+        a.Blob(ModeAchievementDataBytes(t));
+        return a.ToArray();
     }
 
     /// <summary>
@@ -215,16 +239,88 @@ public static class AvatarProfileCodec
 
     public const string ExtendUgcItemLimitResponseType = EquipCodec.TypeUrlPrefix + "NewExtendUgcItemLimitResponse";
 
+    /// <summary>NewExtendUgcItemLimitResponse.Code (from the client's descriptor): Success = 1, NotPermitted = 2.</summary>
+    public const int UgcCodeSuccess = 1, UgcCodeNotPermitted = 2;
+
+    /// <summary>AvatarData.ugcItems (field 8, map&lt;uint32 UserFileType, UgcItemData&gt;).</summary>
+    private const int FUgcItems = 8;
+    /// <summary>UgcItemData.limit (field 1, uint32).</summary>
+    private const int FUgcLimit = 1;
+
+    /// <summary>
+    /// The UGC types seeded at every login and the only ones a limit extension is granted for: Weapon 1, Skin 2, Map 3,
+    /// Armor 7, MapPrefab 9, Sticker 12 (the types with a gem unlock or gem expand path in the client). Left out: Suit 8
+    /// (share score or VIP only), custom heads 5/6 (lead to UGC file storage), 4/10/11 (no UI). The client's ugcItems
+    /// writer for a code=1 reply indexes the map and throws KeyNotFound for a missing key, so code=1 is only ever sent
+    /// for a type in this set, which every login seeds.
+    /// </summary>
+    public static readonly uint[] UgcSeededTypes = [1, 2, 3, 7, 9, 12];
+
+    /// <summary>Per seeded type: (Step, GemMax, ScoreMax), from the client's rodata tables indexed by type-1
+    /// (UGCExpandNum, GemExpandMax, ScoreExpandMax). The unlock from 0 gives Step too (= the UnlockContent value 10 for
+    /// weapon/skin/armor; 10 for map and 20 for map prefab inferred from ExpandNum).</summary>
+    public static (uint step, uint gemMax, uint scoreMax)? UgcTable(uint type) => type switch
+    {
+        1 or 2 or 3 or 7 => (10, 100, 150),
+        9 => (20, 200, 300),
+        12 => (2, 20, 30),
+        _ => null,
+    };
+
+    /// <summary>
+    /// The limit a NewExtendUgcItemLimitRequest for <paramref name="type"/> moves a stored <paramref name="limit"/> to,
+    /// or null for NotPermitted. Mirrors UGCExpandCtrl::OnUGCExpandBtnClick: 0 -> Step (unlock); below GemMax -> +Step
+    /// (the "slots &gt;&gt; slots+ExpandNum" gem dialog); at GemMax below ScoreMax -> ScoreMax (the share-score dialog,
+    /// unreachable offline); anything else is gated by the client behind VIP / MaxSlotTips, so it is refused.
+    /// </summary>
+    public static uint? NextUgcLimit(uint type, uint limit)
+    {
+        if (UgcTable(type) is not { } t) return null;
+        if (limit < t.gemMax) return limit + t.step;              // limit 0 included: the unlock gives Step
+        if (limit == t.gemMax && limit < t.scoreMax) return t.scoreMax;
+        return null;
+    }
+
+    /// <summary>
+    /// AvatarData.ugcItems (field 8): one entry {key = type, value = UgcItemData{limit}} per type in
+    /// <see cref="UgcSeededTypes"/>, ascending, limit = the stored limit else 0. The value is ALWAYS written (`12 00`
+    /// for limit 0): the client's code=1 writer null-checks the map value, so a present-but-null value would NRE. With
+    /// limit 0 every client reader returns what it returns for a missing key (0 slots, locked), so the seed alone
+    /// changes nothing visible. No nextId, no item oneof, no couponPrices.
+    /// </summary>
+    public static void WriteUgcItems(ProtoWriter w, IReadOnlyDictionary<uint, uint> limits)
+    {
+        foreach (var type in UgcSeededTypes)
+        {
+            var value = new ProtoWriter();
+            value.OptVarint(FUgcLimit, limits.GetValueOrDefault(type));
+            var entry = new ProtoWriter();
+            entry.VarintField(1, type);               // map key
+            entry.LenField(2, value.ToArray());       // map value (always present)
+            w.LenField(FUgcItems, entry.ToArray());
+        }
+    }
+
+    /// <summary>NewExtendUgcItemLimitResponse{code = 1: Success, limit = 2: int32 new absolute limit}. The client
+    /// stores the limit as is (ugcItems[type].limit = res.limit).</summary>
+    public static byte[] ExtendUgcItemLimitSuccess(uint limit)
+    {
+        var w = new ProtoWriter();
+        w.VarintField(1, UgcCodeSuccess);
+        w.OptInt32(2, (int)limit);
+        return w.ToArray();
+    }
+
     /// <summary>
     /// NewExtendUgcItemLimitResponse{code=1: NotPermitted(2)} — the fail-closed answer. Sent inside a CommonResponse
     /// with ErrorCode=1 and a matching type_url, so the client's lambda unpacks it (anything else gives it a null
-    /// response and an NRE), reports failure, closes the spinner, and its ugcItems writer skips the update because
-    /// code != 1 (a code=1 answer before ugcItems is seeded would throw KeyNotFound in the client).
+    /// response and an NRE), reports failure (a 'Request_Timeout' dialog), closes the spinner, and its ugcItems writer
+    /// skips the update because code != 1.
     /// </summary>
     public static byte[] ExtendUgcItemLimitNotPermitted()
     {
         var w = new ProtoWriter();
-        w.VarintField(1, 2); // code = NotPermitted
+        w.VarintField(1, UgcCodeNotPermitted);
         return w.ToArray();
     }
 }

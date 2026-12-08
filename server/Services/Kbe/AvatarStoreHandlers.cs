@@ -280,23 +280,30 @@ public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint gra
 
     /// <summary>98: on 200 the client sets WeaponExtraData.grade to the reply grade, grows the inlay slots and deducts the
     /// upgrade cost itself. The server persists the new grade (AvatarData sends max(config, stored) at login). A custom
-    /// weapon (isSystem 0) has no server-side grade, and a weapon already at the top grade cannot go up: both fail closed.</summary>
+    /// weapon (isSystem 0) has no server-side grade, and a weapon already at the top grade cannot go up: both fail closed.
+    /// The client's deduction (Avatar::onReqUpgradeWeaponGrade, only for a weapon it finds in its systemWeapons) is
+    /// mirrored on the persisted stones / cores when the weapon is owned (<see cref="WeaponGradeMaterials"/>), so the
+    /// login AvatarPropsData fields 15/16 do not hand back what was spent (research R-4 verifier, correction 1).</summary>
     private static (KbeVal[], string) UpgradeWeaponGrade(StoreCtx c, KbeVal[] a)
     {
         byte isSystem = a[0].U8; uint id = a[1].U32;
         if (isSystem == 0) return Fail("custom weapon grade is not stored server-side", a[0], a[1], N(0));
-        uint current = 0, next = 0;
+        uint current = 0, next = 0, stonesBefore = 0, stonesAfter = 0;
+        bool spent = false;
         bool known = c.Store.MutateIf(c.AccountId, acc =>
         {
             current = Math.Max(c.WeaponInfo(id).grade, acc.SystemWeaponGrades.GetValueOrDefault(id));
             if (current >= MaxGrade) return false;                  // top grade: nothing changes, nothing saved
             next = current + 1;
             acc.SystemWeaponGrades[id] = next;
+            stonesBefore = acc.WeaponGradeStones;
+            if (acc.SystemWeapons.Contains(id)) spent = WeaponGradeMaterials.Spend(acc, next);
+            stonesAfter = acc.WeaponGradeStones;
             return true;
         });
         if (!known) { current = c.WeaponInfo(id).grade; next = current >= MaxGrade ? 0 : current + 1; }
         if (next == 0) return Fail($"grade {current} is already the top grade", a[0], a[1], N(current));
-        return Echo([a[0], a[1], N(next)], $"grade {current}->{next}");
+        return Echo([a[0], a[1], N(next)], $"grade {current}->{next}" + (spent ? $" (materials spent: stones {stonesBefore}->{stonesAfter})" : ""));
     }
 
     /// <summary>103: on 200 the client writes inlayCards[index] = cardId and moves the card out of its card bag. The slot is

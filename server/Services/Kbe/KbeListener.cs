@@ -308,6 +308,10 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                 Log.Info("kbe", result is { } r
                     ? $"<- CompetitionResultRequest(mode={r.Mode}, win={r.IsWin}, kills={r.Kills}, deaths={r.Deaths}, assists={r.Assists}, mvp={r.IsMvp}) -> Success coins={ResultCodec.Coins(r)} exp={ResultCodec.Exp(r)} {(recorded ? "history+1" : "resend (already recorded)")}"
                     : "<- CompetitionResultRequest malformed -> Success (rating C, empty rewards)");
+                // Only for a newly recorded match (a resend changes nothing), and only after the response: the mode's
+                // cumulative totals (alias 42, R-2), then the BattleSeason removal again (alias 79, R-6) so it is set
+                // before the return home that runs CheckBattleScore.
+                if (recorded && result is { } rr) await PushAfterRecordedMatch(conn, s, eid, rr.Mode);
                 break;
             }
             case "TryAddWeaponRelationRequest":
@@ -320,9 +324,10 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                 _profile.OperateUserFlags(conn.AccountId, callId, anyValue);
                 break;
             case "NewExtendUgcItemLimitRequest":
-                // Fail closed (ErrorCode=1 + a valid Any carrying code=NotPermitted); see AvatarProfileHandlers.
+                // Always ErrorCode=1 + a valid Any: code=1 with the new limit for a seeded type (persisted first),
+                // else code=2 NotPermitted; see AvatarProfileHandlers.ExtendUgcItemLimit.
                 await SendCommonResponse(conn, s, eid, callId, AvatarProfileCodec.ExtendUgcItemLimitResponseType,
-                    AvatarProfileHandlers.ExtendUgcItemLimit(callId, anyValue));
+                    _profile.ExtendUgcItemLimit(conn.AccountId, callId, anyValue));
                 break;
             case "TryReceiveBattlePassExtraRewardsRequest":
                 // The result screen asks for battle-pass exp in some modes (17/18/20 and 9) behind a modal spinner.
@@ -337,6 +342,36 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                 Log.Info("kbe", $"<- reqCommonRequest method=\"{method}\" callId={callId} (unhandled)");
                 break;
         }
+    }
+
+    /// <summary>Send a server-&gt;client Avatar method (onRemoteMethodCall 506) by alias id with prebuilt arguments.</summary>
+    private static Task SendMethod(Conn conn, NetworkStream s, int eid, byte aliasId, byte[] args)
+        => Send(conn, s, KbeMsg.Client_onRemoteMethodCall, KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, aliasId, args));
+
+    /// <summary>
+    /// After a newly recorded CompetitionResult: onModeAchievementUpdate(mode, cumulative ModeAchievementData) when the
+    /// mode is a real one with history (AllMode 0 never is), then onServerNotifyList(RemoveConfig "BattleSeason"). The
+    /// totals come from a snapshot taken after the record, so they include this match; the blob is the same bytes the
+    /// login AvatarData field 5 entry carries. A connection that never logged in has no account: nothing is pushed.
+    /// </summary>
+    private async Task PushAfterRecordedMatch(Conn conn, NetworkStream s, int eid, uint mode)
+    {
+        var acc = _store.Get(conn.AccountId);
+        if (acc == null) return;
+        if (mode != 0 && MatchHistory.ByMode(acc.MatchHistory).TryGetValue(mode, out var t))
+        {
+            await SendMethod(conn, s, eid, AvatarDef.Method_onModeAchievementUpdate, AvatarProfileCodec.ModeAchievementUpdateArgs(mode, t));
+            Log.Info("kbe", $"-> onModeAchievementUpdate(mode={mode}, total={t.Total}, wins={t.Wins}, kills={t.Kills}, " +
+                            $"deaths={t.Deaths}, time={t.Time}, mvp={t.Mvp}) eid={eid}");
+        }
+        await SendBattleSeasonRemoved(conn, s, eid, "after match");
+    }
+
+    /// <summary>onServerNotifyList(ServerNotifyList{config{removeConfig{"BattleSeason"}}}) (alias 79, R-6).</summary>
+    private static async Task SendBattleSeasonRemoved(Conn conn, NetworkStream s, int eid, string when)
+    {
+        await SendMethod(conn, s, eid, AvatarDef.Method_onServerNotifyList, ServerNotifyCodec.BattleSeasonRemovedArgs());
+        Log.Info("kbe", $"-> onServerNotifyList(BattleSeason removed) eid={eid} ({when})");
     }
 
     private static Task SendCommonResponse(Conn conn, NetworkStream s, int eid, ulong callId, string responseTypeUrl)
@@ -413,7 +448,9 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                 _live[player.AccountId] = conn.Live;
                 const ulong uuid = 0x1000_0001UL; const int eid = AvatarEid;
                 ulong avatarId = player.AvatarId != 0 ? player.AvatarId : 10_000_001UL;
-                var now = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                // The store's clock: the same "now" the OperateUserFlags handler stamps the daily/weekly flag buckets
+                // with, so the client (which derives its period stamps from this value) agrees with LoginExtraData.
+                var now = _store.Clock.UnixSeconds();
 
                 await Send(conn, s, KbeMsg.Client_onCreatedProxies, KbeMsg.CreatedProxies(uuid, eid, "Avatar"));
 
@@ -426,18 +463,19 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                 await Send(conn, s, KbeMsg.Client_onEntityEnterWorld, KbeMsg.EntityEnterWorld(eid, AvatarDef.ModuleId));
 
                 var datas = AvatarDataBuilder.Build(player); // owned inventory -> AvatarData protobuf
+                var extra = LoginExtraDataBuilder.Build(player, now); // the user flags -> LoginExtraData.clientRecord
                 var a = new KbeWriter();
                 a.U64(avatarId);                 // avatarId -> MineAvatarId
                 a.U64(now);                      // now (server time, unix seconds) -> TimeFixer
                 a.Blob(datas);                   // datas:  AvatarData protobuf (persisted inventory)
-                a.Blob(Array.Empty<byte>());     // extra:  LoginExtraData protobuf (empty = defaults)
+                a.Blob(extra);                   // extra:  LoginExtraData{clientRecord} (empty = defaults)
                 await Send(conn, s, KbeMsg.Client_onRemoteMethodCall,
                     KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, AvatarDef.Method_onConnectInitSuccessNew, a.ToArray()));
 
                 Log.Info("kbe", $"<- baseapp loginBaseapp account={account} -> Avatar eid={eid} props={props.Count} " +
                                 $"onConnectInitSuccessNew(avatarId={avatarId},now={now}) inventory[w={player.SystemWeapons.Count} " +
                                 $"s={player.SystemSkins.Count} a={player.SystemArmors.Count} ws={player.SystemWeaponSkins.Count} " +
-                                $"tp={player.TexturePkgs.Count} we={player.WeaponEffects.Count}] datas={datas.Length}B");
+                                $"tp={player.TexturePkgs.Count} we={player.WeaponEffects.Count}] datas={datas.Length}B extra={extra.Length}B");
 
                 // Guild-init release. After login-complete the lobby registers a GuildInitStateChanged callback
                 // and WAITS on it (a device trace shows it never resolves offline, then a ~30 s watchdog raises
@@ -485,9 +523,33 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                             }
                             Log.Info("kbe", $"-> replayed onBuySystemWeaponResult x{player.SystemWeapons.Count} (warehouse refresh)");
                         }
+
+                        // Daily login state (R-4): normalized to the current UTC month first (a new month resets it, as
+                        // the client's own LocallyRefreshPlayerLogins does; persisted), then alias 87 with the real four
+                        // values, never zeros for year/month. It only writes NewUserDataPrefs statics, so it is safe at any
+                        // time after the entity exists; sent here so no login frame-order moves.
+                        LocalAccount? logins = null;
+                        var loginsNow = _store.Clock.Now;
+                        _store.MutateIf(player.AccountId, a =>
+                        {
+                            bool changed = PlayerLogins.Normalize(a, loginsNow);
+                            logins = PlayerLogins.StateCopy(a);
+                            return changed;
+                        });
+                        if (logins != null)
+                        {
+                            await SendMethod(conn, s, eid, AvatarDef.Method_onSyncPlayerLogins, PlayerLogins.SyncArgs(logins));
+                            Log.Info("kbe", $"-> onSyncPlayerLogins(date={logins.LoginsLastReceivedDate}, count={logins.LoginsCount}, " +
+                                            $"{logins.LoginsYear}-{logins.LoginsMonth}) eid={eid}");
+                        }
+
+                        // BattleSeason (R-6): RemoveConfig turns the client's null battleSeason into an empty one, which
+                        // opens the profile battle-statistic requests and stops CheckBattleScore's caught NRE. Last in the
+                        // task (verifier R-6 corr. 5), ~1.5 s after login; re-sent after each recorded match.
+                        await SendBattleSeasonRemoved(conn, s, eid, "login");
                     }
                     catch (Exception e) when (e is IOException or ObjectDisposedException or OperationCanceledException or SocketException) { }
-                    catch (Exception e) { Log.Warn("kbe", $"guild-init/inventory push failed: {e.Message}"); }
+                    catch (Exception e) { Log.Warn("kbe", $"guild-init/inventory/login-state push failed: {e.Message}"); }
                 });
                 return true;
             }

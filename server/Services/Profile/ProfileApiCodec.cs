@@ -319,7 +319,14 @@ public static class ProfileApiCodec
     /// <summary>
     /// PhotonBattleResult{playerStatistics=1 map&lt;uint64, PlayerStatistics{record=1 BattlePlayerRecord{kill=1,
     /// death=2, assist=3, damage=4, hurt=5, headShot=6, comboKill=8, time=10}, reward=2 BattlePlayerReward{rating=1},
-    /// info=3 AvatarInfo}&gt;, lastTime=2, seasonIndex=6, mvpId=7, battleId=8, createTime=9}: the player's own row.
+    /// info=3 AvatarInfo}&gt;, lastTime=2, scores=4 map&lt;int32 team, int32 score&gt;, seasonIndex=6, mvpId=7, battleId=8,
+    /// createTime=9}: the player's own row.
+    /// <para>scores is required (research R-6, 4.2): PersonalInfoWindow::InitRankBattleInfo reads
+    /// <c>scores[record.team]</c> for every returned record with the shown id through MapField.get_Item, which throws
+    /// KeyNotFoundException (rethrown out of the callback: no rows) when the key is missing. record.team (field 7) is
+    /// never written, so the player's key is 0; the result the tab shows is sign(scores[0] - the other entry): a win
+    /// sends {0:1, 1:0}, a loss {0:0, 1:1} (CompetitionResult carries no draw). Entries ascending, key and value always
+    /// written.</para>
     /// </summary>
     public static byte[] PhotonBattleResult(LocalAccount a, MatchRecord m, uint seasonIndex)
     {
@@ -345,12 +352,22 @@ public static class ProfileApiCodec
         var w = new ProtoWriter();
         w.LenField(1, e.ToArray());
         w.OptVarint(2, m.LastTime);
+        foreach (var (team, score) in BattleScores(m.IsWin))
+        {
+            var se = new ProtoWriter();
+            se.VarintField(1, team);
+            se.VarintField(2, score);
+            w.LenField(4, se.ToArray());
+        }
         w.OptVarint(6, seasonIndex);
         if (m.IsMvp) w.OptVarint(7, a.AvatarId);
         w.OptVarint(8, m.Id);
         w.OptVarint(9, m.ShownTime);
         return w.ToArray();
     }
+
+    /// <summary>PhotonBattleResult.scores for one of the player's matches (own team key 0, the other team key 1).</summary>
+    public static (uint Team, uint Score)[] BattleScores(bool isWin) => isWin ? [(0, 1), (1, 0)] : [(0, 0), (1, 1)];
 
     /// <summary>GetAvatarLastBattleResultListResponse{records=1 rep PhotonBattleResult}.</summary>
     public static byte[] LastBattleResultListResponse(LocalAccount? a, IEnumerable<MatchRecord> records, uint seasonIndex)

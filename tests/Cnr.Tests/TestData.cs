@@ -55,6 +55,10 @@ public static class TestData
         w.Finish();
     }
 
+    /// <summary>AvatarData field 8 (ugcItems) as every login seeds it for a fresh account: {1,2,3,7,9,12} each with
+    /// limit 0 (`12 00` value), ascending (vector R1a; cross-parsed against the client's descriptors).</summary>
+    public const string UgcSeed = "4204080112004204080212004204080312004204080712004204080912004204080c1200";
+
     public const string GameMetadataPath = "assets/bin/Data/Managed/Metadata/global-metadata.dat";
 
     /// <summary>A fake base APK and arm64 split shaped like the real game's.</summary>

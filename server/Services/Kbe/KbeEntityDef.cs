@@ -80,8 +80,9 @@ public static class AvatarDef
     // ---- Avatar client-method aliases used by the profile handlers (table "## client methods": alias utype name) ----
     /// <summary>onCustomActionResultNew(INT32, INT32 action, INT32 extra, BLOB RewardList) — avatar_table.txt:130 (25 168).</summary>
     public const byte Method_onCustomActionResultNew = 25;
-    /// <summary>onModeAchievementUpdate(INT32, BLOB) — avatar_table.txt:147 (42 163). Not sent in this build (arg
-    /// meaning unverified, research R-2).</summary>
+    /// <summary>onModeAchievementUpdate(INT32 GameMode, BLOB ModeAchievementData) — avatar_table.txt:147 (42 163). Sent
+    /// after every newly recorded CompetitionResultRequest (resends excluded), after its onCommonResponse, with the mode's
+    /// cumulative totals; the client replaces its modeAchievements[mode] entry (research R-2).</summary>
     public const byte Method_onModeAchievementUpdate = 42;
     /// <summary>onModifyAvatarNickNameResult(INT32, UNICODE name, UINT8 useCard) — avatar_table.txt:148 (43 129).</summary>
     public const byte Method_onModifyAvatarNickNameResult = 43;
@@ -91,13 +92,20 @@ public static class AvatarDef
     public const byte Method_onReqModifyAvatarIconFrame = 65;
     /// <summary>onReqModifyChatBubble(INT32, INT32 bubbleId) — avatar_table.txt:171 (66 131).</summary>
     public const byte Method_onReqModifyChatBubble = 66;
-    /// <summary>onReqReceivePlayerLoginsRewards(INT32, UINT32 x4, BLOB) — avatar_table.txt:175 (70 217). Not sent in
-    /// this build: the four uints are written by the client on any result (research R-4).</summary>
+    /// <summary>onReqReceivePlayerLoginsRewards(INT32, UINT32 x4, BLOB RewardList) — avatar_table.txt:175 (70 217). The
+    /// reply to reqReceivePlayerLoginsRewards (117): 200 + the new state + the day's reward, else -1 + the unchanged state
+    /// (the client writes the four uints on any result; research R-4, PlayerLogins).</summary>
     public const byte Method_onReqReceivePlayerLoginsRewards = 70;
     /// <summary>onSendMessageResult(INT32, INT32 type, UINT64 target, UNICODE msg, UINT64 msgId) — avatar_table.txt:183 (78 128).</summary>
     public const byte Method_onSendMessageResult = 78;
-    /// <summary>onServerNotifyList(BLOB) — avatar_table.txt:184 (79 184). Not sent in this build (research R-6).</summary>
+    /// <summary>onServerNotifyList(BLOB ServerNotifyList) — avatar_table.txt:184 (79 184). Sent only as
+    /// RemoveConfig{"BattleSeason"} (ServerNotifyCodec): at the end of the delayed login task and after every newly
+    /// recorded CompetitionResultRequest (research R-6). Never a ServerSwitches or a real BattleSeason config.</summary>
     public const byte Method_onServerNotifyList = 79;
+    /// <summary>onSyncPlayerLogins(UINT32 lastReceivedDate, UINT32 count, UINT32 year, UINT32 month) —
+    /// avatar_table.txt:192 (87 216). Sent once per login in the delayed task, after onEnterGuildResult and the weapon
+    /// replay, with the persisted (normalized) daily-login state (research R-4, PlayerLogins).</summary>
+    public const byte Method_onSyncPlayerLogins = 87;
     /// <summary>onUnlockWeaponSlotsResult(INT32, UINT32 newLimit) — avatar_table.txt:197 (92 159).</summary>
     public const byte Method_onUnlockWeaponSlotsResult = 92;
     /// <summary>onWeaponEquippedSlotLimitChanged(UINT32) — avatar_table.txt:203 (98 160). Not sent in this build.</summary>
@@ -213,7 +221,7 @@ public static class AvatarDef
         public const ushort NotifyPropsExpired = 53;    // avatar_table.txt:55  (INT32, UINT32)                fire-and-forget
         public const ushort NotifyCustomAction = 54;    // avatar_table.txt:56  (INT32, UNICODE, INT32, INT32, INT32) -> alias 25
         public const ushort ExtendUgcItemLimit = 65;    // avatar_table.txt:57  (INT32) no live caller (replaced by a CommonRequest)
-        public const ushort ReceivePlayerLoginsRewards = 117; // avatar_table.txt:95 () — left unanswered in this build (R-4)
+        public const ushort ReceivePlayerLoginsRewards = 117; // avatar_table.txt:95 ()                       -> alias 70 (R-4)
         public const ushort GetSlotBroadcastMessages = 119;   // avatar_table.txt:96 ()                        -> alias 63
         public const ushort UpdateAvatarRecord = 125;   // avatar_table.txt:102 (UINT32 key, UINT32 value)     -> alias 93
     }

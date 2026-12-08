@@ -137,6 +137,50 @@ public class RealGameTests
         Assert.True(rows >= 8, $"only {rows} rank rows checked");
     }
 
+    [Fact]
+    public void Login_blobs_conform_to_the_games_own_schemas()
+    {
+        // alias 23's datas (AvatarData, with the ugcItems seed and stored UGC limits) and extra (LoginExtraData with
+        // permanent, daily and weekly flags, a negative value included), checked field by field against the descriptors.
+        var schema = new Schema(File.ReadAllBytes(Env("CNR_PROTOS")));
+        const ulong now = 1796849698;
+        var a = new Cnr.Services.Account.LocalAccount
+        {
+            DailyFlagsStamp = Cnr.Services.Kbe.LoginExtraDataBuilder.DayStart(now),
+            WeeklyFlagsStamp = Cnr.Services.Kbe.LoginExtraDataBuilder.WeekStart(now),
+        };
+        a.UgcLimits[1] = 10; a.UgcLimits[9] = 300; a.UgcLimits[12] = 2;
+        a.SystemArmors.Add(5); a.TexturePkgs.Add(7);
+        a.UserFlags.Add(new() { FlagType = 0, Key = 10, Value = 2 });
+        a.UserFlags.Add(new() { FlagType = 0, Key = 15, Value = -1 });
+        a.UserFlags.Add(new() { FlagType = 1, Key = 11, Value = 3 });
+        a.UserFlags.Add(new() { FlagType = 2, Key = 20, Value = 1 });
+        schema.Check(Cnr.Services.Kbe.AvatarDataBuilder.Build(a, _ => (1, 1)), "riovox.protocol.common.client.AvatarData");
+        var extra = Cnr.Services.Kbe.LoginExtraDataBuilder.Build(a, now);
+        Assert.NotEmpty(extra);
+        schema.Check(extra, "riovox.protocol.common.client.LoginExtraData");
+    }
+
+    [Fact]
+    public void Deferred_push_blobs_conform_to_the_games_own_schemas()
+    {
+        // R-2 alias 42 blob, R-6 alias 79 blob and PhotonBattleResult.scores, R-4 RewardLists (every table day) and
+        // AvatarData props 15/16: checked field by field against the descriptors.
+        var schema = new Schema(File.ReadAllBytes(Env("CNR_PROTOS")));
+        schema.Check(Cnr.Services.Kbe.AvatarProfileCodec.ModeAchievementDataBytes(new(3, 2, 75, 20, 0, 1260, 1, 0)),
+            "riovox.protocol.common.client.ModeAchievementData");
+        schema.Check(Cnr.Services.Kbe.ServerNotifyCodec.RemoveConfigList("BattleSeason"), "riovox.protocol.common.client.ServerNotifyList");
+        foreach (var r in Cnr.Services.Kbe.PlayerLogins.Table)
+            schema.Check(Cnr.Services.Kbe.PlayerLogins.RewardList(r), "riovox.protocol.common.client.RewardList");
+        var a = new Cnr.Services.Account.LocalAccount { AvatarId = 10_000_001, WeaponGradeStones = 240 };
+        a.WeaponGradeCores[4] = 12; a.WeaponGradeCores[5] = 1; a.WeaponEffects.Add(3);
+        schema.Check(Cnr.Services.Kbe.AvatarDataBuilder.Build(a, _ => (1, 1)), "riovox.protocol.common.client.AvatarData");
+        foreach (var win in new[] { true, false })
+            schema.Check(Cnr.Services.Profile.ProfileApiCodec.PhotonBattleResult(a,
+                new Cnr.Services.Account.MatchRecord { Id = 1, Mode = 2, IsWin = win, Kills = 5, Deaths = 2, CreateTime = 1_700_000_000 }, 0),
+                "riovox.protocol.photon.client.PhotonBattleResult");
+    }
+
     /// <summary>A <see cref="ServerFixture"/> disposed synchronously at the end of a test.</summary>
     private sealed class ServerFixtureScope : IDisposable
     {

@@ -12,8 +12,8 @@ public interface IKbeOut
 
 /// <summary>
 /// Avatar profile base methods (rename, signature, icon frame, chat bubble, records, custom actions, slot messages,
-/// private-chat echo, weapon-slot unlock, quiet drops) and the two profile CommonRequests (OperateUserFlags,
-/// NewExtendUgcItemLimit). Same shape as KbeListener's CommonRequest handling: the arguments are parsed
+/// private-chat echo, weapon-slot unlock, the daily login reward claim, quiet drops) and the two profile CommonRequests (OperateUserFlags,
+/// NewExtendUgcItemLimit). Time comes from the store's <see cref="IClock"/>, the same clock alias 23's <c>now</c> uses. Same shape as KbeListener's CommonRequest handling: the arguments are parsed
 /// synchronously (before the first await), then the replies are awaited in order through <see cref="IKbeOut"/>.
 /// Persisted state lives in <see cref="AccountStore"/> and comes back at login (AvatarDataBuilder, the login 511).
 /// Every handled request logs one line "&lt;- name(args) -&gt; result"; device checks grep for it.
@@ -63,7 +63,7 @@ public sealed class AvatarProfileHandlers(AccountStore store)
         AvatarDef.Req.ModifyIntroduction or AvatarDef.Req.UpdateAvatarStateNew or AvatarDef.Req.SendMessage or
         AvatarDef.Req.UnlockWeaponSlots or AvatarDef.Req.NotifyPropsExpired or AvatarDef.Req.NotifyCustomAction or
         AvatarDef.Req.ExtendUgcItemLimit or AvatarDef.Req.AddProps or AvatarDef.Req.GetSlotBroadcastMessages or
-        AvatarDef.Req.UpdateAvatarRecord;
+        AvatarDef.Req.UpdateAvatarRecord or AvatarDef.Req.ReceivePlayerLoginsRewards;
 
     private static Task Method(IKbeOut o, int eid, byte alias, byte[] args)
         => o.Send(KbeMsg.Client_onRemoteMethodCall, KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, alias, args));
@@ -228,6 +228,38 @@ public sealed class AvatarProfileHandlers(AccountStore store)
                 Log.Info("kbe", $"<- reqUnlockWeaponSlots() -> onUnlockWeaponSlotsResult(200, {newLimit})");
                 break;
             }
+            case AvatarDef.Req.ReceivePlayerLoginsRewards:
+            {
+                // Daily login reward claim (no args; research R-4). Normalize to the current UTC month, then claim day
+                // count+1 unless today is already claimed or the 30 days are used; persist BEFORE the reply. The reply
+                // always carries the real state: the client writes the four values on any result.
+                var now = store.Clock.Now;
+                PlayerLogins.LoginReward? reward = null;
+                LocalAccount? state = null;
+                bool known = store.MutateIf(accountId, a =>
+                {
+                    bool changed = PlayerLogins.Normalize(a, now);
+                    reward = PlayerLogins.TryClaim(a, now);
+                    state = PlayerLogins.StateCopy(a);
+                    return changed || reward != null;
+                });
+                if (state == null) { state = new LocalAccount(); PlayerLogins.Normalize(state, now); } // unknown account: refuse
+                if (reward is { } rw)
+                {
+                    await Method(o, eid, AvatarDef.Method_onReqReceivePlayerLoginsRewards, PlayerLogins.ResultArgs(ok, state, PlayerLogins.RewardList(rw)));
+                    Log.Info("kbe", $"<- reqReceivePlayerLoginsRewards() -> onReqReceivePlayerLoginsRewards(200, day {state.LoginsCount}: " +
+                                    $"type={rw.Type} num={rw.Num} item={rw.ItemId} level={rw.Level}) state(date={state.LoginsLastReceivedDate}, " +
+                                    $"count={state.LoginsCount}, {state.LoginsYear}-{state.LoginsMonth})");
+                }
+                else
+                {
+                    await Method(o, eid, AvatarDef.Method_onReqReceivePlayerLoginsRewards, PlayerLogins.ResultArgs(PlayerLogins.FailCode, state, []));
+                    Log.Info("kbe", $"<- reqReceivePlayerLoginsRewards() -> onReqReceivePlayerLoginsRewards({PlayerLogins.FailCode}) " +
+                                    (!known ? "unknown account" : state.LoginsCount >= PlayerLogins.MaxDays ? "all 30 days claimed this month" : "already claimed today") +
+                                    $" state(date={state.LoginsLastReceivedDate}, count={state.LoginsCount}, {state.LoginsYear}-{state.LoginsMonth})");
+                }
+                break;
+            }
             case AvatarDef.Req.UpdateAvatarStateNew:
             case AvatarDef.Req.NotifyPropsExpired:
             case AvatarDef.Req.ExtendUgcItemLimit:
@@ -242,9 +274,14 @@ public sealed class AvatarProfileHandlers(AccountStore store)
     }
 
     /// <summary>
-    /// OperateUserFlagsRequest{opType=1, flagType=2, key=3, value=4 int64}: the client has already applied the flag
-    /// (SetUserFlagLocally) and passes a null callback, so nothing is sent back. Persist only. A malformed body is
-    /// logged and ignored.
+    /// OperateUserFlagsRequest{opType=1, flagType=2, key=3 int32, value=4 int64}: the client has already applied the flag
+    /// (SetUserFlagLocally); persist the same state change so the next login hands it back in LoginExtraData.clientRecord
+    /// (<see cref="LoginExtraDataBuilder"/>). Mirrors SetUserFlagLocally: flagType 1/2 are the daily/weekly buckets and
+    /// anything else is permanent; for a daily/weekly request whose bucket stamp is not the current period (from the
+    /// store's clock, the same clock as alias 23's <c>now</c>) the bucket is cleared and re-stamped first, whatever the
+    /// opType; then opType 1 upserts, 2 removes, anything else changes nothing. No reply: the stock reply would only make
+    /// the client apply the same change again (NewUserDataPrefs handler b__137_95), so leaving it out changes nothing
+    /// visible. A malformed body is logged and ignored.
     /// </summary>
     public void OperateUserFlags(ulong accountId, ulong callId, byte[] anyValue)
     {
@@ -263,53 +300,94 @@ public sealed class AvatarProfileHandlers(AccountStore store)
         }
         catch (FormatException) { Log.Warn("kbe", $"<- OperateUserFlagsRequest callId={callId} malformed; ignored"); return; }
 
+        int ft = LoginExtraDataBuilder.NormalizeFlagType(flagType);
+        ulong now = store.Clock.UnixSeconds();
         string result = opType switch { 1 => "stored", 2 => "removed", _ => "ignored (unknown opType)" };
-        if (opType is 1 or 2)
+        string rolled = "";
+        store.MutateIf(accountId, a =>
         {
-            store.MutateIf(accountId, a =>
+            bool changed = false;
+            if (ft != LoginExtraDataBuilder.Permanent)
             {
-                int i = a.UserFlags.FindIndex(x => x.FlagType == flagType && x.Key == key);
-                if (opType == 2)
+                ulong period = LoginExtraDataBuilder.PeriodStart(ft, now);
+                ulong stamp = ft == LoginExtraDataBuilder.Daily ? a.DailyFlagsStamp : a.WeeklyFlagsStamp;
+                if (stamp != period)
                 {
-                    if (i < 0) return false;
-                    a.UserFlags.RemoveAt(i);
-                    return true;
+                    int dropped = a.UserFlags.RemoveAll(x => LoginExtraDataBuilder.NormalizeFlagType(x.FlagType) == ft);
+                    if (ft == LoginExtraDataBuilder.Daily) a.DailyFlagsStamp = period; else a.WeeklyFlagsStamp = period;
+                    rolled = $", new {(ft == LoginExtraDataBuilder.Daily ? "day" : "week")} {period} (dropped {dropped})";
+                    changed = true;
                 }
-                if (i >= 0)
-                {
-                    if (a.UserFlags[i].Value == value) return false;
-                    a.UserFlags[i].Value = value;
-                    return true;
-                }
-                if (a.UserFlags.Count >= MaxUserFlags) { result = $"not stored ({MaxUserFlags} flags)"; return false; }
-                a.UserFlags.Add(new UserFlag { FlagType = flagType, Key = key, Value = value });
+            }
+            if (opType is not (1 or 2)) return changed;
+            int i = a.UserFlags.FindIndex(x => LoginExtraDataBuilder.NormalizeFlagType(x.FlagType) == ft && x.Key == key);
+            if (opType == 2)
+            {
+                if (i < 0) return changed;
+                a.UserFlags.RemoveAt(i);
                 return true;
-            });
-        }
-        Log.Info("kbe", $"<- OperateUserFlagsRequest(op={opType}, flagType={flagType}, key={key}, value={value}) -> {result}, no reply (client callback is null)");
+            }
+            if (i >= 0)
+            {
+                if (a.UserFlags[i].Value == value && a.UserFlags[i].FlagType == ft) return changed;
+                a.UserFlags[i].FlagType = ft;
+                a.UserFlags[i].Value = value;
+                return true;
+            }
+            if (a.UserFlags.Count >= MaxUserFlags) { result = $"not stored ({MaxUserFlags} flags)"; return changed; }
+            a.UserFlags.Add(new UserFlag { FlagType = ft, Key = key, Value = value });
+            return true;
+        });
+        Log.Info("kbe", $"<- OperateUserFlagsRequest(op={opType}, flagType={flagType}, key={key}, value={value}) -> {result}{rolled}, no reply");
     }
 
     /// <summary>
-    /// NewExtendUgcItemLimitRequest{type=1}: always answered fail-closed (code NotPermitted) inside a well-formed
-    /// CommonResponse, so the spinner closes and the client's ugcItems map is left alone. Returns the Any value to
-    /// send; the real extension needs AvatarData.ugcItems seeded first (later wave).
+    /// NewExtendUgcItemLimitRequest{type=1 UserFileType, kind=2}: unlock or expand a UGC slot limit. For a type the
+    /// login seeds (<see cref="AvatarProfileCodec.UgcSeededTypes"/>) the stored limit moves along
+    /// <see cref="AvatarProfileCodec.NextUgcLimit"/>, is persisted BEFORE the reply goes out, and the reply is
+    /// {code=1 Success, limit=new absolute limit}. Any other type, a limit the client gates behind VIP, type 0 or a
+    /// malformed body gets {code=2 NotPermitted} with nothing stored. The caller always wraps the value in a
+    /// CommonResponse with ErrorCode=1 and the exact type_url (anything else makes the client NRE). No gems are deducted:
+    /// the client deducts none itself either (its MoneyFlow call is analytics only). Alias 33 is never pushed (the
+    /// CommonResponse path already updates the client's ugcItems and runs the result callback).
+    /// Expected behaviour; to be confirmed on a device.
     /// </summary>
-    public static byte[] ExtendUgcItemLimit(ulong callId, byte[] anyValue)
+    public byte[] ExtendUgcItemLimit(ulong accountId, ulong callId, byte[] anyValue)
     {
-        string type = "?";
+        uint type = 0;
+        bool malformed = false;
         try
         {
             var pr = new ProtoReader(anyValue);
-            int t = 0;
             while (pr.ReadTag(out int f, out int wire))
             {
-                if (f == 1 && wire == 0) t = (int)pr.Varint();
+                if (f == 1 && wire == 0) type = (uint)pr.Varint();
                 else pr.Skip(wire);
             }
-            type = t.ToString();
         }
-        catch (FormatException) { type = "malformed"; }
-        Log.Info("kbe", $"<- NewExtendUgcItemLimitRequest(type={type}) callId={callId} -> Success transport, code=2 NotPermitted (fail closed)");
+        catch (FormatException) { malformed = true; }
+
+        uint? granted = null;
+        uint old = 0;
+        if (!malformed && type != 0)
+        {
+            store.MutateIf(accountId, a =>
+            {
+                old = a.UgcLimits.GetValueOrDefault(type);
+                granted = AvatarProfileCodec.NextUgcLimit(type, old);
+                if (granted is not { } n) return false;
+                a.UgcLimits[type] = n;
+                return true;
+            });
+        }
+        string shown = malformed ? "malformed" : type.ToString();
+        if (granted is { } limit)
+        {
+            Log.Info("kbe", $"<- NewExtendUgcItemLimitRequest(type={shown}) callId={callId} -> code=1 Success limit {old}->{limit}");
+            return AvatarProfileCodec.ExtendUgcItemLimitSuccess(limit);
+        }
+        Log.Info("kbe", $"<- NewExtendUgcItemLimitRequest(type={shown}) callId={callId} -> code=2 NotPermitted" +
+                        (malformed || type == 0 ? " (malformed)" : $" (limit {old}, not extendable here)"));
         return AvatarProfileCodec.ExtendUgcItemLimitNotPermitted();
     }
 }

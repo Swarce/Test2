@@ -48,7 +48,17 @@ public sealed class LocalAccount
     public uint NickNameCards { get; set; }                 // AvatarPropsData.nickNameCard (field 2)
     public List<uint> UserIconFrames { get; set; } = [];    // frames the player equipped (AvatarData.userIconFrames, field 16)
     public List<uint> ChatBubbles { get; set; } = [];       // bubbles the player equipped (AvatarData.chatBubbles, field 18)
-    public List<UserFlag> UserFlags { get; set; } = [];     // OperateUserFlagsRequest state; persisted, not emitted yet (R-5)
+    public List<UserFlag> UserFlags { get; set; } = [];     // OperateUserFlagsRequest state; emitted at login as LoginExtraData.clientRecord
+    // The period the stored daily (FlagType 1) / weekly (FlagType 2) flags belong to: the unix second of that UTC day's
+    // 00:00 / that week's Monday 00:00 (LoginExtraDataBuilder.DayStart / WeekStart). 0 (a save written before these
+    // existed) never matches a real period, so such flags count as stale: the next daily/weekly write clears them first
+    // and the login does not emit them, which is what the client itself does with a stale bucket.
+    public ulong DailyFlagsStamp { get; set; }
+    public ulong WeeklyFlagsStamp { get; set; }
+
+    // UGC slot limits the player unlocked or expanded through NewExtendUgcItemLimitRequest (UserFileType -> limit).
+    // A type missing here has limit 0 (locked). Emitted at login as AvatarData.ugcItems (field 8) for the seeded types.
+    public Dictionary<uint, uint> UgcLimits { get; set; } = new();
 
     // System-weapon levels the client set through reqBuySystemWeapon(id, lv, ...) (buy = 1, upgrade = the target level).
     // weaponId -> highest level seen; a weapon missing here uses its config minimum (WeaponExtraData.level, field 2).
@@ -69,6 +79,22 @@ public sealed class LocalAccount
     public List<MatchRecord> MatchHistory { get; set; } = [];
     public ulong NextMatchId { get; set; } = 1;
 
+    // Daily login rewards (research R-4): the four values the client keeps for its 30-day sign-in panel, in the client's
+    // own units. LoginsLastReceivedDate = unix second of UTC 00:00 of the day of the last claim (0 = never); LoginsCount =
+    // claims in the current month (0..30); LoginsYear / LoginsMonth = the UTC year / month (1..12) they belong to (0 in a
+    // save written before these existed, which PlayerLogins.Normalize turns into the current month with count 0, exactly
+    // what the client's own LocallyRefreshPlayerLogins does). Sent at login as alias 87 onSyncPlayerLogins.
+    public uint LoginsLastReceivedDate { get; set; }
+    public uint LoginsCount { get; set; }
+    public uint LoginsYear { get; set; }
+    public uint LoginsMonth { get; set; }
+
+    // Weapon-grade upgrade materials, persisted so what the client adds and spends in-session comes back at login as
+    // AvatarPropsData.weaponGradeStones (field 16) and weaponGradeCores (field 15, coreId -> count). Raised by the daily
+    // login rewards (types 28 / 32), lowered by a successful reqUpgradeWeaponGrade (the client deducts the same amounts).
+    public uint WeaponGradeStones { get; set; }
+    public Dictionary<uint, uint> WeaponGradeCores { get; set; } = new();
+
     // A MemberwiseClone is shallow, so the lists would be shared with the stored instance; clone them too so a
     // snapshot handed outside the lock cannot mutate (or be mutated by) the live account.
     public LocalAccount Snapshot()
@@ -88,12 +114,14 @@ public sealed class LocalAccount
         c.Records = new Dictionary<uint, uint>(Records);
         c.UserIconFrames = [.. UserIconFrames];
         c.ChatBubbles = [.. ChatBubbles];
+        c.UgcLimits = new Dictionary<uint, uint>(UgcLimits);
         c.UserFlags = UserFlags.Select(f => new UserFlag { FlagType = f.FlagType, Key = f.Key, Value = f.Value }).ToList();
         c.WeaponLevels = new Dictionary<uint, uint>(WeaponLevels);
         c.SystemWeaponGrades = new Dictionary<uint, uint>(SystemWeaponGrades);
         c.WeaponInlayCards = WeaponInlayCards.Select(x => x.Clone()).ToList();
         c.EquippedWeaponSkins = [.. EquippedWeaponSkins];
         c.MatchHistory = MatchHistory.Select(m => m.Clone()).ToList();
+        c.WeaponGradeCores = new Dictionary<uint, uint>(WeaponGradeCores);
         return c;
     }
 }

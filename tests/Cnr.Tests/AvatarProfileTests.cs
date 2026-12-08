@@ -72,6 +72,7 @@ public sealed class AvatarProfileTests
             ("onReqReceivePlayerLoginsRewards", AvatarDef.Method_onReqReceivePlayerLoginsRewards, 70),
             ("onSendMessageResult", AvatarDef.Method_onSendMessageResult, 78),
             ("onServerNotifyList", AvatarDef.Method_onServerNotifyList, 79),
+            ("onSyncPlayerLogins", AvatarDef.Method_onSyncPlayerLogins, 87),          // avatar_table.txt:192
             ("onUnlockWeaponSlotsResult", AvatarDef.Method_onUnlockWeaponSlotsResult, 92),
             ("onUpdateAvatarRecordResult", AvatarDef.Method_onUpdateAvatarRecordResult, 93),
             ("onWeaponEquippedSlotLimitChanged", AvatarDef.Method_onWeaponEquippedSlotLimitChanged, 98),
@@ -95,8 +96,8 @@ public sealed class AvatarProfileTests
         foreach (var (name, actual, expected) in pins) Assert.True(actual == expected, $"{name}: {actual} != table {expected}");
         Assert.Equal(10u, AvatarDef.PinnedRecordKey);
         Assert.Equal(new byte[] { 13, 8, 11, 14 }, AvatarDef.StringProps.Select(p => p.Alias).ToArray());
-        // utype 117 is deliberately not answered in this build.
-        Assert.False(AvatarProfileHandlers.Handles(AvatarDef.Req.ReceivePlayerLoginsRewards));
+        // utype 117 (daily login reward claim, R-4) is answered by the profile handlers.
+        Assert.True(AvatarProfileHandlers.Handles(AvatarDef.Req.ReceivePlayerLoginsRewards));
     }
 
     // ---- UNICODE reader and clamp -------------------------------------------------------------------------
@@ -273,16 +274,21 @@ public sealed class AvatarProfileTests
     }
 
     [Fact]
-    public void Ugc_limit_is_answered_fail_closed()
+    public void Ugc_limit_refusals_are_well_formed_not_permitted()
     {
         Assert.Equal("0802", Hex(AvatarProfileCodec.ExtendUgcItemLimitNotPermitted()));        // V8
-        var req = new ProtoWriter(); req.VarintField(1, 3);                                     // type = Map
-        var value = AvatarProfileHandlers.ExtendUgcItemLimit(6, req.ToArray());
+        var (store, acc) = NewStore();
+        var h = new AvatarProfileHandlers(store);
+        var req = new ProtoWriter(); req.VarintField(1, 8);                                     // type = Suit: not seeded
+        var value = h.ExtendUgcItemLimit(acc.AccountId, 6, req.ToArray());
         var blob = EquipCodec.CommonResponse(6, AvatarProfileCodec.ExtendUgcItemLimitResponseType, value);
         Assert.Equal("080610011a520a4c747970652e676f6f676c65617069732e636f6d2f72696f766f782e70726f746f636f6c2e6b62652e636c69656e742e4e6577457874656e645567634974656d4c696d6974526573706f6e736512020802",
             Hex(blob));
-        // A malformed request still gets the same well-formed fail-closed answer (the client would NRE on anything else).
-        Assert.Equal("0802", Hex(AvatarProfileHandlers.ExtendUgcItemLimit(7, [0x08])));
+        // A malformed request (truncated varint) and a request without a type still get the same well-formed answer
+        // (the client would NRE on anything else), and nothing is stored.
+        Assert.Equal("0802", Hex(h.ExtendUgcItemLimit(acc.AccountId, 7, [0x08])));
+        Assert.Equal("0802", Hex(h.ExtendUgcItemLimit(acc.AccountId, 8, [])));
+        Assert.Empty(store.Get(acc.AccountId)!.UgcLimits);
     }
 
     [Fact]
@@ -428,10 +434,10 @@ public sealed class AvatarProfileTests
         // re-serialised with the reference protobuf library from the client's AvatarData descriptor (equal bytes).
         var a = new LocalAccount { NickNameCards = 2, ChatBubbleId = 7, IconFrameId = 1001 };
         a.Records[4] = 1; a.Records[10] = 9; a.Records[3] = 5;
-        Assert.Equal("1a021002" + "220408031005" + "220408041001" + "3208080812001a003007" + "820102e907" + "92010107",
+        Assert.Equal("1a021002" + "220408031005" + "220408041001" + "3208080812001a003007" + TestData.UgcSeed + "820102e907" + "92010107",
             Hex(AvatarDataBuilder.Build(a)));
         // A fresh account is unchanged by the new fields (all omitted when empty).
-        Assert.Equal("1a003206080812001a00", Hex(AvatarDataBuilder.Build(new LocalAccount())));
+        Assert.Equal("1a003206080812001a00" + TestData.UgcSeed, Hex(AvatarDataBuilder.Build(new LocalAccount())));
     }
 
     [Fact]
@@ -605,14 +611,15 @@ public sealed class AvatarProfileTests
             var (id3, f3) = await KbeHandshakeTests.ReadVar(s);
             Assert.Equal("fa011100010000005dc80000000400000002000000", Framed(id3, f3));
 
-            // The UGC limit request gets the fail-closed CommonResponse.
+            // The UGC limit request (Map, a seeded type, fresh account) unlocks it: code=1 limit=10 (vectors R1j/R1k;
+            // the value 0801100a does not depend on the type).
             await KbeHandshakeTests.SendVar(s, KbeMsg.Base_onRemoteMethodCall, b =>
             {
                 b.I32(eid); b.U16(AvatarDef.Req.ReqCommonRequest);
                 b.Blob(CommonRequest(6, "NewExtendUgcItemLimitRequest", "NewExtendUgcItemLimitRequest", [0x08, 0x03]));
             });
             var (id4, f4) = await KbeHandshakeTests.ReadVar(s);
-            Assert.Equal("fa016100010000001558000000080610011a520a4c747970652e676f6f676c65617069732e636f6d2f72696f766f782e70726f746f636f6c2e6b62652e636c69656e742e4e6577457874656e645567634974656d4c696d6974526573706f6e736512020802",
+            Assert.Equal("fa01630001000000155a000000" + "080610011a540a4c747970652e676f6f676c65617069732e636f6d2f72696f766f782e70726f746f636f6c2e6b62652e636c69656e742e4e6577457874656e645567634974656d4c696d6974526573706f6e736512040801100a",
                 Framed(id4, f4));
         }
 
@@ -624,10 +631,11 @@ public sealed class AvatarProfileTests
         Assert.Equal(2u, saved.Records[4]);
         Assert.False(saved.Records.ContainsKey(10));
         Assert.Equal(20, saved.UserFlags.Single().Key);
+        Assert.Equal(10u, saved.UgcLimits[3]);
     }
 
     /// <summary>A synthetic CommonRequest{CallId=1, Method=2, Content=3 Any{type_url=1, value=2}}.</summary>
-    private static byte[] CommonRequest(ulong callId, string method, string typeName, byte[] value)
+    internal static byte[] CommonRequest(ulong callId, string method, string typeName, byte[] value)
     {
         var any = new ProtoWriter();
         any.LenField(1, Encoding.UTF8.GetBytes("type.googleapis.com/riovox.protocol.kbe.client." + typeName));

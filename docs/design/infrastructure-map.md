@@ -17,7 +17,7 @@ Everything starts from ONE bootstrap call, so redirecting it redirects the whole
 | 1 | **Bootstrap** `POST /router/ServerCheck` | `AccountServiceKit.GetFrontServiceUrl` @0x3DA34C8 picks one of 3 compiled-in front URLs (`cnrfps.riovox.com:15030` CN · `proxy.riovox.com:15030` · `cnrfps-ga.jdgames.us:15030`) and POSTs `GetServerAddrRequest`; the `ServerGroup` reply maps EVERY backend host — 9 HTTP keys (FRONTEND, GATEWAY, UGC, PAY, MSG, PUSH, RESOURCE, S3, STORAGE) + 2 TCP (KBE, KBE_PROXY) — read back via `GetServerAddress(key)` @0x3DA37B4. | **handled** — the patcher rewrites all 3 literals → `127.0.0.1:15030`; `RouterService` returns all 11 keys locally + echoes the agreement version. The single critical gate: unanswered, `ResourceCheckWindow` @0x4502498 loops on the loading screen. |
 | 2 | **HTTP `/api` V1** `POST /api/{service}/{Method}` | `APIRequest{token,Any}` → `APIResponse{errorCode,Any}` (Success=1, MethodNotFound=3, …). 15 live `[RiovoxService]` classes, **≈217 endpoints**. | **2 handled, rest fallback-empty** (see below). |
 | 3 | **NetworkV2 gateways** `POST {gateway}/{path}` | Raw protobuf + auth header, `*.WebResponse` types — **UGC (82)**, **MSG/mail**, **PAY/Voxpay**. Does NOT hit FrontendService; lands in `GameServer.Fallback()` → empty 200. | **fallback-empty** (empty-body-parses-as-defaults is *unverified*). |
-| 4 | **KBEngine TCP** (loginapp/baseapp) | Control messages on fixed ids + the `Avatar` entity: ~85 client→server `reqXxx` (uint16 utype) and ~117 server→client `onXxx` (uint8 alias). Client ships a BAKED message map and throws `KeyNotFoundException` on any unknown alias/utype. | **critical path handled**; 54 of the 84 base utypes answered or deliberately dropped, 30 log-and-ignore (inert, safe). |
+| 4 | **KBEngine TCP** (loginapp/baseapp) | Control messages on fixed ids + the `Avatar` entity: ~85 client→server `reqXxx` (uint16 utype) and ~117 server→client `onXxx` (uint8 alias). Client ships a BAKED message map and throws `KeyNotFoundException` on any unknown alias/utype. | **critical path handled**; 55 of the 84 base utypes answered or deliberately dropped, 29 log-and-ignore (inert, safe). |
 | 5 | **Photon PUN** (realtime match) | PUN classic; Photon Cloud app IDs hardcoded; 78 event codes, ~90 room-prop keys, ~190 player-prop keys; `ModClientIntent/ModServerNotify` is the only app-level RPC over Photon. | **dropped — fully satisfied by `offlineMode`** for bot matches (client is MasterClient, events loop locally). Zero server code needed. Real/LAN multiplayer = explicit non-goal (needs a Photon Server). |
 | 6 | **Third-party SDKs** | ThinkingAnalytics, LevelPlay/ironSource + AdMob + Chartboost, crash reporting, GMS/Play Games/Cronet, Play Billing/IAP. | **accept-and-drop**; none known to block (ads device-confirmed erroring harmlessly). Visitor login avoids the GMS wall; KBE infinite-currency buys avoid Billing. |
 
@@ -84,6 +84,59 @@ upgraded weapon's replay no longer does. The patched game NOPs that call (boot.c
 nothing auto-equips. `notifyCustomAction(1 WatchAdsForGem)` gets -1 (a 200 with no rewards would throw in
 `CommonCtrl::OnCustomActionResult`); no ads offline.
 
+UGC slot limits (R-1) — **handled**: every login seeds `AvatarData.ugcItems` (field 8) for Weapon 1, Skin 2, Map 3,
+Armor 7, MapPrefab 9 and Sticker 12 with the stored limit (0 = locked, which reads like a missing key, so the seed alone
+changes nothing visible). `NewExtendUgcItemLimitRequest` then answers `code=1` with the new absolute limit (unlock 0 →
+10, or 20 for MapPrefab and 2 for Sticker; expand +10/+20/+2 up to the gem maximum 100/200/20; at the gem maximum the
+share-score step to 150/300/30, unreachable offline) and persists it before the reply. Other types (Suit 8, custom heads
+5/6), limits the client gates behind VIP, and malformed requests get `code=2` NotPermitted, which the client shows as a
+"Request_Timeout" popup. Always ErrorCode=1 with the exact type_url; alias 33 is never pushed; no gems are deducted (the
+client deducts none either). Expected; to be confirmed on a device. After an unlock the UGC editor/upload path opens;
+its `/api` replies (`ugc/AddUserFile` …) are still the empty fallback (untraced).
+
+User flags (R-5) — **handled**: `OperateUserFlagsRequest` is persisted (no reply) the way the client's
+`SetUserFlagLocally` applies it: flagType 1/2 are the daily/weekly buckets (anything else permanent), a request in a new
+UTC day / week (Monday 00:00 UTC) clears that bucket first, opType 1 upserts and 2 removes. The login sends them back as
+`LoginExtraData.clientRecord` in alias 23's 4th blob (permanent flags always; a daily/weekly bucket only when it is the
+current period); with no flags the blob stays empty as before. Alias 23's `now` and the bucket stamps come from the same
+server clock (`AccountStore.Clock`), from which the client derives its own period stamps. Expected effect: flags the
+client set (e.g. classic-match counter 10, huge-weapon check 28, UGC skin guide 27) stop being forgotten at relogin; to
+be confirmed on a device.
+
+Mode achievements (R-2) — **handled**: after a newly recorded `CompetitionResultRequest` (resends excluded), after its
+`onCommonResponse`, the server pushes alias 42 `onModeAchievementUpdate(INT32 GameMode, BLOB ModeAchievementData)` with
+that mode's cumulative totals over the stored history (totalNum, winNum, killedNum, deathNum, time in seconds, mvpNum;
+goldLikeNum stays 0). The client replaces its `modeAchievements[mode]` entry with it (no UI refresh of its own), so the
+profile Record tab is expected to show the new numbers the next time it is opened, without a relogin; the blob is the
+same bytes as the login `AvatarData.achievements` entry value. AllMode 0 gets no push. Expected; to be confirmed on a
+device.
+
+BattleSeason (R-6) — **handled**: alias 79 `onServerNotifyList` carrying only `RemoveConfig{"BattleSeason"}` is sent last
+in the delayed login task (~1.5 s after login) and again after every newly recorded match. It turns the client's null
+`HomePageIAPController.battleSeason` into an empty season (index 0): the profile then sends `GetAvatarsBattleLevel`,
+`GetAvatarsBattleSoloLevel` and `GetAvatarLastBattleResultList` (seasonIndex 0), which the profile handlers already
+answer, and `BattleCtrl::CheckBattleScore` stops raising its caught NullReferenceException on every return home. The
+ranked-season UI stays closed (gated on index != 0). Prerequisite, done in the same change: every
+`PhotonBattleResult` record carries `scores` (field 4) with the player's team key 0 — a win `{0:1, 1:0}`, a loss
+`{0:0, 1:1}` — because the battle-rank tab indexes `scores[record.team]` and throws KeyNotFoundException without it.
+`BattleLevel` entries always carry their value (level/score 0 = the first segment). No real BattleSeason config and no
+ServerSwitches config is ever sent. Expected; to be confirmed on a device (profile opened before the first match must
+show `GetAvatarsBattleLevel(season=0)` in the server log).
+
+Daily login rewards (R-4) — **handled, likely unreachable**: the persisted sign-in state (last claim's UTC midnight,
+claims this month, UTC year and month) is normalized to the current UTC month (a new month resets it, as the client's
+own `LocallyRefreshPlayerLogins` does) and sent as alias 87 `onSyncPlayerLogins` in the delayed login task, after the
+guild release and the weapon replay. `reqReceivePlayerLoginsRewards` 117 claims day count+1 at most once per UTC day
+and 30 times per month and answers alias 70 (200 + new state + a one-entry RewardList from the client's own 30-day
+table, else -1 + the unchanged state; the client writes the four values on any result); state is persisted before the
+reply. Only WeaponGradeStone (28) and WeaponGradeCore (32) rewards are persisted, because only those land in the
+client's data; they come back at login as `AvatarPropsData.weaponGradeStones` (16) and `weaponGradeCores` (15). A
+successful `reqUpgradeWeaponGrade` (98) on an owned system weapon deducts what the client deducts (grade 3: 1000
+stones; 4: 1000 stones + 100 of core 4; 5: 2000 stones + 100 of core 5), so a relogin does not restore spent materials.
+The panel only opens when `ServerSwitches.playerLoginsStartTime/EndTime` (an alias 79 config) cover now, which is not
+sent, and no static caller of `PlayerLoginsCtrl::Enter` exists, so 117 is not expected to arrive in practice. Expected;
+to be confirmed on a device.
+
 Economy — **handled**: 9 `reqBuy*` utypes (33,36,37,38,39,44,71,88,124) → `result=200` + echoed id via the matching
 `onBuy*Result` alias (11–19) → client grants locally (`reqBuyWeaponEffect` 71 now echoes the requested `num`, which the
 client adds as the reward count; the summed count is stored and sent back as the `props.weaponEffects` value at login,
@@ -98,7 +151,8 @@ expected; to be confirmed on a device:
   effect, 73 map-editor block, 74 system mould, 103/104 inlay card equip/unequip (the slot's card is stored so 104 returns
   it), 105 store weapon skin (+owned), 106 equip weapon skin (stored, not yet emitted at login), 107 weapon exchange
   (+owned), 98 weapon grade (grade + 1, stored, emitted as `WeaponExtraData.grade` at login; custom weapons and the top
-  grade fail closed).
+  grade fail closed; for an owned weapon the upgrade cost the client deducts is mirrored on the stored stones/cores,
+  R-4).
 - *Fail closed (-1; the client's CommonCtrl handler calls `RequestServerResultCtrl::Exit` before any result test and
   the Avatar handler skips straight to fireOut, so the spinner closes and nothing changes):* 41 armor reforge save (an
   empty 200 would wipe the armor's properties), 70 custom armor activation (no ArmorProperty to give), 99/101/108 inlay
@@ -109,14 +163,14 @@ expected; to be confirmed on a device:
   67's echo is bounded (a WeaponProperty over 4 KB fails closed), and no frame over 65535 bytes is ever sent.
 - *createGuild* (10) → `onCreateGuildResult(-103)` ("Guild_NameExist"); the only guild call reachable without a guild.
 
-**Inert (log-and-ignore, socket stays up; a spinner, if any, times out after ~31 s):** the other 30 base utypes —
+**Inert (log-and-ignore, socket stays up; a spinner, if any, times out after ~31 s):** the other 29 base utypes —
 10 of the 11 DEAD ones with no live caller in the client (29, 40, 52, 90, 100, 102, 112, 115, 120, 123; the 11th, 44,
 keeps its old harmless buy answer), the guild-only calls (15–31; unreachable while the server answers "no guild"), the legacy equip calls 47–50 and
 `reqCompetitionResult` 51 (superseded by CommonRequests), single-mode progress 81/82, matchmaking (`reqMatch` 91,
-`reqCancelMatch` 95, `notifyLeaveMatchBattle` 96), and `reqReceivePlayerLoginsRewards` 117 (left unanswered on purpose:
-the client writes its four sign-in values on any reply, research R-4). Device logs have shown `utype=5` (version
+`reqCancelMatch` 95, `notifyLeaveMatchBattle` 96). Device logs have shown `utype=5` (version
 report), `utype=80`, and `UpdateCollectItemRequest`/`OperateUserFlagsRequest` CommonRequests as unhandled (utype 5 is now
-a debug-level drop; OperateUserFlags is persisted with no reply, because the client passes a null callback).
+a debug-level drop; OperateUserFlags is persisted with no reply: a stock reply would only make the client re-apply the
+flag it already applied, and it comes back at the next login in LoginExtraData.clientRecord).
 
 **The constraint, corrected (2026-12-07):** alias/utype ids are HTProtect-encrypted in the static binary, so guessing one
 is forbidden — an unknown alias makes the client throw `KeyNotFoundException` and break its receive loop (strictly worse
@@ -183,9 +237,10 @@ Ordered by "blocks or breaks the core offline loop" first, then feature value. �
 12. **Per-screen `/api` content pass** on device (friends, guild, rank, battle-pass, benefit, mail, profile, stats):
     classify needs-real-data vs empty-OK vs must-error; promote the breakers to typed handlers.
 
-13. **Avatar track follow-ups** (not in this build): `reqReceivePlayerLoginsRewards` 117 (R-4), the alias 79
-    `onServerNotifyList` BattleSeason push (R-6), the real UGC limit extension (`NewExtendUgcItemLimitRequest` stays
-    fail-closed code 2 until `AvatarData.ugcItems` is seeded, R-1), the alias 42 `onModeAchievementUpdate` push (R-2);
+13. **Avatar track follow-ups** (not in this build; R-1, R-2, R-4, R-5 and R-6 are done): goldLikeNum in the mode
+    achievements (needs CompetitionResult field 9 kept and a rule for what counts; 0 today); the ServerSwitches config
+    that would make the daily-login panel reachable (side effects on ~70 readers; no entry point seen on a device);
+    opened box contents for the login reward box days;
     emit the equipped weapon skin per weapon at login (needs a generated skin -> weapon config table like
     `WeaponGrades.g.cs`); emit stored inlay cards and the card bag; real rewards for the fail-closed chest/event rows.
 
