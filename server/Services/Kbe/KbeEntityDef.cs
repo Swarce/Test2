@@ -26,11 +26,9 @@ public static class AvatarDef
 
     /// <summary>
     /// The base-and-client INT32 stat properties (properFlags 32), by their wire alias id. These are the values
-    /// the lobby shows. INT32 serialization is unambiguous, so these are safe to send. The four string
-    /// properties (icon=8, introduction=11, name=13, secret=14) are deliberately left out until we confirm each
-    /// is KBEngine STRING vs UNICODE (this client's Property carries no datatype field to read, and the two
-    /// encode differently on the wire). position/direction/spaceID are cell/own-client, not base, so the
-    /// baseapp proxy does not send them.
+    /// the lobby shows. iconFrameId (9) and iconId (10) are sent from the account at login (the defaults below are
+    /// only the fallbacks). position/direction/spaceID are cell/own-client, not base, so the baseapp proxy does not
+    /// send them. The four string properties are in <see cref="StringProps"/>.
     /// </summary>
     public static readonly (byte Alias, string Name, int Default)[] Int32Props =
     {
@@ -49,6 +47,61 @@ public static class AvatarDef
         (15, "subscriptionExpiryTime", 2_000_000_000), // ~2033-05 in unix seconds; int32-safe
         (16, "subscriptionLevel", 10),
     };
+
+    /// <summary>The login value of an INT32 prop by name (e.g. "level", "exp"); 0 for an unknown name.</summary>
+    public static int Int32Default(string name)
+    {
+        foreach (var (_, n, def) in Int32Props) if (n == name) return def;
+        return 0;
+    }
+
+    // ---- Avatar property aliases (table "## properties" in kbe-extract/avatar_table.txt; line numbers cited) ----
+    // All are properFlags 32 (BASE_AND_CLIENT). The four strings are KBEngine UNICODE on the wire (uint32 byte length +
+    // UTF-8, no NUL; the client's readUnicode/readBlob), never the ASCII+NUL STRING encoding (KbeWriter.Str).
+    public const byte Prop_icon = 8;          // avatar_table.txt:10  icon          System.String
+    public const byte Prop_iconFrameId = 9;   // avatar_table.txt:11  iconFrameId   System.Int32
+    public const byte Prop_iconId = 10;       // avatar_table.txt:12  iconId        System.Int32
+    public const byte Prop_introduction = 11; // avatar_table.txt:13  introduction  System.String
+    public const byte Prop_name = 13;         // avatar_table.txt:15  name          System.String
+    public const byte Prop_secret = 14;       // avatar_table.txt:16  secret        System.String
+
+    /// <summary>The four UNICODE string properties, in the order the login 511 appends them after the INT32 props.
+    /// name is what the lobby label, chat, result screens and the Photon nickname read (GetNickName = Avatar.name);
+    /// introduction is the signature; icon and secret are sent empty (secret is read only by the Photon UGC-download
+    /// path, unused offline).</summary>
+    public static readonly (byte Alias, string Name)[] StringProps =
+    {
+        (Prop_name, "name"),
+        (Prop_icon, "icon"),
+        (Prop_introduction, "introduction"),
+        (Prop_secret, "secret"),
+    };
+
+    // ---- Avatar client-method aliases used by the profile handlers (table "## client methods": alias utype name) ----
+    /// <summary>onCustomActionResultNew(INT32, INT32 action, INT32 extra, BLOB RewardList) — avatar_table.txt:130 (25 168).</summary>
+    public const byte Method_onCustomActionResultNew = 25;
+    /// <summary>onModeAchievementUpdate(INT32, BLOB) — avatar_table.txt:147 (42 163). Not sent in this build (arg
+    /// meaning unverified, research R-2).</summary>
+    public const byte Method_onModeAchievementUpdate = 42;
+    /// <summary>onModifyAvatarNickNameResult(INT32, UNICODE name, UINT8 useCard) — avatar_table.txt:148 (43 129).</summary>
+    public const byte Method_onModifyAvatarNickNameResult = 43;
+    /// <summary>onReqGetSlotBroadcastMessages(BLOB SlotBroadcastMessages) — avatar_table.txt:168 (63 218).</summary>
+    public const byte Method_onReqGetSlotBroadcastMessages = 63;
+    /// <summary>onReqModifyAvatarIconFrame(INT32, INT32 frameId) — avatar_table.txt:170 (65 130).</summary>
+    public const byte Method_onReqModifyAvatarIconFrame = 65;
+    /// <summary>onReqModifyChatBubble(INT32, INT32 bubbleId) — avatar_table.txt:171 (66 131).</summary>
+    public const byte Method_onReqModifyChatBubble = 66;
+    /// <summary>onReqReceivePlayerLoginsRewards(INT32, UINT32 x4, BLOB) — avatar_table.txt:175 (70 217). Not sent in
+    /// this build: the four uints are written by the client on any result (research R-4).</summary>
+    public const byte Method_onReqReceivePlayerLoginsRewards = 70;
+    /// <summary>onSendMessageResult(INT32, INT32 type, UINT64 target, UNICODE msg, UINT64 msgId) — avatar_table.txt:183 (78 128).</summary>
+    public const byte Method_onSendMessageResult = 78;
+    /// <summary>onServerNotifyList(BLOB) — avatar_table.txt:184 (79 184). Not sent in this build (research R-6).</summary>
+    public const byte Method_onServerNotifyList = 79;
+    /// <summary>onUnlockWeaponSlotsResult(INT32, UINT32 newLimit) — avatar_table.txt:197 (92 159).</summary>
+    public const byte Method_onUnlockWeaponSlotsResult = 92;
+    /// <summary>onWeaponEquippedSlotLimitChanged(UINT32) — avatar_table.txt:203 (98 160). Not sent in this build.</summary>
+    public const byte Method_onWeaponEquippedSlotLimitChanged = 98;
 
     /// <summary>
     /// Every buy-result handler in the client branches on <c>result == 200</c> (confirmed by disassembling the
@@ -103,11 +156,20 @@ public static class AvatarDef
     public const byte Method_onSingleModeActionResult = 80;
     /// <summary>onSingleModeCashGiftboxResult(int32) — reply to reqSingleModeCashGiftbox(82).</summary>
     public const byte Method_onSingleModeCashGiftboxResult = 81;
-    /// <summary>notifyAvatarRecord(uint32 key, uint32 value) — server pushes a record counter (e.g. key 10 = matches
-    /// played, read by GetAvatarRecord(10) in the AI-battle gating).</summary>
+    /// <summary>notifyAvatarRecord(uint32 key, uint32 value) — server pushes a record counter (e.g. key 10 = AI
+    /// matches played, read by GetAvatarRecord(10) in the AI-battle gating). avatar_table.txt:105 (0 204). Never sent
+    /// for key 10 (see <see cref="PinnedRecordKey"/>).</summary>
     public const byte Method_notifyAvatarRecord = 0;
-    /// <summary>onUpdateAvatarRecordResult(int32, uint32, uint32).</summary>
+    /// <summary>onUpdateAvatarRecordResult(int32, uint32 key, uint32 value) — avatar_table.txt:198 (93 226).</summary>
     public const byte Method_onUpdateAvatarRecordResult = 93;
+
+    /// <summary>
+    /// Record key 10 (the AI-matches counter) is pinned at 0 on the client: GetAIDamageFactor scales bot damage
+    /// 0.15..0.55 for records 1..5 and the value also switches the AI navmesh/map variant. So the server never
+    /// persists it, never emits it in AvatarData.records, never pushes notifyAvatarRecord for it, and does not answer
+    /// reqUpdateAvatarRecord(10, v) (orchestrator decision D1).
+    /// </summary>
+    public const uint PinnedRecordKey = 10;
 
     /// <summary>The real server's "avatar is not in any guild" result code for onEnterGuildResult.</summary>
     public const int GuildNotInAnyResult = -105;
@@ -126,7 +188,7 @@ public static class AvatarDef
         public const ushort BuySystemItemGroup = 39;  // (uint32[] a, uint32[] b, uint32[] c, uint32[] d)
         public const ushort BuyTexturePkg      = 44;  // (uint32 id)
         public const ushort BuyWeaponEffect    = 71;  // (uint32 id, int32)
-        public const ushort AddProps           = 77;  // (int32, int32, int32, int32) — admin/debug add
+        public const ushort AddProps           = 77;  // (int32, int32, int32, int32) — admin/debug add, no live caller (avatar_table.txt:67); dropped
         public const ushort BuyLimitedPurchase = 88;  // (uint32 id)
         public const ushort BuySpecialStoreItem = 124; // (uint32 id, uint8)
         public const ushort ReqCommonRequest   = 126; // (blob CommonRequest) — generic request RPC (equip/unequip)
@@ -139,6 +201,21 @@ public static class AvatarDef
                                                          // device (×5 per story match) and dropped harmlessly: NOT handled.
         public const ushort ReqSingleModeCashGiftbox = 82; // () — single-mode reward box; reply alias 81. Dropped today = no
                                                            // reward granted (implement with the box's content when wanted).
+
+        // Avatar profile base methods (table "## base methods": utype name args; line numbers cited).
+        public const ushort ModifyAvatarNickName = 1;   // avatar_table.txt:20  (UNICODE name, UINT8 useCard)  -> alias 43
+        public const ushort ModifyAvatarIconFrame = 2;  // avatar_table.txt:21  (INT32 frameId)                -> alias 65
+        public const ushort ModifyChatBubble = 3;       // avatar_table.txt:22  (INT32 bubbleId)               -> alias 66
+        public const ushort ModifyIntroduction = 4;     // avatar_table.txt:23  (UNICODE text)                 -> no method; prop 11
+        public const ushort UpdateAvatarStateNew = 5;   // avatar_table.txt:24  (BLOB Common.Client.AvatarState) fire-and-forget
+        public const ushort SendMessage = 8;            // avatar_table.txt:25  (INT32 type, UINT64 target, UNICODE msg) -> alias 78
+        public const ushort UnlockWeaponSlots = 46;     // avatar_table.txt:48  ()                             -> alias 92
+        public const ushort NotifyPropsExpired = 53;    // avatar_table.txt:55  (INT32, UINT32)                fire-and-forget
+        public const ushort NotifyCustomAction = 54;    // avatar_table.txt:56  (INT32, UNICODE, INT32, INT32, INT32) -> alias 25
+        public const ushort ExtendUgcItemLimit = 65;    // avatar_table.txt:57  (INT32) no live caller (replaced by a CommonRequest)
+        public const ushort ReceivePlayerLoginsRewards = 117; // avatar_table.txt:95 () — left unanswered in this build (R-4)
+        public const ushort GetSlotBroadcastMessages = 119;   // avatar_table.txt:96 ()                        -> alias 63
+        public const ushort UpdateAvatarRecord = 125;   // avatar_table.txt:102 (UINT32 key, UINT32 value)     -> alias 93
     }
 
     /// <summary>

@@ -75,17 +75,36 @@ public struct KbeReader(byte[] data, int pos, int end)
     public byte[] Blob()
     {
         uint n = U32();
-        Need((int)n);
+        // Compare unsigned: a length above int.MaxValue must not wrap negative and slip past Need.
+        if (n > (uint)(End - Pos)) throw new KbeShort();
         var buf = new byte[n];
         Array.Copy(_d, Pos, buf, 0, (int)n);
         Pos += (int)n;
         return buf;
     }
 
+    private static readonly UTF8Encoding Utf8Lenient = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);
+
+    /// <summary>
+    /// A KBEngine UNICODE value: uint32 byte length then that many UTF-8 bytes, no NUL (the client's writeUnicode).
+    /// The reader always holds one whole frame, so a length that runs past it is a malformed body, not a partial
+    /// one: it throws <see cref="FormatException"/>, which the dispatcher logs and ignores. Invalid UTF-8 decodes to
+    /// U+FFFD instead of throwing.
+    /// </summary>
+    public string Unicode()
+    {
+        uint n = U32();
+        if (n > (uint)(End - Pos)) throw new FormatException($"UNICODE length {n} runs past the frame ({End - Pos} bytes left)");
+        var v = Utf8Lenient.GetString(_d, Pos, (int)n);
+        Pos += (int)n;
+        return v;
+    }
+
     /// <summary>A KBEngine UINT32_LIST: uint32 count then that many uint32s.</summary>
     public uint[] U32List()
     {
         uint n = U32();
+        if (n > (uint)(End - Pos) / 4) throw new KbeShort(); // never allocate more than the frame can hold
         var a = new uint[n];
         for (int i = 0; i < n; i++) a[i] = U32();
         return a;

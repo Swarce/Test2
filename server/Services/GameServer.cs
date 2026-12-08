@@ -8,6 +8,7 @@ using Cnr.Services.Account;
 using Cnr.Services.Frontend;
 using Cnr.Services.Kbe;
 using Cnr.Services.Patch;
+using Cnr.Services.Profile;
 using Cnr.Services.Router;
 
 namespace Cnr.Services;
@@ -53,6 +54,7 @@ public sealed class GameServer : IAsyncDisposable
         _kbe = new KbeListener(Accounts);
         Patch = new PatchService(settings.PatchDir);
         AccountHandlers.Register(Api, Accounts);
+        ProfileApiHandlers.Register(Api, Accounts, _kbe, Clock);                         // profile / rank / record screens
         LoadEmbeddedEndpointTable();                                                      // base layer, shipped in the assembly
         LoadEndpointTable(Path.Combine(settings.DataDir, "content", "endpoints.json"));   // local additions/overrides
         LoadEndpointTable(Path.Combine(AppContext.BaseDirectory, "content", "endpoints.json"));

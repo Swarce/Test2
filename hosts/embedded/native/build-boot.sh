@@ -3,7 +3,8 @@
 #
 #   CNR_NDK=/path/to/android-ndk-r27c ./build-boot.sh [out_dir]
 #
-# The host self-test always runs (no NDK needed) and fails the build if the stub encoding is wrong.
+# The host self-tests always run (no NDK needed) and fail the build if the stub encoding or the platform-free AI
+# helpers (ai_pure.h: profile assignment, quaternion math) are wrong.
 # With CNR_NDK set, cross-compiles boot.c to an arm64 libcnrboot.so into out_dir (default ./out).
 # No game files are involved; the output .so is our own code and is delivered to the player privately.
 set -euo pipefail
@@ -14,6 +15,10 @@ mkdir -p "$out"
 echo "== host self-test (stub encoding) =="
 cc "$here/boot_selftest.c" -o "$out/boot_selftest"
 "$out/boot_selftest"
+
+echo "== host self-test (ai_pure.h: profiles, angles, quaternions) =="
+cc -O2 -Wall -Wextra -Werror "$here/ai_selftest.c" -o "$out/ai_selftest" -lm
+"$out/ai_selftest"
 
 if [[ -z "${CNR_NDK:-}" ]]; then
   echo "CNR_NDK not set; skipping arm64 libcnrboot.so (self-test only)."

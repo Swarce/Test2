@@ -29,7 +29,13 @@ public static class AvatarDataBuilder
     private const int FWeaponLevel = 2;       // uint32 (the weapon's minimum level, from GetSystemWeaponMinLv)
 
     // AvatarPropsData field numbers.
+    private const int FNickNameCard = 2;      // uint32 (rename cards; written only when non-zero)
     private const int FWeaponEffects = 8;     // map<uint32, uint32>
+
+    /// <summary>The unlocked weapon-slot count the login carries (EquippedData.weaponLimitNum): the persisted value,
+    /// else the default, never fewer than the equipped weapons.</summary>
+    public static uint WeaponLimit(LocalAccount a)
+        => a.WeaponLimitNum != 0 ? a.WeaponLimitNum : Math.Max(EquipCodec.DefaultWeaponSlots, (uint)a.EquippedWeapons.Count);
 
     public static byte[] Build(LocalAccount a) => Build(a, WeaponGrades.For);
 
@@ -39,10 +45,14 @@ public static class AvatarDataBuilder
     {
         var w = new ProtoWriter();
 
-        // field 1: systemWeapons map<uint32 weaponId, WeaponExtraData{grade, level}>
+        // field 1: systemWeapons map<uint32 weaponId, WeaponExtraData{grade, level}>. grade = max(config defaultGrade,
+        // the grade the player upgraded to); level = max(config minimum, the level the player upgraded to) — the same
+        // Max(GetSystemWeaponMinLv, lv) the client's buy handler stores.
         foreach (var id in a.SystemWeapons)
         {
-            var (grade, level) = weaponInfo(id);
+            var (cfgGrade, minLevel) = weaponInfo(id);
+            uint grade = Math.Max(cfgGrade, a.SystemWeaponGrades.GetValueOrDefault(id)); // raised by reqUpgradeWeaponGrade
+            uint level = Math.Max(minLevel, a.WeaponLevels.GetValueOrDefault(id));
             var value = new ProtoWriter();
             value.VarintField(FWeaponGrade, grade);   // non-zero so the inventory counts it as owned
             value.VarintField(FWeaponLevel, level);
@@ -62,6 +72,7 @@ public static class AvatarDataBuilder
         // reader treats null and empty alike, so absent and empty differ only in whether those readers crash.
         {
             var props = new ProtoWriter();
+            if (a.NickNameCards != 0) props.VarintField(FNickNameCard, a.NickNameCards);
             foreach (var id in a.WeaponEffects)
             {
                 var entry = new ProtoWriter();
@@ -72,14 +83,20 @@ public static class AvatarDataBuilder
             w.LenField(FProps, props.ToArray());
         }
 
+        // field 4: records map<uint32, uint32> (ascending keys; key 10 is never emitted, see AvatarDef.PinnedRecordKey).
+        AvatarProfileCodec.WriteRecords(w, a.Records);
+
+        // field 5: achievements (AchievementData{modeAchievements map<uint32 mode, ModeAchievementData>}) aggregated
+        // from the local match history; omitted while the history is empty. The profile's classic-mode record rows read it.
+        AvatarProfileCodec.WriteAchievements(w, MatchHistory.ByMode(a.MatchHistory));
+
         // field 6: equippeds (EquippedData{weaponLimitNum, weapons=EquippedList{repeated EquippedItem{id,isSystem}},
         // skins=EquippedList}). Always emitted — the real server always carries EquippedData{weaponLimitNum,...}, and
         // a fresh account needs the slot count delivered so it can make its FIRST equip. weapons and skins are always
         // written, empty when there is nothing equipped (see EquipCodec.EquippedData: the client crashes on a null
         // list). The equipped loadout survives relogin (slot = list position; isSystem preserved).
-        uint limit = a.WeaponLimitNum != 0 ? a.WeaponLimitNum
-                   : Math.Max(EquipCodec.DefaultWeaponSlots, (uint)a.EquippedWeapons.Count);
-        w.LenField(FEquippeds, EquipCodec.EquippedData(limit, a.EquippedWeapons));
+        // EquippedData.chatBubbleId (field 6) carries the equipped chat bubble when there is one.
+        w.LenField(FEquippeds, EquipCodec.EquippedData(WeaponLimit(a), a.EquippedWeapons, a.ChatBubbleId));
 
         // field 7: texturePkgs (packed uint32)
         w.PackedUInt32(FTexturePkgs, a.TexturePkgs);
@@ -95,6 +112,12 @@ public static class AvatarDataBuilder
 
         // field 14: systemWeaponSkins (packed uint32)
         w.PackedUInt32(FSystemWeaponSkins, a.SystemWeaponSkins);
+
+        // field 16: userIconFrames (packed uint32) — must hold the current frame or the client zeroes iconFrameId.
+        AvatarProfileCodec.WriteUserIconFrames(w, a);
+
+        // field 18: chatBubbles (packed uint32) — the equipped bubble(s).
+        AvatarProfileCodec.WriteChatBubbles(w, a);
 
         return w.ToArray();
     }

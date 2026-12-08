@@ -74,13 +74,18 @@ public sealed class KbeHandshakeTests
         int eid = prox.I32();
         Assert.Equal("Avatar", prox.Str());        // proxy script type
 
-        // base stat properties: int32 eid, then (uint8 alias, int32 value) pairs
+        // base properties: int32 eid, then (uint8 alias, int32 value) pairs, then the four UNICODE string props
+        // (uint8 alias, uint32 byte length, UTF-8) in the order name, icon, introduction, secret.
         var (upId, up) = await ReadVar(s);
         Assert.Equal(KbeMsg.Client_onUpdatePropertys, upId);
         Assert.Equal(eid, up.I32());
-        int pairs = 0;
-        while (up.Pos < up.End) { up.U8(); up.I32(); pairs++; }
-        Assert.Equal(AvatarDef.Int32Props.Length, pairs);
+        foreach (var (alias, _, _) in AvatarDef.Int32Props) { Assert.Equal(alias, up.U8()); up.I32(); }
+        Assert.Equal(AvatarDef.Prop_name, up.U8());
+        Assert.Equal("Player1", up.Unicode());     // synthetic default: "Player" + (10000001 % 100000)
+        Assert.Equal(AvatarDef.Prop_icon, up.U8()); Assert.Equal("", up.Unicode());
+        Assert.Equal(AvatarDef.Prop_introduction, up.U8()); Assert.Equal("", up.Unicode());
+        Assert.Equal(AvatarDef.Prop_secret, up.U8()); Assert.Equal("", up.Unicode());
+        Assert.Equal(up.End, up.Pos);
 
         var (ewId, ew) = await ReadVar(s);
         Assert.Equal(KbeMsg.Client_onEntityEnterWorld, ewId);
@@ -305,20 +310,20 @@ public sealed class KbeHandshakeTests
     }
 
     // ---- client-side wire helpers (mirror KBEngine Bundle/MessageReader) --------------------------
-    private static async Task SendBare(NetworkStream s, ushort id)
+    internal static async Task SendBare(NetworkStream s, ushort id)
     {
         // A msglen-0 message is the 2-byte id alone (no length field), both directions.
         var bytes = new[] { (byte)(id & 0xff), (byte)(id >> 8) };
         await s.WriteAsync(bytes);
     }
 
-    private static async Task<ushort> ReadBareId(NetworkStream s)
+    internal static async Task<ushort> ReadBareId(NetworkStream s)
     {
         var head = await ReadN(s, 2);
         return (ushort)(head[0] | head[1] << 8);
     }
 
-    private static async Task SendVar(NetworkStream s, ushort id, Action<KbeWriter> body)
+    internal static async Task SendVar(NetworkStream s, ushort id, Action<KbeWriter> body)
     {
         var bw = new KbeWriter(); body(bw); var payload = bw.ToArray();
         var f = new KbeWriter(); f.U16(id); f.U16((ushort)payload.Length); f.Raw(payload);
@@ -326,7 +331,7 @@ public sealed class KbeHandshakeTests
         await s.WriteAsync(bytes);
     }
 
-    private static async Task<(ushort id, KbeReader body)> ReadVar(NetworkStream s)
+    internal static async Task<(ushort id, KbeReader body)> ReadVar(NetworkStream s)
     {
         var head = await ReadN(s, 4);              // id(2) + len(2) — all server replies here are variable
         ushort id = (ushort)(head[0] | head[1] << 8);
@@ -335,7 +340,7 @@ public sealed class KbeHandshakeTests
         return (id, new KbeReader(body, 0, body.Length));
     }
 
-    private static async Task<byte[]> ReadN(NetworkStream s, int n)
+    internal static async Task<byte[]> ReadN(NetworkStream s, int n)
     {
         var buf = new byte[n]; int off = 0;
         while (off < n)

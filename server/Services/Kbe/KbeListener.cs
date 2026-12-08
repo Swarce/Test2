@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using Cnr.Core;
@@ -22,15 +23,38 @@ namespace Cnr.Services.Kbe;
 /// Unknown messages are logged as hex and stop that connection's parse (we cannot frame an id whose length rule
 /// we do not know). See docs/research/04-kbengine.md.
 /// </summary>
-public sealed class KbeListener : IAsyncDisposable
+public sealed class KbeListener : IAsyncDisposable, IKbeSessions
 {
+    /// <summary>The Avatar entity id this server gives the player's proxy (one avatar per connection).</summary>
+    public const int AvatarEid = 1;
+
     private readonly CancellationTokenSource _cts = new();
     private readonly AccountStore _store;
+    private readonly AvatarProfileHandlers _profile;
+    private readonly AvatarStoreHandlers _storeRows;
     private TcpListener? _listener;
     private Task? _loop;
 
+    /// <summary>Live baseapp connections by account (the newest login wins), for <see cref="TrySend"/>.</summary>
+    private readonly ConcurrentDictionary<ulong, Session> _live = new();
+
+    private sealed record Session(Conn Conn, NetworkStream Stream);
+
+    /// <inheritdoc/>
+    public async Task<bool> TrySend(ulong accountId, ushort msgId, byte[] payload)
+    {
+        if (!_live.TryGetValue(accountId, out var live)) return false;
+        try { await Send(live.Conn, live.Stream, msgId, payload); return true; }
+        catch (Exception e) when (e is IOException or ObjectDisposedException or SocketException or OperationCanceledException) { return false; }
+    }
+
     /// <summary>The account store supplies the player's persisted inventory at login and records purchases.</summary>
-    public KbeListener(AccountStore store) => _store = store;
+    public KbeListener(AccountStore store)
+    {
+        _store = store;
+        _profile = new AvatarProfileHandlers(store);
+        _storeRows = new AvatarStoreHandlers(store);
+    }
 
     public int Port { get; private set; }
 
@@ -96,6 +120,7 @@ public sealed class KbeListener : IAsyncDisposable
         }
         catch (Exception e) when (e is IOException or OperationCanceledException or SocketException) { }
         catch (Exception e) { Log.Warn("kbe", $"serve error: {e.Message}"); }
+        if (conn.Live is { } live) _live.TryRemove(new KeyValuePair<ulong, Session>(conn.AccountId, live));
         Log.Info("kbe", $"client disconnected ({conn.App})");
     }
 
@@ -107,12 +132,21 @@ public sealed class KbeListener : IAsyncDisposable
         /// connection are recorded against it so they persist. 0 until the world login resolves it.</summary>
         public ulong AccountId;
 
+        /// <summary>This connection's entry in the live-session registry, once the world login registered it.</summary>
+        public Session? Live;
+
         /// <summary>
         /// Serialises every write to this connection's stream. The read loop sends inline during dispatch, but
         /// the guild-init release is pushed from a delayed background task, so two writers can target the same
         /// NetworkStream; KBEngine frames must not interleave, so all sends take this lock.
         /// </summary>
         public readonly SemaphoreSlim SendLock = new(1, 1);
+    }
+
+    /// <summary>The <see cref="IKbeOut"/> view of one connection, for handlers that live outside this class.</summary>
+    private sealed class ConnOut(Conn conn, NetworkStream s) : IKbeOut
+    {
+        public Task Send(ushort msgId, byte[] payload) => KbeListener.Send(conn, s, msgId, payload);
     }
 
     /// <summary>Try to pull one whole message out of the buffer using the per-id length rule.</summary>
@@ -168,6 +202,12 @@ public sealed class KbeListener : IAsyncDisposable
     private static Task SendResult(Conn conn, NetworkStream s, int eid, byte aliasId, KbeWriter args)
         => Send(conn, s, KbeMsg.Client_onRemoteMethodCall,
                 KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, aliasId, args.ToArray()));
+
+    /// <summary>onBuySystemWeaponResult(INT32 result, UINT32 weaponId, INT32 level) arguments (alias 17).</summary>
+    internal static KbeWriter BuySystemWeaponArgs(int result, uint weaponId, uint level)
+    {
+        var w = new KbeWriter(); w.I32(result); w.U32(weaponId); w.I32((int)Math.Min(level, int.MaxValue)); return w;
+    }
 
     /// <summary>
     /// Parse and route one <c>CommonRequest{CallId, Method, Content:Any}</c> from the generic reqCommonRequest
@@ -252,10 +292,12 @@ public sealed class KbeListener : IAsyncDisposable
             {
                 // The result screen spins until this arrives; the client resends every 5 s, and each resend gets
                 // its own answer (same body), so a retry is harmless. Unreadable bodies still answer Success.
+                // The match goes into the local history once (resends are recognised; see MatchHistory).
                 var result = ResultCodec.ParseRequest(anyValue);
+                bool recorded = result is { } rec && MatchHistory.Record(_store, conn.AccountId, rec);
                 await SendCommonResponse(conn, s, eid, callId, ResultCodec.ResultResponseType, ResultCodec.ResultResponse(result));
                 Log.Info("kbe", result is { } r
-                    ? $"<- CompetitionResultRequest(win={r.IsWin}, kills={r.Kills}, assists={r.Assists}) -> Success coins={ResultCodec.Coins(r)} exp={ResultCodec.Exp(r)}"
+                    ? $"<- CompetitionResultRequest(mode={r.Mode}, win={r.IsWin}, kills={r.Kills}, deaths={r.Deaths}, assists={r.Assists}, mvp={r.IsMvp}) -> Success coins={ResultCodec.Coins(r)} exp={ResultCodec.Exp(r)} {(recorded ? "history+1" : "resend (already recorded)")}"
                     : "<- CompetitionResultRequest malformed -> Success (rating C, empty rewards)");
                 break;
             }
@@ -263,6 +305,15 @@ public sealed class KbeListener : IAsyncDisposable
                 // Sent from the same result flow; an empty TryAddWeaponRelationResponse (no relations) is enough.
                 await SendCommonResponse(conn, s, eid, callId, ResultCodec.WeaponRelationResponseType, Array.Empty<byte>());
                 Log.Info("kbe", "<- TryAddWeaponRelationRequest -> Success (no relations)");
+                break;
+            case "OperateUserFlagsRequest":
+                // Applied locally by the client first, with a null callback: persist only, never reply.
+                _profile.OperateUserFlags(conn.AccountId, callId, anyValue);
+                break;
+            case "NewExtendUgcItemLimitRequest":
+                // Fail closed (ErrorCode=1 + a valid Any carrying code=NotPermitted); see AvatarProfileHandlers.
+                await SendCommonResponse(conn, s, eid, callId, AvatarProfileCodec.ExtendUgcItemLimitResponseType,
+                    AvatarProfileHandlers.ExtendUgcItemLimit(callId, anyValue));
                 break;
             case "TryReceiveBattlePassExtraRewardsRequest":
                 // The result screen asks for battle-pass exp in some modes (17/18/20 and 9) behind a modal spinner.
@@ -335,7 +386,8 @@ public sealed class KbeListener : IAsyncDisposable
                 // login-complete sequence, using the Avatar entitydef ids recovered at runtime (AvatarDef) and
                 // the login-complete method body recovered by disassembling the decrypted libil2cpp.so:
                 //   1. onCreatedProxies    — create the Avatar proxy (eid).
-                //   2. onUpdatePropertys   — base INT32 stat properties (coins/level/...), uint8 alias ids.
+                //   2. onUpdatePropertys   — base INT32 stat properties (coins/level/...) and the four UNICODE
+                //                            string properties (name/icon/introduction/secret), uint8 alias ids.
                 //   3. onEntityEnterWorld  — module id 1.
                 //   4. onConnectInitSuccessNew(avatarId, now, datas, extra) via onRemoteMethodCall(506), alias 23.
                 //      Its handler parses datas/extra as AvatarData/LoginExtraData protobufs (empty = valid
@@ -348,17 +400,18 @@ public sealed class KbeListener : IAsyncDisposable
                 // on this session are credited to it.
                 var player = _store.ForWorld(account);
                 conn.AccountId = player.AccountId;
-                const ulong uuid = 0x1000_0001UL; const int eid = 1;
+                conn.Live = new Session(conn, s);
+                _live[player.AccountId] = conn.Live;
+                const ulong uuid = 0x1000_0001UL; const int eid = AvatarEid;
                 ulong avatarId = player.AvatarId != 0 ? player.AvatarId : 10_000_001UL;
                 var now = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
                 await Send(conn, s, KbeMsg.Client_onCreatedProxies, KbeMsg.CreatedProxies(uuid, eid, "Avatar"));
 
-                var props = new List<(ushort, byte[])>(AvatarDef.Int32Props.Length);
-                foreach (var (alias, _, def) in AvatarDef.Int32Props)
-                {
-                    var vw = new KbeWriter(); vw.I32(def); props.Add((alias, vw.ToArray()));
-                }
+                // INT32 stats (iconFrameId/iconId from the account), then the UNICODE strings name, icon,
+                // introduction, secret (aliases 13, 8, 11, 14). The name is the persisted nickname or the synthetic
+                // default "Player" + (AvatarId % 100000).
+                var props = AvatarProfileCodec.LoginProps(player);
                 await Send(conn, s, KbeMsg.Client_onUpdatePropertys, KbeMsg.UpdatePropertys(eid, AvatarDef.UsePropertyAlias, props));
 
                 await Send(conn, s, KbeMsg.Client_onEntityEnterWorld, KbeMsg.EntityEnterWorld(eid, AvatarDef.ModuleId));
@@ -405,12 +458,15 @@ public sealed class KbeListener : IAsyncDisposable
                         // Its result handlers show no popup at login (no pending request). Additive to the datas
                         // blob, and idempotent client-side (the add is guarded by a TryGetValue). Weapons only for
                         // now — the reported case; skins/armor can be replayed the same way once this is confirmed.
+                        // The third arg is the persisted level (0 = never upgraded: the client stores its config
+                        // minimum, Max(minLv, lv)). A replay with level > minLv no longer triggers the client's
+                        // auto-equip (it fires only when level == minLv).
                         if (player.SystemWeapons.Count > 0)
                         {
                             foreach (var wid in player.SystemWeapons)
                             {
-                                var rw = new KbeWriter(); rw.I32(AvatarDef.SuccessCode); rw.U32(wid); rw.I32(0);
-                                await SendResult(conn, s, eid, AvatarDef.Res.BuySystemWeaponResult, rw);
+                                await SendResult(conn, s, eid, AvatarDef.Res.BuySystemWeaponResult,
+                                    BuySystemWeaponArgs(AvatarDef.SuccessCode, wid, player.WeaponLevels.GetValueOrDefault(wid)));
                             }
                             Log.Info("kbe", $"-> replayed onBuySystemWeaponResult x{player.SystemWeapons.Count} (warehouse refresh)");
                         }
@@ -448,11 +504,21 @@ public sealed class KbeListener : IAsyncDisposable
                     {
                         case AvatarDef.Req.BuySystemWeapon:
                         {
-                            uint itemId = r.U32();              // weaponId (remaining int32,uint8,uint8 unused here)
-                            var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.I32(0);
-                            await SendResult(conn, s, eid, AvatarDef.Res.BuySystemWeaponResult, a);
+                            // reqBuySystemWeapon(uint32 id, int32 lv, uint8 useCutCard, uint8 isPromotion). A fresh buy
+                            // sends lv 1 and ReqUpgradeSystemWeapon sends the target level through this same method;
+                            // the client stores Max(minLv, reply lv) in WeaponExtraData.level, so the reply must carry
+                            // the level or an upgrade never sticks. A body without the lv (older senders) reads lv 0.
+                            uint itemId = r.U32();
+                            int lv = r.End - r.Pos >= 4 ? r.I32() : 0;
+                            uint level = 0;
+                            _store.Mutate(conn.AccountId, acc =>
+                            {
+                                level = Math.Max(acc.WeaponLevels.GetValueOrDefault(itemId), lv > 0 ? (uint)lv : 0u);
+                                if (level > 0) acc.WeaponLevels[itemId] = level;
+                            });
+                            await SendResult(conn, s, eid, AvatarDef.Res.BuySystemWeaponResult, BuySystemWeaponArgs(ok, itemId, level));
                             bool added = _store.AddOwned(conn.AccountId, OwnedKind.SystemWeapon, itemId);
-                            Log.Info("kbe", $"<- reqBuySystemWeapon(weaponId={itemId}) -> result=200 granted{(added ? " +owned" : "")}");
+                            Log.Info("kbe", $"<- reqBuySystemWeapon(weaponId={itemId}, lv={lv}) -> result=200 lv={level} granted{(added ? " +owned" : "")}");
                             break;
                         }
                         case AvatarDef.Req.BuySystemSkin:
@@ -483,9 +549,9 @@ public sealed class KbeListener : IAsyncDisposable
                             // The four lists are the item ids granted, by category. The client handler
                             // (onBuySystemItemGroupResult) builds a WeaponExtraData from the first list and runs
                             // UpdateSystemArmorCache for an armor list; the four AvatarData id-collections are
-                            // weapons/skins/armors/weaponSkins, so we persist L1..L4 in that order. (L2/L4 order is
-                            // inferred; a bundle landing an id in the wrong tab is low-harm in a sandbox and easy to
-                            // correct once confirmed on device.)
+                            // weapons/skins/armors/weaponSkins, so we persist L1..L4 in that order. The order is verified:
+                            // the client wrapper passes (weaponIds, skinIds, armorIds, systemWeaponSkinIds) unchanged
+                            // as arg1..arg4 (wrapper 0x3D6658C -> EBC 0x2DCDFD4).
                             foreach (var gid in l1) _store.AddOwned(conn.AccountId, OwnedKind.SystemWeapon, gid);
                             foreach (var gid in l2) _store.AddOwned(conn.AccountId, OwnedKind.SystemSkin, gid);
                             foreach (var gid in l3) _store.AddOwned(conn.AccountId, OwnedKind.SystemArmor, gid);
@@ -503,11 +569,15 @@ public sealed class KbeListener : IAsyncDisposable
                         }
                         case AvatarDef.Req.BuyWeaponEffect:
                         {
+                            // reqBuyWeaponEffect(uint32 id, int32 num). On 200 the client builds Reward{type 21, num=arg3,
+                            // itemId=id} and adds it (onBuyWeaponEffectResult 0x3D68ED0), so the reply carries the requested
+                            // num; 0 would add nothing in-session. A body without num (older senders) reads 0.
                             uint itemId = r.U32();
-                            var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.I32(0);
+                            int num = Math.Max(r.End - r.Pos >= 4 ? r.I32() : 0, 0);
+                            var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.I32(num);
                             await SendResult(conn, s, eid, AvatarDef.Res.BuyWeaponEffectResult, a);
                             bool added = _store.AddOwned(conn.AccountId, OwnedKind.WeaponEffect, itemId);
-                            Log.Info("kbe", $"<- reqBuyWeaponEffect(id={itemId}) -> result=200 granted{(added ? " +owned" : "")}");
+                            Log.Info("kbe", $"<- reqBuyWeaponEffect(id={itemId}, num={num}) -> result=200 granted{(added ? " +owned" : "")}");
                             break;
                         }
                         case AvatarDef.Req.BuyTexturePkg:
@@ -558,14 +628,24 @@ public sealed class KbeListener : IAsyncDisposable
                             await HandleCommonRequest(conn, s, eid, reqBlob);
                             break;
                         }
+                        case var p when AvatarProfileHandlers.Handles(p):
+                            // Avatar profile methods (rename, signature, records, icon frame, ...) and quiet drops.
+                            await _profile.Handle(new ConnOut(conn, s), conn.AccountId, eid, utype, r);
+                            break;
+                        case var p when AvatarStoreHandlers.Handles(p):
+                            // Wave 6 rest-of-table rows (store/armor/custom weapon/inlay echoes, fail-closed event rows,
+                            // createGuild): table-driven, one reply each.
+                            await _storeRows.Handle(new ConnOut(conn, s), conn.AccountId, eid, utype, r);
+                            break;
                         default:
-                            // AddProps and anything else we have not modelled: log (with the body) and ignore.
+                            // Anything else we have not modelled: log (with the body) and ignore.
                             Log.Info("kbe", $"<- Base::onRemoteMethodCall eid={eid} utype={utype} (unhandled) " +
                                             $"len={body.Length} hex={Convert.ToHexString(body, 0, Math.Min(body.Length, 48))}");
                             break;
                     }
                 }
                 catch (KbeShort) { Log.Warn("kbe", $"<- Base::onRemoteMethodCall short body len={body.Length}; ignored"); }
+                catch (FormatException e) { Log.Warn("kbe", $"<- Base::onRemoteMethodCall malformed body len={body.Length} ({e.Message}); ignored"); }
                 return true;
             }
             case KbeMsg.Loginapp_importClientMessages:

@@ -1,0 +1,358 @@
+using Cnr.Core;
+using Cnr.Services.Account;
+
+namespace Cnr.Services.Kbe;
+
+/// <summary>A KBEngine argument type, spelled as in the extracted entitydef table (kbe-extract/avatar_table.txt).</summary>
+public enum KbeArgType : byte { UInt8, Int32, UInt32, UInt64, Unicode, Blob }
+
+/// <summary>One decoded KBE argument: integers in <see cref="Num"/>, a UNICODE string in <see cref="Str"/>, a BLOB in
+/// <see cref="Bytes"/>.</summary>
+public readonly record struct KbeVal(long Num, string? Str = null, byte[]? Bytes = null)
+{
+    public static KbeVal N(long n) => new(n);
+    public static KbeVal S(string s) => new(0, s);
+    public static KbeVal B(byte[] b) => new(0, null, b);
+    public static readonly KbeVal EmptyBlob = B(Array.Empty<byte>());
+    public byte U8 => (byte)Num;
+    public uint U32 => (uint)Num;
+    public int I32 => (int)Num;
+
+    /// <summary>Log form: numbers as-is, strings and blobs by length only (no user text in the log).</summary>
+    public override string ToString() => Str != null ? $"len={Str.Length}" : Bytes != null ? $"blob={Bytes.Length}B" : Num.ToString();
+}
+
+/// <summary>Reads and writes KBE argument lists from a type list in the table's own spelling ("UINT32,UINT8,BLOB").</summary>
+public static class KbeArgs
+{
+    /// <summary>A UNICODE argument that is echoed back is clamped to this many UTF-8 bytes (code-point boundary).</summary>
+    public const int EchoStringMaxBytes = 256;
+
+    public static KbeArgType[] Parse(string spec) => spec.Length == 0 ? [] : spec.Split(',').Select(t => t switch
+    {
+        "UINT8" => KbeArgType.UInt8,
+        "INT32" => KbeArgType.Int32,
+        "UINT32" => KbeArgType.UInt32,
+        "UINT64" => KbeArgType.UInt64,
+        "UNICODE" => KbeArgType.Unicode,
+        "BLOB" => KbeArgType.Blob,
+        _ => throw new ArgumentException($"unsupported KBE type {t}", nameof(spec)),
+    }).ToArray();
+
+    /// <summary>Read <paramref name="types"/> in order. A short body throws <see cref="KbeShort"/>, an over-long
+    /// UNICODE/BLOB length <see cref="FormatException"/> or KbeShort, before anything is persisted or sent.</summary>
+    public static KbeVal[] Read(ref KbeReader r, KbeArgType[] types)
+    {
+        var v = new KbeVal[types.Length];
+        for (int i = 0; i < types.Length; i++)
+            v[i] = types[i] switch
+            {
+                KbeArgType.UInt8 => KbeVal.N(r.U8()),
+                KbeArgType.Int32 => KbeVal.N(r.I32()),
+                KbeArgType.UInt32 => KbeVal.N(r.U32()),
+                KbeArgType.UInt64 => KbeVal.N((long)r.U64()),
+                KbeArgType.Unicode => KbeVal.S(KbeMsg.ClampUtf8(r.Unicode(), EchoStringMaxBytes)),
+                _ => KbeVal.B(r.Blob()),
+            };
+        return v;
+    }
+
+    public static byte[] Write(KbeArgType[] types, KbeVal[] vals)
+    {
+        if (vals.Length != types.Length) throw new ArgumentException($"{vals.Length} values for {types.Length} arguments", nameof(vals));
+        var w = new KbeWriter();
+        for (int i = 0; i < types.Length; i++)
+        {
+            var v = vals[i];
+            switch (types[i])
+            {
+                case KbeArgType.UInt8: w.U8(v.U8); break;
+                case KbeArgType.Int32: w.I32(v.I32); break;
+                case KbeArgType.UInt32: w.U32(v.U32); break;
+                case KbeArgType.UInt64: w.U64((ulong)v.Num); break;
+                case KbeArgType.Unicode: w.Unicode(v.Str ?? ""); break;
+                default: w.Blob(v.Bytes ?? Array.Empty<byte>()); break;
+            }
+        }
+        return w.ToArray();
+    }
+}
+
+/// <summary>What a row answers: an echo with 200, a fail-closed non-200, or the guild "name exists" code.</summary>
+public enum StoreOutcome { Echo, FailClosed, GuildNameExists }
+
+/// <summary>What an answer function can touch: the store, the caller's account, the weapon config lookup.</summary>
+public sealed record StoreCtx(AccountStore Store, ulong AccountId, Func<uint, (uint grade, uint level)> WeaponInfo);
+
+/// <summary>
+/// One Wave-6 base method: the request utype and its argument list, the reply client-method alias and its argument
+/// list (both copied from kbe-extract/avatar_table.txt, line numbers in <see cref="AvatarStoreHandlers.Rows"/>), the
+/// outcome class, and the answer (request values -&gt; reply values, persisting first where the row says so).
+/// </summary>
+public sealed record StoreRow(
+    ushort Utype, string Name, string Request,
+    byte Alias, string ReplyName, string Reply,
+    StoreOutcome Outcome, Func<StoreCtx, KbeVal[], (KbeVal[] Reply, string Note)> Answer)
+{
+    public KbeArgType[] RequestTypes { get; } = KbeArgs.Parse(Request);
+    public KbeArgType[] ReplyTypes { get; } = KbeArgs.Parse(Reply);
+}
+
+/// <summary>
+/// Wave 6 (design "avatar track"): table-driven answers for the LIVE rest-of-table Avatar base methods (store,
+/// armor, custom weapon, inlay cards, event and promo rows, createGuild).
+/// <list type="bullet">
+/// <item>Echo rows: the client edits its own cache on 200, so the reply is 200 plus the request arguments. 105 and 107
+/// also persist ownership, 106 the equipped skin, 98 the weapon grade, 103/104 the inlay card per slot.</item>
+/// <item>Fail-closed rows: an empty success would wipe client state, or there is no server data to give. They answer
+/// -1. In every one of them the client's CommonCtrl handler calls RequestServerResultCtrl::Exit before any result test
+/// (spinner closes) and the Avatar handler skips its 200 branch straight to fireOut (cache untouched).</item>
+/// <item>createGuild (10) answers -103 ("Guild_NameExist"), the only guild call reachable without a guild.</item>
+/// </list>
+/// The 11 DEAD utypes (29, 40, 44, 52, 90, 100, 102, 112, 115, 120, 123) and the guild-only rows are not here.
+/// Every handled request logs one line "&lt;- name(args) -&gt; reply(code) note". Expected client behaviour is from the
+/// client's disassembly; to be confirmed on a device.
+/// </summary>
+public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint grade, uint level)>? weaponInfo = null)
+{
+    private const int Ok = AvatarDef.SuccessCode;
+    /// <summary>The non-200 code the fail-closed rows send. Any non-200 works (the client tests == 200 only).</summary>
+    public const int FailClosedCode = -1;
+    /// <summary>GuildCtrl::OnCreateGuildResult shows "Guild_NameExist" for -103.</summary>
+    public const int GuildNameExistCode = -103;
+    /// <summary>GradeType.GradeSs, the highest grade in the enum; the client UI caps at the weapon's own maxGrade.</summary>
+    public const uint MaxGrade = 6;
+    /// <summary>Bound on the persisted equipped weapon-skin list.</summary>
+    public const int MaxEquippedWeaponSkins = 256;
+    /// <summary>Inlay-card slot indices persisted for 103: 0..7. The client's own maximum is 2
+    /// (WeaponInlayCardConfigManager::GetMaxWeaponInlayCardSlots 0x3103BD0: table at rodata 0x12ABC48 = 1,1,2,2,2 for
+    /// grades 2..6), so 8 leaves headroom; a larger index is echoed but not stored.</summary>
+    public const int MaxInlaySlots = 8;
+    /// <summary>Bound on the persisted inlay-card entries (8 slots x 256 weapons); a new entry over it is not stored.</summary>
+    public const int MaxInlayCardEntries = MaxInlaySlots * 256;
+    /// <summary>Largest WeaponProperty blob 67 echoes. The reply is 2 bytes longer than the request (17+n vs 15+n), so a
+    /// maximal request would not fit a KBE frame; the real WeaponProperty is small, and a larger one fails closed.</summary>
+    public const int MaxEchoBlobBytes = 4096;
+
+    private readonly Func<uint, (uint grade, uint level)> _weaponInfo = weaponInfo ?? WeaponGrades.For;
+
+    private static KbeVal N(long n) => KbeVal.N(n);
+    private static readonly KbeVal Empty = KbeVal.EmptyBlob;
+
+    private static (KbeVal[], string) Echo(KbeVal[] a, string note = "echo") => ([N(Ok), .. a], note);
+    private static (KbeVal[], string) Fail(string why, params KbeVal[] rest) => ([N(FailClosedCode), .. rest], "fail closed: " + why);
+
+    /// <summary>The rows. Request and reply argument lists are copied verbatim from avatar_table.txt (the cited lines);
+    /// a test pins every number and list.</summary>
+    public static readonly StoreRow[] Rows =
+    [
+        // utype, name, request args (table line) | alias, reply name, reply args (table line)
+        new(10, "reqCreateGuild", "UNICODE,UNICODE",                         // avatar_table.txt:26
+            24, "onCreateGuildResult", "INT32",                              // avatar_table.txt:129
+            StoreOutcome.GuildNameExists, (_, a) => ([N(GuildNameExistCode)], "no offline guilds (Guild_NameExist)")),
+        new(41, "reqReplaceArmorReforge", "UINT32,UINT8,UINT8",              // avatar_table.txt:43
+            49, "onReplaceArmorReforgeResult", "INT32,UINT32,UINT8,BLOB",    // avatar_table.txt:154
+            StoreOutcome.FailClosed, (_, a) => Fail("no server-side armor properties; an empty 200 would wipe them", a[0], a[1], Empty)),
+        new(42, "reqExchangeArmorProperties", "UINT32,UINT8,UINT32,UINT8,UINT8",          // avatar_table.txt:44
+            32, "onExchangeArmorPropertiesResult", "INT32,UINT32,UINT8,UINT32,UINT8,UINT8", // avatar_table.txt:137
+            StoreOutcome.Echo, (_, a) => Echo(a)),
+        new(43, "reqArmorInlay", "UINT32,UINT8,UINT32,UINT8",                // avatar_table.txt:45
+            8, "onArmorInlayResult", "INT32,UINT32,UINT8,UINT32,UINT8",      // avatar_table.txt:113
+            StoreOutcome.Echo, (_, a) => Echo(a)),
+        // 45: the -1 closes the spinner (CommonCtrl::OnSlotsResult runs RequestServerResultCtrl::Exit at 0x3F3460C), but the
+        // Avatar layer hands a null RewardList on non-200 (onNewSlotsResult 0x3D699A4) and both branches after Exit then
+        // dereference it (cbz x20 at 0x3F34614 / 0x3F346F0 -> NRE stub). Event::processOutEvents catches it, so a device log
+        // is expected to show one "Event::processOutEvents: event=onSlotsResult ... NullReferenceException" ERROR line per
+        // tap after the spinner closes; no crash. Inherent to any non-200 answer (to be confirmed on a device).
+        new(45, "reqNewSlots", "UINT8",                                      // avatar_table.txt:47
+            44, "onNewSlotsResult", "INT32,UINT8,BLOB,INT32,BLOB",           // avatar_table.txt:149
+            StoreOutcome.FailClosed, (_, a) => Fail("LuckGift promo chest, no reward table", a[0], Empty, N(0), Empty)),
+        new(66, "reqUpgradeCustomWeaponAimRate", "UINT32,INT32",             // avatar_table.txt:58
+            94, "onUpgradeCustomWeaponAimRateResult", "INT32,UINT32,INT32",  // avatar_table.txt:199
+            StoreOutcome.Echo, (_, a) => Echo(a)),
+        new(67, "reqResetCustomWeaponAttribute", "UINT32,UINT8,BLOB",        // avatar_table.txt:59
+            77, "onResetCustomWeaponAttributeResult", "INT32,UINT32,BLOB",   // avatar_table.txt:182
+            StoreOutcome.Echo, (_, a) => a[2].Bytes!.Length <= MaxEchoBlobBytes
+                ? Echo([a[0], a[2]], "echo (id + the request WeaponProperty)")
+                : Fail($"WeaponProperty over {MaxEchoBlobBytes} B is not echoed", a[0], Empty)),
+        new(68, "reqUpgradeCustomWeaponNew", "UINT32,INT32,INT32",           // avatar_table.txt:60
+            95, "onUpgradeCustomWeaponNewResult", "INT32,UINT32,INT32",      // avatar_table.txt:200
+            StoreOutcome.Echo, (_, a) => Echo([a[0], a[1]], "echo (id + lv)")),
+        new(69, "reqActiveCustomSkinNew", "UINT32,INT32",                    // avatar_table.txt:61
+            4, "onActiveCustomSkinNewResult", "INT32,UINT32",                // avatar_table.txt:109
+            StoreOutcome.Echo, (_, a) => Echo([a[0]])),
+        new(70, "reqActiveCustomArmorNew", "UINT32,INT32",                   // avatar_table.txt:62
+            2, "onActiveCustomArmorNewResult", "INT32,UINT32,BLOB",          // avatar_table.txt:107
+            StoreOutcome.FailClosed, (_, a) => Fail("no ArmorProperty to give; a 200 writes the blob into the custom-armor cache", a[0], Empty)),
+        new(72, "reqUseWeaponEffect", "UINT32,UINT8,UINT32,UINT8",           // avatar_table.txt:64
+            97, "onUseWeaponEffectResult", "INT32,UINT32,UINT8,UINT32,UINT8", // avatar_table.txt:202
+            StoreOutcome.Echo, (_, a) => Echo(a)),
+        new(73, "reqActiveCustomMapBlock", "UINT32",                         // avatar_table.txt:65
+            3, "onActiveCustomMapBlockResult", "INT32,UINT32",               // avatar_table.txt:108
+            StoreOutcome.Echo, (_, a) => Echo(a)),
+        new(74, "reqActiveSystemMould", "UINT32",                            // avatar_table.txt:66
+            5, "onActiveSystemMouldResult", "INT32,UINT32",                  // avatar_table.txt:110
+            StoreOutcome.Echo, (_, a) => Echo(a)),
+        new(89, "reqTakeRechargeEncourageRewards", "UINT32,UINT32",          // avatar_table.txt:72
+            90, "onTakeRechargeEncourageRewards", "INT32,BLOB",              // avatar_table.txt:195
+            StoreOutcome.FailClosed, (_, a) => Fail("recharge event, no rewards offline", Empty)),
+        new(98, "reqUpgradeWeaponGrade", "UINT8,UINT32",                     // avatar_table.txt:77
+            76, "onReqUpgradeWeaponGrade", "INT32,UINT8,UINT32,UINT32",      // avatar_table.txt:181
+            StoreOutcome.Echo, UpgradeWeaponGrade),
+        new(99, "reqExchangeWeaponInlayDebrisForCards", "",                  // avatar_table.txt:78
+            62, "onReqExchangeWeaponInlayDebrisForCards", "INT32,UINT32,UINT32", // avatar_table.txt:167
+            StoreOutcome.FailClosed, (_, a) => Fail("no debris/card counts server-side", N(0), N(0))),
+        new(101, "reqSlotWeaponInlayCardOrDebris", "INT32,UINT32,UINT8",     // avatar_table.txt:80
+            74, "onReqSlotWeaponInlayCardOrDebris", "INT32,INT32,UINT32,UINT8,BLOB", // avatar_table.txt:179
+            StoreOutcome.FailClosed, (_, a) => Fail("no inlay-card table to draw from", a[0], a[1], a[2], Empty)),
+        new(103, "reqEquippedWeaponInlayCard", "UINT8,UINT32,UINT32,INT32",  // avatar_table.txt:82
+            58, "onReqEquippedWeaponInlayCard", "INT32,UINT8,UINT32,UINT32,INT32", // avatar_table.txt:163
+            StoreOutcome.Echo, EquipInlayCard),
+        new(104, "reqUnEquippedWeaponInlayCard", "UINT8,UINT32,INT32,INT32", // avatar_table.txt:83
+            75, "onReqUnEquippedWeaponInlayCard", "INT32,UINT8,UINT32,INT32,INT32,UINT32", // avatar_table.txt:180
+            StoreOutcome.Echo, UnEquipInlayCard),
+        new(105, "reqActiveSystemWeaponSkin", "UINT32,UINT8",                // avatar_table.txt:84
+            51, "onReqActiveSystemWeaponSkin", "INT32,UINT32,UINT8",         // avatar_table.txt:156
+            StoreOutcome.Echo, (c, a) =>
+            {
+                bool added = c.Store.AddOwned(c.AccountId, OwnedKind.SystemWeaponSkin, a[0].U32);
+                return Echo(a, added ? "echo +owned weapon skin" : "echo (already owned)");
+            }),
+        new(106, "reqEquippedSystemWeaponSkin", "UINT32",                    // avatar_table.txt:85
+            57, "onReqEquippedSystemWeaponSkin", "INT32,UINT32",             // avatar_table.txt:162
+            StoreOutcome.Echo, EquipSystemWeaponSkin),
+        new(107, "reqExchangeSystemWeapon", "UINT32",                        // avatar_table.txt:86
+            60, "onReqExchangeSystemWeapon", "INT32,UINT32",                 // avatar_table.txt:165
+            StoreOutcome.Echo, (c, a) =>
+            {
+                bool added = c.Store.AddOwned(c.AccountId, OwnedKind.SystemWeapon, a[0].U32);
+                return Echo(a, added ? "echo +owned weapon" : "echo (already owned)");
+            }),
+        new(108, "reqExchangeSystemWeaponComponent", "UINT32,INT32,UINT32,UINT32", // avatar_table.txt:87
+            61, "onReqExchangeSystemWeaponComponent", "INT32,UINT32,INT32,UINT32,UINT32,INT32", // avatar_table.txt:166
+            StoreOutcome.FailClosed, (_, a) => Fail("no weapon-component counts server-side", a[0], a[1], a[2], a[3], N(0))),
+        new(110, "reqAbyssSlot", "UNICODE,INT32",                            // avatar_table.txt:88
+            50, "onReqAbyssSlot", "INT32,UNICODE,INT32,INT32,BLOB",          // avatar_table.txt:155
+            StoreOutcome.FailClosed, (_, a) => Fail("no Abyss reward table", a[0], a[1], N(0), Empty)),
+        new(111, "reqReceiveFirstRechargeRewards", "",                       // avatar_table.txt:89
+            68, "onReqReceiveFirstRechargeRewards", "INT32,BLOB",            // avatar_table.txt:173
+            StoreOutcome.FailClosed, (_, a) => Fail("first-recharge promo, no IAP offline", Empty)),
+        new(113, "reqExchange2019EasterEggs", "INT32",                       // avatar_table.txt:91
+            59, "onReqExchange2019EasterEggs", "INT32,INT32,UINT32,BLOB",    // avatar_table.txt:164
+            StoreOutcome.FailClosed, (_, a) => Fail("2019 event", a[0], N(0), Empty)),
+        new(114, "reqBuySakuraFestival2019Items", "INT32",                   // avatar_table.txt:92
+            55, "onReqBuySakuraFestival2019Items", "INT32,INT32,BLOB",       // avatar_table.txt:160
+            StoreOutcome.FailClosed, (_, a) => Fail("2019 event", a[0], Empty)),
+        new(116, "reqBuyNewbitPurchase", "INT32,INT32",                      // avatar_table.txt:94
+            54, "onReqBuyNewbitPurchase", "INT32,INT32,INT32,BLOB",          // avatar_table.txt:159
+            StoreOutcome.FailClosed, (_, a) => Fail("newbie IAP pack, no pack contents", a[0], a[1], Empty)),
+        new(121, "reqBuyAnniversary2019Collection", "INT32,UINT8",           // avatar_table.txt:98
+            52, "onReqBuyAnniversary2019Collection", "INT32,BLOB",           // avatar_table.txt:157
+            StoreOutcome.FailClosed, (_, a) => Fail("2019 event", Empty)),
+        new(122, "reqBuyAnniversary2019EventWeapon", "INT32",                // avatar_table.txt:99
+            53, "onReqBuyAnniversary2019EventWeapon", "INT32,BLOB",          // avatar_table.txt:158
+            StoreOutcome.FailClosed, (_, a) => Fail("2019 event", Empty)),
+    ];
+
+    private static readonly Dictionary<ushort, StoreRow> ByUtype = Rows.ToDictionary(r => r.Utype);
+
+    /// <summary>True for the utypes this class answers.</summary>
+    public static bool Handles(ushort utype) => ByUtype.ContainsKey(utype);
+
+    public static StoreRow Row(ushort utype) => ByUtype[utype];
+
+    /// <summary>
+    /// Handle one base call whose utype <see cref="Handles"/> accepted; <paramref name="r"/> is at the arguments. The
+    /// arguments are parsed before anything is persisted or sent (a short or malformed body throws to the caller, which
+    /// logs and ignores it); then the answer persists what the row persists and the one reply is sent.
+    /// </summary>
+    public async Task Handle(IKbeOut o, ulong accountId, int eid, ushort utype, KbeReader r)
+    {
+        var row = ByUtype[utype];
+        var args = KbeArgs.Read(ref r, row.RequestTypes);
+        var (reply, note) = row.Answer(new StoreCtx(store, accountId, _weaponInfo), args);
+        var payload = KbeArgs.Write(row.ReplyTypes, reply);
+        await o.Send(KbeMsg.Client_onRemoteMethodCall, KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, row.Alias, payload));
+        Log.Info("kbe", $"<- {row.Name}({string.Join(", ", args)}) -> {row.ReplyName}({reply[0].Num}) {note}");
+    }
+
+    // ---- stateful answers --------------------------------------------------------------------------------------
+
+    /// <summary>98: on 200 the client sets WeaponExtraData.grade to the reply grade, grows the inlay slots and deducts the
+    /// upgrade cost itself. The server persists the new grade (AvatarData sends max(config, stored) at login). A custom
+    /// weapon (isSystem 0) has no server-side grade, and a weapon already at the top grade cannot go up: both fail closed.</summary>
+    private static (KbeVal[], string) UpgradeWeaponGrade(StoreCtx c, KbeVal[] a)
+    {
+        byte isSystem = a[0].U8; uint id = a[1].U32;
+        if (isSystem == 0) return Fail("custom weapon grade is not stored server-side", a[0], a[1], N(0));
+        uint current = 0, next = 0;
+        bool known = c.Store.MutateIf(c.AccountId, acc =>
+        {
+            current = Math.Max(c.WeaponInfo(id).grade, acc.SystemWeaponGrades.GetValueOrDefault(id));
+            if (current >= MaxGrade) return false;                  // top grade: nothing changes, nothing saved
+            next = current + 1;
+            acc.SystemWeaponGrades[id] = next;
+            return true;
+        });
+        if (!known) { current = c.WeaponInfo(id).grade; next = current >= MaxGrade ? 0 : current + 1; }
+        if (next == 0) return Fail($"grade {current} is already the top grade", a[0], a[1], N(current));
+        return Echo([a[0], a[1], N(next)], $"grade {current}->{next}");
+    }
+
+    /// <summary>103: on 200 the client writes inlayCards[index] = cardId and moves the card out of its card bag. The slot is
+    /// persisted so 104 can name the card it returns.</summary>
+    private static (KbeVal[], string) EquipInlayCard(StoreCtx c, KbeVal[] a)
+    {
+        bool isSystem = a[0].U8 != 0; uint weaponId = a[1].U32, cardId = a[2].U32; int index = a[3].I32;
+        bool stored = false;
+        if (index is >= 0 and < MaxInlaySlots)
+        {
+            c.Store.MutateIf(c.AccountId, acc =>
+            {
+                int removed = acc.WeaponInlayCards.RemoveAll(x => x.IsSystem == isSystem && x.WeaponId == weaponId && x.Index == index);
+                if (cardId != 0 && acc.WeaponInlayCards.Count < MaxInlayCardEntries)
+                {
+                    acc.WeaponInlayCards.Add(new WeaponInlayCard { IsSystem = isSystem, WeaponId = weaponId, Index = index, CardId = cardId });
+                    stored = true;
+                }
+                return removed > 0 || stored;
+            });
+        }
+        return Echo(a, stored || cardId == 0 ? "echo (slot stored)" : "echo (slot not stored: index or entry cap)");
+    }
+
+    /// <summary>104: on 200 the client clears inlayCards[index] and puts the reply's cardId back in its card bag. The card is
+    /// the one 103 stored for that slot; 0 when unknown, so nothing is invented.</summary>
+    private static (KbeVal[], string) UnEquipInlayCard(StoreCtx c, KbeVal[] a)
+    {
+        bool isSystem = a[0].U8 != 0; uint weaponId = a[1].U32; int index = a[3].I32;
+        uint cardId = 0;
+        c.Store.MutateIf(c.AccountId, acc =>
+        {
+            int i = acc.WeaponInlayCards.FindIndex(x => x.IsSystem == isSystem && x.WeaponId == weaponId && x.Index == index);
+            if (i < 0) return false;                                // no stored card: nothing changes, nothing saved
+            cardId = acc.WeaponInlayCards[i].CardId;
+            acc.WeaponInlayCards.RemoveAt(i);
+            return true;
+        });
+        return Echo([.. a, N(cardId)], cardId != 0 ? $"echo, card {cardId} returned" : "echo, no stored card for the slot");
+    }
+
+    /// <summary>106: on 200 the client looks the skin up in its config and sets that weapon's WeaponExtraData skin. The
+    /// request carries only the skin id and the server has no skin -&gt; weapon table, so the skin id is persisted (most
+    /// recent last); emitting it per weapon at login is an open item.</summary>
+    private static (KbeVal[], string) EquipSystemWeaponSkin(StoreCtx c, KbeVal[] a)
+    {
+        uint skinId = a[0].U32;
+        c.Store.MutateIf(c.AccountId, acc =>
+        {
+            var list = acc.EquippedWeaponSkins;
+            if (list.Count > 0 && list[^1] == skinId) return false;  // already the most recent: no change, no save
+            list.Remove(skinId);
+            list.Add(skinId);
+            if (list.Count > MaxEquippedWeaponSkins) list.RemoveAt(0);
+            return true;
+        });
+        return Echo(a, "echo (equipped skin stored)");
+    }
+}

@@ -39,6 +39,30 @@ public sealed class ProtoWriter
         _b.AddRange(data);
     }
 
+    /// <summary>A varint field written only when non-zero (proto3 omits defaults; canonical output).</summary>
+    public void OptVarint(int field, ulong value) { if (value != 0) VarintField(field, value); }
+
+    /// <summary>An int32 field written only when non-zero; a negative value is the 10-byte sign-extended varint.</summary>
+    public void OptInt32(int field, int value) { if (value != 0) VarintField(field, unchecked((ulong)(long)value)); }
+
+    /// <summary>A bool field written only when true.</summary>
+    public void OptBool(int field, bool value) { if (value) VarintField(field, 1); }
+
+    /// <summary>A UTF-8 string field written only when non-empty.</summary>
+    public void OptString(int field, string? value)
+    {
+        if (!string.IsNullOrEmpty(value)) LenField(field, System.Text.Encoding.UTF8.GetBytes(value));
+    }
+
+    /// <summary>A float field (wire type 5, 4 bytes little-endian) written only when non-zero.</summary>
+    public void OptFloat(int field, float value)
+    {
+        if (value == 0f) return;
+        Tag(field, 5);
+        uint bits = BitConverter.SingleToUInt32Bits(value);
+        for (int i = 0; i < 4; i++) _b.Add((byte)(bits >> (8 * i)));
+    }
+
     /// <summary>A packed repeated uint32 field (proto3 default for scalar repeated). Nothing is written when
     /// the list is empty, matching the reference encoder (an absent field and an empty packed field decode the
     /// same, and the reference omits it).</summary>

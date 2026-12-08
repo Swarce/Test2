@@ -148,6 +148,34 @@ public static class KbeMsg
     }
 
     /// <summary>
+    /// A string property value for <see cref="UpdatePropertys"/>: KBEngine UNICODE (uint32 byte length + UTF-8),
+    /// clamped to <paramref name="maxBytes"/> on a code-point boundary (<see cref="ClampUtf8"/>). Callers clamp at
+    /// the server boundary so a 511 stays far below the client's 5840-byte receive MemoryStream.
+    /// </summary>
+    public static byte[] StringProp(string v, int maxBytes)
+    {
+        var w = new KbeWriter();
+        w.Unicode(ClampUtf8(v, maxBytes));
+        return w.ToArray();
+    }
+
+    /// <summary>
+    /// <paramref name="v"/> cut to at most <paramref name="maxBytes"/> UTF-8 bytes without splitting a code point
+    /// (a cut never lands on a continuation byte 10xxxxxx, so no partial sequence and no lone surrogate half is
+    /// produced). A string that already fits is returned unchanged.
+    /// </summary>
+    public static string ClampUtf8(string v, int maxBytes)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxBytes);
+        if (System.Text.Encoding.UTF8.GetMaxByteCount(v.Length) <= maxBytes) return v;
+        var b = System.Text.Encoding.UTF8.GetBytes(v);
+        if (b.Length <= maxBytes) return v;
+        int cut = maxBytes;
+        while (cut > 0 && (b[cut] & 0xC0) == 0x80) cut--; // b[cut] is the first byte NOT kept; back off to a lead byte
+        return System.Text.Encoding.UTF8.GetString(b, 0, cut);
+    }
+
+    /// <summary>
     /// Client_onRemoteMethodCall(506): int32 entityID, then the method id (uint8 when the module sets
     /// useMethodDescrAlias — a module with &lt;=255 client methods, as the Avatar is — otherwise uint16), then
     /// each argument serialized by its datatype. The client looks the method id up in idmethods and throws if it

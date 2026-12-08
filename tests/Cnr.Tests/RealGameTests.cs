@@ -76,6 +76,75 @@ public class RealGameTests
         Assert.True(unresolved.Count <= requests.Count / 50, $"{unresolved.Count} of {requests.Count} request types have no response type: {string.Join(", ", unresolved.Take(10))}");
     }
 
+    [Fact]
+    public void Profile_screen_replies_conform_to_the_games_own_schemas()
+    {
+        // Every typed profile / rank / record answer, with a populated history, checked field by field against the
+        // game's descriptors (including the Any inside each rank row).
+        var schema = new Schema(File.ReadAllBytes(Env("CNR_PROTOS")));
+        using var _ = new ServerFixtureScope(out var f);
+        var login = new WireWriter().String(2, "v").String(7, "d").Enum(8, 2).ToArray();
+        f.Post("/api/account/ReqLogin", ServerFixture.ApiRequest("", "riovox.protocol.account.client.LoginReq", login));
+        var acc = f.Server.Accounts.ForApi("")!;
+        f.Server.Accounts.Mutate(acc.AccountId, a => { a.Nickname = "Tester"; a.IconId = 3; a.Introduction = "hello"; });
+        Cnr.Services.Account.MatchHistory.Record(f.Server.Accounts, acc.AccountId, new Cnr.Services.Kbe.ResultCodec.MatchResult(true, 4, 1)
+            { Mode = 8, MapName = "m", Deaths = 1, CreateTime = 5, LastTime = 60, Rating = 1, IsMvp = true });
+        ulong id = acc.AvatarId;
+
+        byte[] Basic(string board) => new WireWriter().String(1, board).ToArray();
+        var calls = new (string Path, string Req, byte[] Body)[]
+        {
+            ("ugc/SetUserIcon", "riovox.protocol.ugc.client.SetUserIconRequest", new WireWriter().Varint(1, 4).ToArray()),
+            ("ugc/SetGuildIcon", "riovox.protocol.ugc.client.SetGuildIconRequest", new WireWriter().Varint(2, 4).ToArray()),
+            ("rank/GetAvailableRank", "riovox.protocol.rank.client.GetAvailableRankRequest", new WireWriter().Bytes(1, Basic("AvatarLevel")).ToArray()),
+            ("rank/GetRankRewards", "riovox.protocol.rank.client.GetRankRewardsRequest", new WireWriter().Bytes(1, Basic("AvatarLevel")).ToArray()),
+            ("rank/GetRankByIds", "riovox.protocol.rank.client.GetRankByIdsRequest", new WireWriter().Bytes(1, Basic("AvatarLevel")).Varint(2, id).ToArray()),
+            ("rank/GetBattleSeasonSoloRank", "riovox.protocol.rank.client.GetBattleSeasonSoloRankRequest", new WireWriter().Varint(1, id).ToArray()),
+            ("social/GetAvatarsAllData", "riovox.protocol.social.client.GetAvatarsAllDataRequest", new WireWriter().Varint(1, id).ToArray()),
+            ("social/GetAvatarsShareData", "riovox.protocol.social.client.GetAvatarsShareDataRequest", new WireWriter().Varint(1, id).ToArray()),
+            ("battle-statistic/GetAvatarsBattleLevel", "riovox.protocol.battle_statistic.client.GetAvatarsBattleLevelRequest", new WireWriter().Varint(1, id).Varint(2, 1).ToArray()),
+            ("battle-statistic/GetAvatarsBattleSoloLevel", "riovox.protocol.battle_statistic.client.GetAvatarsBattleSoloLevelRequest", new WireWriter().Varint(1, id).ToArray()),
+            ("battle-statistic/GetAvatarLastCompetitionList", "riovox.protocol.battle_statistic.client.GetAvatarLastCompetitionListRequest", new WireWriter().Varint(1, id).Varint(3, 50).ToArray()),
+            ("battle-statistic/GetAvatarLastBattleResultList", "riovox.protocol.battle_statistic.client.GetAvatarLastBattleResultListRequest", new WireWriter().Varint(1, id).Varint(3, ulong.MaxValue).Varint(4, 10).ToArray()),
+            ("battle-statistic/GetSurvivalInfo", "riovox.protocol.battle_statistic.client.GetSurvivalInfoRequest", new WireWriter().Varint(2, id).ToArray()),
+        };
+        var rankLists = new[] { "AvatarLevel", "AvatarBattleSeasonLevel", "AvatarBattleSoloSeasonLevel", "AvatarBattleSeasonLevel_1",
+                                "AvatarSurvivalSeasonInfo", "BattleMonthlyKills", "BattleMonthlyWins", "AbyssRank" };
+        var all = calls.Concat(rankLists.SelectMany(b => new[]
+        {
+            ("rank/GetRankList", "riovox.protocol.rank.client.GetRankListRequest", new WireWriter().Bytes(1, Basic(b)).Varint(3, 20).ToArray()),
+            ("rank/GetSpecificContents", "riovox.protocol.rank.client.GetSpecificContentsRequest", new WireWriter().Bytes(1, Basic(b)).Varint(2, id).ToArray()),
+        }));
+        int rows = 0;
+        foreach (var (path, reqType, body) in all)
+        {
+            schema.Check(body, reqType);                                      // the test's own request is valid
+            var api = f.Post("/api/" + path, ServerFixture.ApiRequest("", reqType, body)).Body;
+            schema.Check(api, "riovox.frontend.protocol.client.APIResponse");
+            Assert.Equal(1UL, WireMessage.Parse(api).Varint(1));
+            var (type, value) = AnyWire.Unpack(WireMessage.Parse(api).Bytes(2));
+            schema.Check(value, type, path);
+            // Rank rows: the Any inside each RankContent must parse as the type its URL names.
+            int rowField = path switch { "rank/GetRankList" => 3, "rank/GetSpecificContents" => 2, _ => 0 };
+            if (rowField != 0)
+                foreach (var c in WireMessage.Parse(value).Fields.Where(x => x.Number == rowField))
+                {
+                    var (ct, cv) = AnyWire.Unpack(WireMessage.Parse(c.Bytes!).Bytes(3));
+                    schema.Check(cv, ct, path + " row");
+                    rows++;
+                }
+        }
+        Assert.True(rows >= 8, $"only {rows} rank rows checked");
+    }
+
+    /// <summary>A <see cref="ServerFixture"/> disposed synchronously at the end of a test.</summary>
+    private sealed class ServerFixtureScope : IDisposable
+    {
+        private readonly ServerFixture _f;
+        public ServerFixtureScope(out ServerFixture f) { _f = f = new ServerFixture(); }
+        public void Dispose() => _f.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+
     /// <summary>Checks protobuf bytes against a descriptor: every field number known, wire types and enum values valid.</summary>
     private sealed class Schema
     {

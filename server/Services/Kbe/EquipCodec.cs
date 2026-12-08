@@ -20,7 +20,15 @@ public static class EquipCodec
     /// (4 free + 4 coin-unlocked); since this is an offline build and the coin slot-unlock RPC is not modelled, we
     /// unlock all 8 so the player can use every loadout slot. The client drives its unlocked-slot count directly
     /// from this value (device-confirmed: weaponLimitNum=3 gave exactly 3 usable slots).</summary>
-    public const uint DefaultWeaponSlots = 8;
+    public const uint DefaultWeaponSlots = MaxWeaponSlots;
+
+    /// <summary>The most weapon slots the client can show: the warehouse builds exactly 8 loadout columns
+    /// (WarehouseWeaponController::SetEquipedWeaponFields loops <c>cmp x23,#8</c> at 0x3736D94 and marks column i
+    /// locked when i &gt;= GetCurWeaponSlotLimitNum() = EquippedData.weaponLimitNum). reqUnlockWeaponSlots replies are
+    /// capped here. A locked column is the only way into the unlock window (UIStoreAssemblyColumn::EquipedWeaponPressed
+    /// -&gt; UnlockWeaponSlotCtrl.Enter), so with 8 slots reported it is unreachable; the two utype 46 calls in the
+    /// device logs date from the builds that reported 3 slots.</summary>
+    public const uint MaxWeaponSlots = 8;
 
     /// <summary>PropsType.Weapon — the itemType arg of onEquippedListChanged for a weapon-list change.</summary>
     public const int PropsTypeWeapon = 4;
@@ -37,6 +45,7 @@ public static class EquipCodec
     private const int FEqLimit = 1;       // uint32 weaponLimitNum
     private const int FEqWeapons = 2;     // EquippedList
     private const int FEqSkins = 3;       // EquippedList (equipped character skin)
+    private const int FEqChatBubbleId = 6; // int32 chatBubbleId (written only when non-zero, proto3)
 
     /// <summary>EquippedList{ repeated EquippedItem{ id, isSystem } equippeds=1 }. The payload of
     /// onEquippedListChanged and the inner message of EquippedData.weapons. Slot = position (ascending by Slot).</summary>
@@ -62,12 +71,14 @@ public static class EquipCodec
     /// the first-equip response handler. An empty
     /// skins list makes the client fall back to its own SystemConfig default skin (the first free skin in the local
     /// system_skin config), so the server need not know any skin id. Skin equipping is not modelled yet.</summary>
-    public static byte[] EquippedData(uint weaponLimitNum, IReadOnlyCollection<EquippedWeapon> weapons)
+    /// <param name="chatBubbleId">EquippedData.chatBubbleId (field 6), the equipped chat bubble; 0 = none (omitted).</param>
+    public static byte[] EquippedData(uint weaponLimitNum, IReadOnlyCollection<EquippedWeapon> weapons, int chatBubbleId = 0)
     {
         var eq = new ProtoWriter();
         eq.VarintField(FEqLimit, weaponLimitNum);
         eq.LenField(FEqWeapons, EquippedList(weapons));
         eq.LenField(FEqSkins, Array.Empty<byte>());
+        if (chatBubbleId != 0) eq.VarintField(FEqChatBubbleId, unchecked((ulong)(long)chatBubbleId)); // int32: sign-extended varint
         return eq.ToArray();
     }
 

@@ -21,20 +21,45 @@ public static class ResultCodec
     public const uint PropsExp = 12; // PropsType.Exp
     public const uint RewardCap = 2000;
 
-    /// <summary>What the client reported about its match; zeros when the request could not be read.</summary>
-    public readonly record struct MatchResult(bool IsWin, uint Kills, uint Assists);
+    /// <summary>
+    /// What the client reported about its match; zeros when the request could not be read. The three positional
+    /// fields drive the reward; the rest feed the local match history (profile and leaderboard answers).
+    /// </summary>
+    public readonly record struct MatchResult(bool IsWin, uint Kills, uint Assists)
+    {
+        public uint Mode { get; init; }
+        public string MapName { get; init; } = "";
+        public uint HeadShots { get; init; }
+        public uint MaxKill { get; init; }
+        public uint Deaths { get; init; }
+        public uint Damage { get; init; }
+        public uint Hurt { get; init; }
+        public ulong CreateTime { get; init; }
+        public uint LastTime { get; init; }
+        public uint Rating { get; init; }
+        public bool IsAIBattle { get; init; }
+        public bool IsMvp { get; init; }
+    }
+
+    /// <summary>Map names longer than this (UTF-8 bytes) are cut, so a hostile body cannot bloat the save.</summary>
+    public const int MapNameMaxBytes = 64;
 
     /// <summary>
-    /// Read CompetitionResultRequest{ result=1 CompetitionResult, isNew=2 bool } with
-    /// CompetitionResult{ isWin=4 bool, killedNum=5 uint32, assistNum=7 uint32 }. Returns null when the bytes are
-    /// malformed; a missing body reads as a loss with no kills.
+    /// Read CompetitionResultRequest{ result=1 CompetitionResult, isNew=2 bool } with CompetitionResult (all.fds,
+    /// riovox.protocol.common.client): mode=1 GameMode, mapName=3, isWin=4, killedNum=5, headShotNum=6, assistNum=7,
+    /// maxKillNum=8, deathNum=10, damageOutput=11, hurt=12, createTime=16 uint64, lastTime=17, rating=18 GameRatingTag,
+    /// isAIBattle=23, isMVP=24. Every count is clamped (see Clamp) so sums stay far from overflow. Returns null when
+    /// the bytes are malformed; a missing body reads as a loss with no kills.
     /// </summary>
     public static MatchResult? ParseRequest(byte[]? body)
     {
         if (body == null) return new MatchResult(false, 0, 0);
         try
         {
-            bool win = false; uint kills = 0, assists = 0;
+            bool win = false, ai = false, mvp = false;
+            uint kills = 0, assists = 0, mode = 0, head = 0, maxKill = 0, deaths = 0, damage = 0, hurt = 0, last = 0, rating = 0;
+            ulong created = 0;
+            string map = "";
             var pr = new ProtoReader(body);
             while (pr.ReadTag(out int f, out int wire))
             {
@@ -43,20 +68,40 @@ public static class ResultCodec
                     var r = new ProtoReader(pr.Bytes());
                     while (r.ReadTag(out int rf, out int rw))
                     {
-                        if (rf == 4 && rw == 0) win = r.Varint() != 0;
-                        else if (rf == 5 && rw == 0) kills = Clamp(r.Varint());
-                        else if (rf == 7 && rw == 0) assists = Clamp(r.Varint());
-                        else r.Skip(rw);
+                        if (rw == 2 && rf == 3) map = KbeMsg.ClampUtf8(System.Text.Encoding.UTF8.GetString(r.Bytes()), MapNameMaxBytes);
+                        else if (rw != 0) r.Skip(rw);
+                        else switch (rf)
+                        {
+                            case 1: mode = Clamp(r.Varint(), 1_000); break;
+                            case 4: win = r.Varint() != 0; break;
+                            case 5: kills = Clamp(r.Varint()); break;
+                            case 6: head = Clamp(r.Varint()); break;
+                            case 7: assists = Clamp(r.Varint()); break;
+                            case 8: maxKill = Clamp(r.Varint()); break;
+                            case 10: deaths = Clamp(r.Varint()); break;
+                            case 11: damage = Clamp(r.Varint(), 10_000_000); break;
+                            case 12: hurt = Clamp(r.Varint(), 10_000_000); break;
+                            case 16: created = r.Varint(); break;
+                            case 17: last = Clamp(r.Varint(), 1_000_000); break;
+                            case 18: rating = Clamp(r.Varint(), 1_000); break;
+                            case 23: ai = r.Varint() != 0; break;
+                            case 24: mvp = r.Varint() != 0; break;
+                            default: r.Varint(); break;
+                        }
                     }
                 }
                 else pr.Skip(wire);
             }
-            return new MatchResult(win, kills, assists);
+            return new MatchResult(win, kills, assists)
+            {
+                Mode = mode, MapName = map, HeadShots = head, MaxKill = maxKill, Deaths = deaths, Damage = damage,
+                Hurt = hurt, CreateTime = created, LastTime = last, Rating = rating, IsAIBattle = ai, IsMvp = mvp,
+            };
         }
         catch (FormatException) { return null; }
     }
 
-    private static uint Clamp(ulong v) => v > 10_000 ? 10_000u : (uint)v; // keeps the reward sums far from uint overflow
+    private static uint Clamp(ulong v, uint max = 10_000) => v > max ? max : (uint)v; // keeps every sum far from uint overflow
 
     public static uint Coins(MatchResult m) =>
         Math.Min(RewardCap, 100 + 10 * m.Kills + 5 * m.Assists + (m.IsWin ? 100u : 0u));

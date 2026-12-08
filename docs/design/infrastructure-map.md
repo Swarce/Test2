@@ -17,7 +17,7 @@ Everything starts from ONE bootstrap call, so redirecting it redirects the whole
 | 1 | **Bootstrap** `POST /router/ServerCheck` | `AccountServiceKit.GetFrontServiceUrl` @0x3DA34C8 picks one of 3 compiled-in front URLs (`cnrfps.riovox.com:15030` CN · `proxy.riovox.com:15030` · `cnrfps-ga.jdgames.us:15030`) and POSTs `GetServerAddrRequest`; the `ServerGroup` reply maps EVERY backend host — 9 HTTP keys (FRONTEND, GATEWAY, UGC, PAY, MSG, PUSH, RESOURCE, S3, STORAGE) + 2 TCP (KBE, KBE_PROXY) — read back via `GetServerAddress(key)` @0x3DA37B4. | **handled** — the patcher rewrites all 3 literals → `127.0.0.1:15030`; `RouterService` returns all 11 keys locally + echoes the agreement version. The single critical gate: unanswered, `ResourceCheckWindow` @0x4502498 loops on the loading screen. |
 | 2 | **HTTP `/api` V1** `POST /api/{service}/{Method}` | `APIRequest{token,Any}` → `APIResponse{errorCode,Any}` (Success=1, MethodNotFound=3, …). 15 live `[RiovoxService]` classes, **≈217 endpoints**. | **2 handled, rest fallback-empty** (see below). |
 | 3 | **NetworkV2 gateways** `POST {gateway}/{path}` | Raw protobuf + auth header, `*.WebResponse` types — **UGC (82)**, **MSG/mail**, **PAY/Voxpay**. Does NOT hit FrontendService; lands in `GameServer.Fallback()` → empty 200. | **fallback-empty** (empty-body-parses-as-defaults is *unverified*). |
-| 4 | **KBEngine TCP** (loginapp/baseapp) | Control messages on fixed ids + the `Avatar` entity: ~85 client→server `reqXxx` (uint16 utype) and ~117 server→client `onXxx` (uint8 alias). Client ships a BAKED message map and throws `KeyNotFoundException` on any unknown alias/utype. | **critical path handled**; ~75 reqXxx log-and-ignore (inert, safe). |
+| 4 | **KBEngine TCP** (loginapp/baseapp) | Control messages on fixed ids + the `Avatar` entity: ~85 client→server `reqXxx` (uint16 utype) and ~117 server→client `onXxx` (uint8 alias). Client ships a BAKED message map and throws `KeyNotFoundException` on any unknown alias/utype. | **critical path handled**; 54 of the 84 base utypes answered or deliberately dropped, 30 log-and-ignore (inert, safe). |
 | 5 | **Photon PUN** (realtime match) | PUN classic; Photon Cloud app IDs hardcoded; 78 event codes, ~90 room-prop keys, ~190 player-prop keys; `ModClientIntent/ModServerNotify` is the only app-level RPC over Photon. | **dropped — fully satisfied by `offlineMode`** for bot matches (client is MasterClient, events loop locally). Zero server code needed. Real/LAN multiplayer = explicit non-goal (needs a Photon Server). |
 | 6 | **Third-party SDKs** | ThinkingAnalytics, LevelPlay/ironSource + AdMob + Chartboost, crash reporting, GMS/Play Games/Cronet, Play Billing/IAP. | **accept-and-drop**; none known to block (ads device-confirmed erroring harmlessly). Visitor login avoids the GMS wall; KBE infinite-currency buys avoid Billing. |
 
@@ -39,11 +39,11 @@ request/response type prefix. A few C# names are remapped on the wire — `SendF
 | Service | # | Role | Status / note |
 |---------|---|------|---------------|
 | **account** | 17 | sign-in, create/bind/transfer, anti-addiction | `ReqLogin` **handled** (real account id + token — the ONE hard gate; client then logs into KBE with the token); `IsAccountNameExist` handled; 15 others fallback-empty (fine for guest flow) |
-| **ugc** | 80 | workshop: user/share files, search, recommends, follows, creator/user ranks, suits, elections, battle-season map voting, rewards, complaints, content review | **fallback-empty, 0 entries in endpoints.json** (survives on `*Request→*Response` convention only). BIGGEST surface; whole UGC ecosystem is dead offline |
-| **social** | 35 | friends + **guild** (no separate guild service) | fallback-empty; `GetGuildRecommendList`/`GetFriendReqCount` device-confirmed 200 (background poll) |
+| **ugc** | 80 | workshop: user/share files, search, recommends, follows, creator/user ranks, suits, elections, battle-season map voting, rewards, complaints, content review | `SetUserIcon` (persists iconId, pushes KBE prop 10 on the live connection) and `SetGuildIcon` **handled** (`ProfileApiHandlers`); the rest fallback-empty. BIGGEST surface; whole UGC ecosystem is dead offline |
+| **social** | 35 | friends + **guild** (no separate guild service) | `GetAvatarsAllData`/`GetAvatarsShareData` **handled** for the player's own id only; the rest fallback-empty; `GetGuildRecommendList`/`GetFriendReqCount` device-confirmed 200 (background poll) |
 | **benefit** | 24 | activities / reward claims (weekly, offline, daily, redemption, event-team, anniversary) | fallback-empty → nothing granted |
-| **rank** | 12 | leaderboards | fallback-empty → empty boards |
-| **battle-statistic** | 11 | match stats/history, survival reward | fallback-empty |
+| **rank** | 12 | leaderboards | `GetRankList`/`GetSpecificContents`/`GetRankByIds`/`GetAvailableRank`/`GetRankRewards` **handled**: always `basic{Success, generatedTime=server start, expireTime 0}` (an empty answer is InvalidInvoke on the client), plus the player's one row per board from local data (board name → content type mapped); `GetBattleSeasonSoloRank` rank 0 |
+| **battle-statistic** | 11 | match stats/history, survival reward | `GetAvatarsBattleLevel`/`GetAvatarsBattleSoloLevel`/`GetAvatarLastCompetitionList`/`GetAvatarLastBattleResultList`/`GetSurvivalInfo` **handled** from the local match history (`MatchHistory`, appended from `CompetitionResultRequest`, deduped, max 200); the rest fallback-empty |
 | **recall** | 8 | returning-player rewards | fallback-empty (not in endpoints.json) |
 | **bytes-storage** | 7 | UGC/cloud blob store (CreateContent/ModifyContent/CheckContent…) | fallback-empty → **no content id → editor cannot save-and-reload** |
 | **battle-pass** | 6 | pass progress/rewards | fallback-empty |
@@ -70,18 +70,43 @@ imports — baked map), `onRemoteMethodCall`(301/302 in, 506 out), `onUpdateProp
 The login chain the client WAITS on — all **handled**: `onConnectInitSuccessNew` (alias 23 / utype 146: avatarId, now,
 AvatarData blob, LoginExtraData blob — fires `onLoginSuccessfully`, leaves the login screen); heartbeat (47); guild-init
 watchdog released by `onEnterGuildResult(-105)` (alias 29 / utype 135) ~1.5 s after login. Currency/stats are Avatar
-INT32 **properties** (aliases 3–16) set to ~2e9 at login; 4 STRING props (8/11/13/14) deliberately not sent pending
-STRING-vs-UNICODE confirmation.
+INT32 **properties** (aliases 3–16) set to ~2e9 at login; the 4 string props (name 13, icon 8, introduction 11, secret
+14) follow in the same 511 as KBEngine UNICODE (uint32 length + UTF-8), name = persisted nickname or "Player" +
+(AvatarId % 100000). Avatar profile methods (rename 1, icon frame 2, chat bubble 3, signature 4, records 125, custom
+action 54, slot messages 119, private-chat echo 8, weapon-slot unlock 46; quiet drops 5/53/65/77) are in
+`AvatarProfileHandlers`; expected; to be confirmed on a device. `AvatarData.achievements` (field 5) carries per-mode
+totals from the local match history at login; `reqBuySystemWeapon` echoes and persists the level (an upgrade sticks), and
+the login weapon replay and `WeaponExtraData.level` carry it.
 
 Economy — **handled**: 9 `reqBuy*` utypes (33,36,37,38,39,44,71,88,124) → `result=200` + echoed id via the matching
-`onBuy*Result` alias (11–19) → client grants locally; equip/unequip via `reqCommonRequest`(126) → `onCommonResponse`(21)
-+ `onEquippedListChanged`(30); `AddProps`(77); `PropsChanged`(46).
+`onBuy*Result` alias (11–19) → client grants locally (`reqBuyWeaponEffect` 71 now echoes the requested `num`, which the
+client adds as the reward count); equip/unequip via `reqCommonRequest`(126) → `onCommonResponse`(21) +
+`onEquippedListChanged`(30); `PropsChanged`(46). Single mode: `reqLoadSingleGame`(80) → `onLoadSingleGameResult`(39).
 
-**Inert (log-and-ignore, socket stays up, per-call callback times out):** the other ~75 `reqXxx` — guild ops, avatar
-customization, weapon/armor progression/forge, events/rewards, chat `sendMessage`, matchmaking (`reqMatch`/
-`reqCancelMatch` → `onReqMatchResult`/`onMatchResult`/`onMatchBattleResult`/`notifyLeaveMatchBattle`), and
-**single-mode (`reqLoadSingleGame` → `onLoadSingleGameResult`)**. Device logs have shown `utype=5` (version report),
-`utype=80`, and `UpdateCollectItemRequest`/`OperateUserFlagsRequest` CommonRequests as unhandled.
+Rest of the table (Wave 6) — **handled, table-driven** in `AvatarStoreHandlers` (one row per utype: request args, reply
+alias and reply args, all copied from the extracted table and pinned by a test; one byte-exact reply test per row);
+expected; to be confirmed on a device:
+- *Echo (200 + the request args; the client edits its own cache):* 42 armor property exchange, 43 armor inlay, 66 aim
+  rate, 67 reset custom-weapon attribute (echoes the request blob), 68 custom-weapon upgrade, 69 custom skin, 72 use weapon
+  effect, 73 map-editor block, 74 system mould, 103/104 inlay card equip/unequip (the slot's card is stored so 104 returns
+  it), 105 store weapon skin (+owned), 106 equip weapon skin (stored, not yet emitted at login), 107 weapon exchange
+  (+owned), 98 weapon grade (grade + 1, stored, emitted as `WeaponExtraData.grade` at login; custom weapons and the top
+  grade fail closed).
+- *Fail closed (-1; the client's CommonCtrl handler calls `RequestServerResultCtrl::Exit` before any result test and
+  the Avatar handler skips straight to fireOut, so the spinner closes and nothing changes):* 41 armor reforge save (an
+  empty 200 would wipe the armor's properties), 70 custom armor activation (no ArmorProperty to give), 99/101/108 inlay
+  debris and weapon-component exchanges (no counts server-side), and the event/promo rows 45, 89, 110, 111, 113, 114,
+  116, 121, 122.
+- *createGuild* (10) → `onCreateGuildResult(-103)` ("Guild_NameExist"); the only guild call reachable without a guild.
+
+**Inert (log-and-ignore, socket stays up; a spinner, if any, times out after ~31 s):** the other 30 base utypes —
+10 of the 11 DEAD ones with no live caller in the client (29, 40, 52, 90, 100, 102, 112, 115, 120, 123; the 11th, 44,
+keeps its old harmless buy answer), the guild-only calls (15–31; unreachable while the server answers "no guild"), the legacy equip calls 47–50 and
+`reqCompetitionResult` 51 (superseded by CommonRequests), single-mode progress 81/82, matchmaking (`reqMatch` 91,
+`reqCancelMatch` 95, `notifyLeaveMatchBattle` 96), and `reqReceivePlayerLoginsRewards` 117 (left unanswered on purpose:
+the client writes its four sign-in values on any reply, research R-4). Device logs have shown `utype=5` (version
+report), `utype=80`, and `UpdateCollectItemRequest`/`OperateUserFlagsRequest` CommonRequests as unhandled (utype 5 is now
+a debug-level drop; OperateUserFlags is persisted with no reply, because the client passes a null callback).
 
 **The constraint, corrected (2026-12-07):** alias/utype ids are HTProtect-encrypted in the static binary, so guessing one
 is forbidden — an unknown alias makes the client throw `KeyNotFoundException` and break its receive loop (strictly worse
@@ -147,6 +172,12 @@ Ordered by "blocks or breaks the core offline loop" first, then feature value. �
     (IFix fallback) and `mail.riovox.com` literals only fire via the redirected router keys (keep all 11 keys present).
 12. **Per-screen `/api` content pass** on device (friends, guild, rank, battle-pass, benefit, mail, profile, stats):
     classify needs-real-data vs empty-OK vs must-error; promote the breakers to typed handlers.
+
+13. **Avatar track follow-ups** (not in this build): `reqReceivePlayerLoginsRewards` 117 (R-4), the alias 79
+    `onServerNotifyList` BattleSeason push (R-6), the real UGC limit extension (`NewExtendUgcItemLimitRequest` stays
+    fail-closed code 2 until `AvatarData.ugcItems` is seeded, R-1), the alias 42 `onModeAchievementUpdate` push (R-2);
+    emit the equipped weapon skin per weapon at login (needs a generated skin -> weapon config table like
+    `WeaponGrades.g.cs`); emit stored inlay cards and the card bag; real rewards for the fail-closed chest/event rows.
 
 Non-goals recorded: real/LAN Photon multiplayer (needs a Photon Server, not an HTTP/KBE stand-in); real payments;
 analytics/ads/crash (drop). Photon = satisfied by `offlineMode`; do not mistake it for a missing dependency.
