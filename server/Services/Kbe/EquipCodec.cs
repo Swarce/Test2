@@ -46,6 +46,8 @@ public static class EquipCodec
     private const int FEqWeapons = 2;     // EquippedList
     private const int FEqSkins = 3;       // EquippedList (equipped character skin)
     private const int FEqChatBubbleId = 6; // int32 chatBubbleId (written only when non-zero, proto3)
+    private const int FEqFlyEffectId = 7;  // uint32 flyEffectId (written only when non-zero)
+    private const int FEqCharacterItemId = 9; // uint32 characterItemId (written only when non-zero)
 
     /// <summary>EquippedList{ repeated EquippedItem{ id, isSystem } equippeds=1 }. The payload of
     /// onEquippedListChanged and the inner message of EquippedData.weapons. Slot = position (ascending by Slot).</summary>
@@ -72,13 +74,18 @@ public static class EquipCodec
     /// skins list makes the client fall back to its own SystemConfig default skin (the first free skin in the local
     /// system_skin config), so the server need not know any skin id. Skin equipping is not modelled yet.</summary>
     /// <param name="chatBubbleId">EquippedData.chatBubbleId (field 6), the equipped chat bubble; 0 = none (omitted).</param>
-    public static byte[] EquippedData(uint weaponLimitNum, IReadOnlyCollection<EquippedWeapon> weapons, int chatBubbleId = 0)
+    /// <param name="flyEffectId">EquippedData.flyEffectId (field 7), the equipped fly effect; 0 = none (omitted).</param>
+    /// <param name="characterItemId">EquippedData.characterItemId (field 9), the equipped character item; 0 = none (omitted).</param>
+    public static byte[] EquippedData(uint weaponLimitNum, IReadOnlyCollection<EquippedWeapon> weapons, int chatBubbleId = 0,
+                                      uint flyEffectId = 0, uint characterItemId = 0)
     {
         var eq = new ProtoWriter();
         eq.VarintField(FEqLimit, weaponLimitNum);
         eq.LenField(FEqWeapons, EquippedList(weapons));
         eq.LenField(FEqSkins, Array.Empty<byte>());
         if (chatBubbleId != 0) eq.VarintField(FEqChatBubbleId, unchecked((ulong)(long)chatBubbleId)); // int32: sign-extended varint
+        eq.OptVarint(FEqFlyEffectId, flyEffectId);
+        eq.OptVarint(FEqCharacterItemId, characterItemId);
         return eq.ToArray();
     }
 

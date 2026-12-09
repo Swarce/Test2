@@ -101,6 +101,25 @@ public sealed class LocalAccount
     public uint WeaponGradeStones { get; set; }
     public Dictionary<uint, uint> WeaponGradeCores { get; set; } = new();
 
+    // Store families bought through CommonRequests (StoreCommonHandlers). Each list is a set of ids (deduped
+    // on insert) and comes back at login as the AvatarData field named; every field is written only when non-empty, so a
+    // save written before these existed loads with empty lists and logs in with unchanged AvatarData bytes.
+    public List<uint> CharacterItems { get; set; } = [];       // BuyCharacterItemRequest (AvatarData.characterItems, 24)
+    public List<uint> FlyEffects { get; set; } = [];           // ActiveFlyEffectRequest (AvatarData.flyEffects, 21)
+    public List<uint> MutationMonsterItems { get; set; } = []; // BuyMutationMonsterRequest (AvatarData.mutationMonsterItems, 23)
+    // UnlockOrUpgradeSurvivalPropsRequest (AvatarData.survivalModeProps, 26): guards 3 / gliders 4 / diveEffects 5 are
+    // id sets; strategy tools are SurvivalModeProps.strategyTools (field 1, id -> StrategyTool.level). The level is the
+    // number of unlock/upgrade calls (first = 1); what a level means in survival mode is inferred, to be confirmed on a
+    // device. It never goes down.
+    public List<uint> SurvivalGuards { get; set; } = [];
+    public List<uint> SurvivalGliders { get; set; } = [];
+    public List<uint> SurvivalDiveEffects { get; set; } = [];
+    public Dictionary<uint, uint> SurvivalStrategyTools { get; set; } = new();
+    // Equipped character item (ModifyEquippedCharacterItemRequest; EquippedData.characterItemId, field 9) and fly effect
+    // (EquipFlyEffectRequest; EquippedData.flyEffectId, field 7). 0 = none (omitted at login).
+    public uint CharacterItemId { get; set; }
+    public uint FlyEffectId { get; set; }
+
     // A MemberwiseClone is shallow, so the lists would be shared with the stored instance; clone them too so a
     // snapshot handed outside the lock cannot mutate (or be mutated by) the live account.
     public LocalAccount Snapshot()
@@ -129,6 +148,13 @@ public sealed class LocalAccount
         c.MatchHistory = MatchHistory.Select(m => m.Clone()).ToList();
         c.ModeCounters = ModeCounters?.ToDictionary(kv => kv.Key, kv => kv.Value.Clone());
         c.WeaponGradeCores = new Dictionary<uint, uint>(WeaponGradeCores);
+        c.CharacterItems = [.. CharacterItems];
+        c.FlyEffects = [.. FlyEffects];
+        c.MutationMonsterItems = [.. MutationMonsterItems];
+        c.SurvivalGuards = [.. SurvivalGuards];
+        c.SurvivalGliders = [.. SurvivalGliders];
+        c.SurvivalDiveEffects = [.. SurvivalDiveEffects];
+        c.SurvivalStrategyTools = new Dictionary<uint, uint>(SurvivalStrategyTools);
         return c;
     }
 }
@@ -233,8 +259,13 @@ public sealed class ModeCounters
     public ModeCounters Clone() => (ModeCounters)MemberwiseClone();
 }
 
-/// <summary>Which owned-item collection a purchase lands in.</summary>
-public enum OwnedKind { SystemWeapon, SystemSkin, SystemArmor, SystemWeaponSkin, TexturePkg, WeaponEffect }
+/// <summary>Which owned-item collection a purchase lands in.
+/// Append only: the values are not persisted today, but keep the existing numbers stable anyway.</summary>
+public enum OwnedKind
+{
+    SystemWeapon, SystemSkin, SystemArmor, SystemWeaponSkin, TexturePkg, WeaponEffect,
+    CharacterItem, FlyEffect, MutationMonster, SurvivalStrategyTool, SurvivalGuard, SurvivalGlider, SurvivalDiveEffect,
+}
 
 public sealed class AccountFile
 {
@@ -383,7 +414,13 @@ public sealed class AccountStore
         OwnedKind.SystemWeaponSkin => a.SystemWeaponSkins,
         OwnedKind.TexturePkg => a.TexturePkgs,
         OwnedKind.WeaponEffect => a.WeaponEffects,
-        _ => null,
+        OwnedKind.CharacterItem => a.CharacterItems,
+        OwnedKind.FlyEffect => a.FlyEffects,
+        OwnedKind.MutationMonster => a.MutationMonsterItems,
+        OwnedKind.SurvivalGuard => a.SurvivalGuards,
+        OwnedKind.SurvivalGlider => a.SurvivalGliders,
+        OwnedKind.SurvivalDiveEffect => a.SurvivalDiveEffects,
+        _ => null, // SurvivalStrategyTool is a map (id -> level), handled in AddOwned
     };
 
     /// <summary>
@@ -395,6 +432,13 @@ public sealed class AccountStore
         lock (_gate)
         {
             var acc = _file.Accounts.FirstOrDefault(a => a.AccountId == accountId);
+            if (acc != null && kind == OwnedKind.SurvivalStrategyTool)
+            {
+                // Owning a strategy tool = having a level; an owned one keeps its level (use AddOrUpgradeStrategyTool to raise it).
+                if (!acc.SurvivalStrategyTools.TryAdd(id, 1)) return false;
+                SaveOrWarn();
+                return true;
+            }
             var list = acc != null ? ListFor(acc, kind) : null;
             if (list == null) return false;
             if (list.Contains(id)) return false;
@@ -422,6 +466,32 @@ public sealed class AccountStore
             return true;
         }
     }
+
+    /// <summary>Unlock (level 1) or upgrade (level + 1, saturating) survival strategy tool <paramref name="id"/>, persisting
+    /// immediately. Returns the new level, or 0 for an unknown account id. Levels never go down.</summary>
+    public uint AddOrUpgradeStrategyTool(ulong accountId, uint id)
+    {
+        lock (_gate)
+        {
+            var acc = _file.Accounts.FirstOrDefault(a => a.AccountId == accountId);
+            if (acc == null) return 0;
+            uint old = acc.SurvivalStrategyTools.GetValueOrDefault(id);
+            uint level = old == uint.MaxValue ? old : old + 1;
+            acc.SurvivalStrategyTools[id] = level;
+            SaveOrWarn();
+            return level;
+        }
+    }
+
+    /// <summary>Set the equipped character item (EquippedData.characterItemId; 0 = none), persisting immediately. Returns
+    /// false only for an unknown account id. Ownership is not checked (the client only offers owned items).</summary>
+    public bool SetEquippedCharacterItem(ulong accountId, uint itemId)
+        => MutateIf(accountId, a => { if (a.CharacterItemId == itemId) return false; a.CharacterItemId = itemId; return true; });
+
+    /// <summary>Set the equipped fly effect (EquippedData.flyEffectId; 0 = none), persisting immediately. Returns false only
+    /// for an unknown account id.</summary>
+    public bool SetEquippedFlyEffect(ulong accountId, uint effectId)
+        => MutateIf(accountId, a => { if (a.FlyEffectId == effectId) return false; a.FlyEffectId = effectId; return true; });
 
     /// <summary>Clear loadout slot <paramref name="slot"/>. Returns true if a weapon was removed.</summary>
     public bool ClearEquippedWeapon(ulong accountId, int slot)

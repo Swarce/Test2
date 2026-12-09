@@ -140,7 +140,7 @@ public class RealGameTests
     [Fact]
     public void Login_blobs_conform_to_the_games_own_schemas()
     {
-        // alias 23's datas (AvatarData, with the ugcItems seed and stored UGC limits) and extra (LoginExtraData with
+        // alias 23's datas (AvatarData, with the ugcItems seed, stored UGC limits and the store CommonRequest families) and extra (LoginExtraData with
         // permanent, daily and weekly flags, a negative value included), checked field by field against the descriptors.
         var schema = new Schema(File.ReadAllBytes(Env("CNR_PROTOS")));
         const ulong now = 1796849698;
@@ -151,6 +151,11 @@ public class RealGameTests
         };
         a.UgcLimits[1] = 10; a.UgcLimits[9] = 300; a.UgcLimits[12] = 2;
         a.SystemArmors.Add(5); a.TexturePkgs.Add(7);
+        // Store CommonRequest families (AvatarData 21/23/24/26, EquippedData 7/9).
+        a.FlyEffects.Add(69); a.MutationMonsterItems.Add(3); a.CharacterItems.AddRange([75, 76]);
+        a.SurvivalStrategyTools[5] = 1; a.SurvivalStrategyTools[9] = 2;
+        a.SurvivalGuards.Add(2); a.SurvivalGliders.Add(18); a.SurvivalDiveEffects.Add(4);
+        a.FlyEffectId = 69; a.CharacterItemId = 75;
         a.UserFlags.Add(new() { FlagType = 0, Key = 10, Value = 2 });
         a.UserFlags.Add(new() { FlagType = 0, Key = 15, Value = -1 });
         a.UserFlags.Add(new() { FlagType = 1, Key = 11, Value = 3 });

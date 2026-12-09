@@ -153,6 +153,23 @@ client adds as the reward count; the summed count is stored and sent back as the
 expected; to be confirmed on a device); equip/unequip via `reqCommonRequest`(126) → `onCommonResponse`(21) +
 `onEquippedListChanged`(30); `PropsChanged`(46). Single mode: `reqLoadSingleGame`(80) → `onLoadSingleGameResult`(39).
 
+Store CommonRequests (task 17, `StoreCommonHandlers`) — **handled**; expected; to be confirmed on a device. The store
+families the KBE buy methods do not cover go through `reqCommonRequest`(126) and are answered on `onCommonResponse`(21)
+with `CommonResponse{CallId, ErrorCode=1, Any{type.googleapis.com/riovox.protocol.kbe.client.<Name>Response, 08 01}}`
+(code/isSuccess = 1 Success), after the state is persisted: `BuyCharacterItemRequest` (+owned),
+`ModifyEquippedCharacterItemRequest` (equipped id), `ActiveFlyEffectRequest` (+owned), `EquipFlyEffectRequest` (equipped
+id), `BuyMutationMonsterRequest` (+owned), `UnlockOrUpgradeSurvivalPropsRequest` (propsType 59 strategy tool: level + 1,
+starting at 1, never down; 62 guard / 63 glider / 64 dive effect: +owned; any other propsType: answered, not stored) and
+`UpdateCollectItemRequest` (answered, not stored: the client keeps the collect toggle itself). A malformed request body
+gets no reply. The price is ignored. Login: `AvatarData.flyEffects` (21), `mutationMonsterItems` (23), `characterItems`
+(24), `survivalModeProps` (26: strategyTools map ascending, guards 3, gliders 4, diveEffects 5) and
+`EquippedData.flyEffectId` (7) / `characterItemId` (9), each written only when non-empty / non-zero, so an account
+without these items logs in with byte-identical AvatarData. In-session ownership relies on the client's own
+CommonResponse callbacks (V for character items and fly effects, inferred for monsters and survival props); the alias 1
+`notifyReceiveReward` push that could force it is **not** sent (not verified). `reqBuySystemItemGroup` (39) now answers
+alias 15 with one empty `SystemArmorExtraData` blob per armor id (the client indexes `blobs[i]` per armor; the old empty
+BLOB_LIST threw for any bundle with an armor).
+
 Rest of the table (Wave 6) — **handled, table-driven** in `AvatarStoreHandlers` (one row per utype: request args, reply
 alias and reply args, all copied from the extracted table and pinned by a test; one byte-exact reply test per row);
 expected; to be confirmed on a device:
@@ -179,7 +196,7 @@ keeps its old harmless buy answer), the guild-only calls (15–31; unreachable w
 `reqCompetitionResult` 51 (superseded by CommonRequests), single-mode progress 81/82, matchmaking (`reqMatch` 91,
 `reqCancelMatch` 95, `notifyLeaveMatchBattle` 96). Device logs have shown `utype=5` (version
 report), `utype=80`, and `UpdateCollectItemRequest`/`OperateUserFlagsRequest` CommonRequests as unhandled (utype 5 is now
-a debug-level drop; OperateUserFlags is persisted with no reply: a stock reply would only make the client re-apply the
+a debug-level drop; UpdateCollectItem is now answered, see Store CommonRequests above; OperateUserFlags is persisted with no reply: a stock reply would only make the client re-apply the
 flag it already applied, and it comes back at the next login in LoginExtraData.clientRecord).
 
 **The constraint, corrected (2026-12-07):** alias/utype ids are HTProtect-encrypted in the static binary, so guessing one

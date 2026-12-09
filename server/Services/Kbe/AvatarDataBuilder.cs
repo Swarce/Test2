@@ -21,6 +21,17 @@ public static class AvatarDataBuilder
                                               // 8 ugcItems: AvatarProfileCodec.WriteUgcItems
     private const int FSystemArmors = 10;     // map<uint32, SystemArmorExtraData>
     private const int FSystemWeaponSkins = 14;// repeated uint32 (packed)
+    private const int FFlyEffects = 21;       // repeated uint32 (packed)
+    private const int FMutationMonsterItems = 23; // repeated uint32 (packed)
+    private const int FCharacterItems = 24;   // repeated uint32 (packed)
+    private const int FSurvivalModeProps = 26;// SurvivalModeProps
+
+    // SurvivalModeProps field numbers.
+    private const int FSurvStrategyTools = 1; // map<uint32 id, StrategyTool{level=1, skinId=2}>
+    private const int FSurvGuards = 3;        // repeated uint32 (packed)
+    private const int FSurvGliders = 4;       // repeated uint32 (packed)
+    private const int FSurvDiveEffects = 5;   // repeated uint32 (packed)
+    private const int FStrategyToolLevel = 1; // uint32
 
     // WeaponExtraData field numbers.
     private const int FWeaponGrade = 1;       // GradeType enum (varint); 0 = Grade_Empty, which the inventory
@@ -131,7 +142,8 @@ public static class AvatarDataBuilder
         // written, empty when there is nothing equipped (see EquipCodec.EquippedData: the client crashes on a null
         // list). The equipped loadout survives relogin (slot = list position; isSystem preserved).
         // EquippedData.chatBubbleId (field 6) carries the equipped chat bubble when there is one.
-        w.LenField(FEquippeds, EquipCodec.EquippedData(WeaponLimit(a), a.EquippedWeapons, a.ChatBubbleId));
+        // EquippedData.flyEffectId (7) / characterItemId (9) carry the equipped fly effect / character item when set.
+        w.LenField(FEquippeds, EquipCodec.EquippedData(WeaponLimit(a), a.EquippedWeapons, a.ChatBubbleId, a.FlyEffectId, a.CharacterItemId));
 
         // field 7: texturePkgs (packed uint32)
         w.PackedUInt32(FTexturePkgs, a.TexturePkgs);
@@ -159,6 +171,36 @@ public static class AvatarDataBuilder
         // field 18: chatBubbles (packed uint32) — the equipped bubble(s).
         AvatarProfileCodec.WriteChatBubbles(w, a);
 
+        // fields 21 flyEffects / 23 mutationMonsterItems / 24 characterItems (packed uint32; PackedUInt32 writes nothing for
+        // an empty list) and 26 survivalModeProps (only when something is owned), so an account without these items logs
+        // in with exactly the bytes it had before they existed.
+        w.PackedUInt32(FFlyEffects, a.FlyEffects);
+        w.PackedUInt32(FMutationMonsterItems, a.MutationMonsterItems);
+        w.PackedUInt32(FCharacterItems, a.CharacterItems);
+        var survival = SurvivalModeProps(a);
+        if (survival.Length != 0) w.LenField(FSurvivalModeProps, survival);
+
         return w.ToArray();
+    }
+
+    /// <summary>SurvivalModeProps{ 1 strategyTools map&lt;uint32, StrategyTool{level}&gt; (keys ascending, value always
+    /// present), 3 guards, 4 gliders, 5 diveEffects (packed) }; empty when nothing is owned. strategyToolSkins (2) and
+    /// StrategyTool.skinId (2) are not modelled.</summary>
+    public static byte[] SurvivalModeProps(LocalAccount a)
+    {
+        var p = new ProtoWriter();
+        foreach (var (id, level) in a.SurvivalStrategyTools.OrderBy(kv => kv.Key))
+        {
+            var tool = new ProtoWriter();
+            tool.OptVarint(FStrategyToolLevel, level);
+            var entry = new ProtoWriter();
+            entry.VarintField(1, id);                 // map key
+            entry.LenField(2, tool.ToArray());        // map value (always present)
+            p.LenField(FSurvStrategyTools, entry.ToArray());
+        }
+        p.PackedUInt32(FSurvGuards, a.SurvivalGuards);
+        p.PackedUInt32(FSurvGliders, a.SurvivalGliders);
+        p.PackedUInt32(FSurvDiveEffects, a.SurvivalDiveEffects);
+        return p.ToArray();
     }
 }

@@ -159,8 +159,70 @@ static const cnr_word_patch_t WORD_PATCHES[] = {
     // name list. This build removes the redirect (native source restored) and instead installs a read-only
     // entry-capture hook on DisplayWeapons (install_capture_hook) so the diag can read the ctrl's built list
     // [this+0x38] and settle whether DisplayWeapons runs / builds a list / dispatches null.)
+    //
+    // Task 17 "buy all" (docs/design/store-buy-all.md). Every expect/new word was re-decoded with capstone from the
+    // decoded image; all sites are outside the HTProtect-encrypted range, so the decoded word is the file word.
+    // U1: InitPrice(hasPrice=w25, isOwn=w26, ..., tips=x23): BUY [this+0x60] is shown iff !isOwn && hasPrice &&
+    // IsNullOrEmpty(tips). NOP the hasPrice test so every not-owned item with empty tips shows BUY (12 InitStore_*
+    // callers: weapon, armor, skin, weapon skin, fly effect, monster, character, glider, dive, guard, strategy tool).
+    // isOwn is untouched (owned items keep OWNED). Supersedes the weapon-only emb28 word above (kept, harmless).
+    { "InitPrice BUY ignores hasPrice (U1)",                 0x37D9A94ULL, 0x36000599u, 0xD503201Fu }, // tbz w25,#0,#0x37d9b44 -> nop
+    // W2/W3: InitStore_WeaponSkin. W3 passes tips=null to InitPrice (drops the "NotOwnedWeapon"/level tips that
+    // would still hide BUY); W2 skips the IsLimit GO-GET post-block that runs after InitPrice regardless of price.
+    { "InitStore_WeaponSkin tips=null (W3)",                 0x37D8CA4ULL, 0xAA1503E6u, 0xAA1F03E6u }, // mov x6,x21 -> mov x6,xzr
+    { "InitStore_WeaponSkin skip limited GO-GET (W2)",       0x37D8CB8ULL, 0x37000200u, 0x14000010u }, // tbnz w0,#0,#0x37d8cf8 -> b #0x37d8cf8
+    // CH: StoreCharacterCtrl::DisplayCharacterItem show-all: NOP the (IsShowStore && activity) skip so the loop
+    // falls into the unchanged append block.
+    { "StoreCharacterCtrl::DisplayCharacterItem show-all (CH)", 0x3FC0774ULL, 0x3607FD48u, 0xD503201Fu }, // tbz w8,#0,#0x3fc071c -> nop
+    // E1..E5: WeaponConfigurateWindow effect panels hide BUY when EffectWeapon.IsLimit (+0x3C). Branch straight to
+    // the not-limited path, which still requires a non-zero price (+0x38). The server already grants utype 71.
+    { "WeaponConfigurate MemoryBulletHole BUY on limited (E1)", 0x421174CULL, 0x34000229u, 0x14000011u }, // cbz w9 -> b #0x4211790
+    { "WeaponConfigurate MuzzleFlash BUY on limited (E2)",      0x4211CF4ULL, 0x34000229u, 0x14000011u }, // cbz w9 -> b #0x4211d38
+    { "WeaponConfigurate GunBodyEffect BUY on limited (E3)",    0x421229CULL, 0x34000229u, 0x14000011u }, // cbz w9 -> b #0x42122e0
+    { "WeaponConfigurate Crosshair BUY on limited (E4)",        0x4212E90ULL, 0x34000229u, 0x14000011u }, // cbz w9 -> b #0x4212ed4
+    { "SoundPanel ApplyBuyButton BUY on limited (E5)",          0x41FF86CULL, 0x34000C69u, 0x14000063u }, // cbz w9 -> b #0x41ff9f8
 };
 #define N_WORD_PATCHES ((int)(sizeof(WORD_PATCHES) / sizeof(WORD_PATCHES[0])))
+
+// --- all-or-nothing word groups: several consecutive words that only make sense together (a new method body).
+// Applied after WORD_PATCHES with a safe write order, so every intermediate state is a valid program:
+//   1. read every word; if any differs from its expect, write nothing (log once);
+//   2. write w[0] = stage0, a branch over the whole group to the method's untouched epilogue (the method then
+//      returns at once, which is what it does offline today);
+//   3. write w[n-1] .. w[1] (unreachable while w[0] branches over them);
+//   4. write the real w[0] last: one aligned store switches the new body on.
+// A failure in 3 or 4 leaves the staging branch in place (safe, same behaviour as before the patch).
+typedef struct { const char *name; const cnr_word_patch_t *w; int n; uint32_t stage0; } cnr_word_group_t;
+
+// Task 17 skin confirm body. StoreBuyConfirmWindow::OnEvent_BuySkin(SkinItemInfo) 0x4535B94 is an empty method
+// offline (prologue + IFix check + epilogue), so the skin confirm BUY never sends reqBuySystemSkin. Give it the
+// body its siblings have: curSkinItemInfo(+0xA0) = skin; curBuyType(+0x90) = 2 (Skin);
+// InitPurchaseInfo(null, props.purchasedType(+0x28), props.price(+0x2C), false, null) with props = skin+0x18.
+// On entry the untouched 0x4535B9C/0x4535BA0 set x19 = skin, x20 = this; the body falls into the untouched
+// epilogue at 0x4535BDC. Field store + GC write barrier (bl 0x2BC19F4, x0 = &field, x1 = value) is the idiom
+// OnEvent_BuyArmor uses. Every word re-decoded with capstone from the decoded image.
+static const cnr_word_patch_t SKIN_BUY_BODY[] = {
+    { "SB0",  0x4535BA4ULL, 0x528C8F80u, 0x91028280u }, // mov w0,#0x647c          -> add x0,x20,#0xa0
+    { "SB1",  0x4535BA8ULL, 0xAA1F03E1u, 0xF9000013u }, // mov x1,xzr              -> str x19,[x0]
+    { "SB2",  0x4535BACULL, 0x97E1415Cu, 0xAA1303E1u }, // bl IsPatched            -> mov x1,x19
+    { "SB3",  0x4535BB0ULL, 0x36000160u, 0x979A2F91u }, // tbz w0,#0,#0x4535bdc    -> bl 0x2bc19f4 (write barrier)
+    { "SB4",  0x4535BB4ULL, 0x528C8F80u, 0x52800048u }, // mov w0,#0x647c          -> mov w8,#2
+    { "SB5",  0x4535BB8ULL, 0xAA1F03E1u, 0xB9009288u }, // mov x1,xzr              -> str w8,[x20,#0x90]
+    { "SB6",  0x4535BBCULL, 0x97E14139u, 0xF9400E68u }, // bl GetPatch             -> ldr x8,[x19,#0x18]
+    { "SB7",  0x4535BC0ULL, 0xB4000140u, 0xB9402902u }, // cbz x0,#0x4535be8       -> ldr w2,[x8,#0x28]
+    { "SB8",  0x4535BC4ULL, 0xAA1403E1u, 0xB9402D03u }, // mov x1,x20              -> ldr w3,[x8,#0x2c]
+    { "SB9",  0x4535BC8ULL, 0xAA1303E2u, 0xAA1403E0u }, // mov x2,x19              -> mov x0,x20
+    { "SB10", 0x4535BCCULL, 0xA9414FF4u, 0xAA1F03E1u }, // ldp x20,x19,[sp,#0x10]  -> mov x1,xzr
+    { "SB11", 0x4535BD0ULL, 0xAA1F03E3u, 0x2A1F03E4u }, // mov x3,xzr              -> mov w4,wzr
+    { "SB12", 0x4535BD4ULL, 0xF84207FEu, 0xAA1F03E5u }, // ldr x30,[sp],#0x20      -> mov x5,xzr
+    { "SB13", 0x4535BD8ULL, 0x17DB892Fu, 0x97FFFF08u }, // b __Gen_Wrap_41         -> bl 0x45357f8 InitPurchaseInfo
+};
+#define N_SKIN_BUY_BODY ((int)(sizeof(SKIN_BUY_BODY) / sizeof(SKIN_BUY_BODY[0])))
+
+static const cnr_word_group_t WORD_GROUPS[] = {
+    { "OnEvent_BuySkin body", SKIN_BUY_BODY, N_SKIN_BUY_BODY, 0x1400000Eu }, // stage0 = b #0x4535bdc (epilogue)
+};
+#define N_WORD_GROUPS ((int)(sizeof(WORD_GROUPS) / sizeof(WORD_GROUPS[0])))
 
 static uintptr_t g_il2cpp_base;
 
@@ -1146,6 +1208,72 @@ static void *gate_thread(void *_unused) {
     return 0;
 }
 
+// Breadcrumb per WORD_GROUPS entry, readable from a debugger / tombstone: 0 = not tried, 1 = skipped (expect
+// mismatch or unreadable; nothing written), 2 = staged (stage0 written, body not switched on), 3 = applied,
+// 4 = already applied (every word was already the new word).
+static volatile int g_word_group_state[N_WORD_GROUPS];
+
+// Apply one all-or-nothing group with the safe write order described at cnr_word_group_t. Returns 1 if the new
+// body is live (applied now or already), 0 otherwise.
+static int apply_word_group(uintptr_t base, int gi) {
+    const cnr_word_group_t *g = &WORD_GROUPS[gi];
+    int n_new = 0;
+    for (int i = 0; i < g->n; i++) {
+        uintptr_t at = base + g->w[i].rva;
+        uint32_t w = 0;
+        if (read_word(at, &w) != 0) {
+            LOGW("showall-group: %s skipped (word %d %s @%p not readable)", g->name, i, g->w[i].name, (void *)at);
+            g_word_group_state[gi] = 1;
+            return 0;
+        }
+        if (w == g->w[i].word) { n_new++; continue; }
+        if (w != g->w[i].expect) {
+            LOGW("showall-group: %s skipped (word %d %s @%p %08x != %08x)", g->name, i, g->w[i].name, (void *)at,
+                 w, g->w[i].expect);
+            g_word_group_state[gi] = 1;
+            return 0;
+        }
+    }
+    if (n_new == g->n) {
+        LOGI("showall-group: %s already applied (%d/%d)", g->name, g->n, g->n);
+        g_word_group_state[gi] = 4;
+        return 1;
+    }
+    if (n_new != 0) { // a mix of old and new words: never ours (we only write after a full expect match)
+        LOGW("showall-group: %s skipped (%d/%d words already new; mixed state)", g->name, n_new, g->n);
+        g_word_group_state[gi] = 1;
+        return 0;
+    }
+    uintptr_t at0 = base + g->w[0].rva;
+    int rc = write_word(at0, g->stage0);
+    if (rc != 0) {
+        LOGW("showall-group: %s FAILED staging @%p (mprotect errno=%d); nothing written", g->name, (void *)at0, -rc);
+        g_word_group_state[gi] = 1;
+        return 0;
+    }
+    g_word_group_state[gi] = 2;
+    LOGI("showall-group: %s staged @%p %08x -> %08x", g->name, (void *)at0, g->w[0].expect, g->stage0);
+    for (int i = g->n - 1; i >= 1; i--) {
+        uintptr_t at = base + g->w[i].rva;
+        rc = write_word(at, g->w[i].word);
+        if (rc != 0) {
+            LOGW("showall-group: %s FAILED at word %d %s @%p (mprotect errno=%d); staging branch left in place",
+                 g->name, i, g->w[i].name, (void *)at, -rc);
+            return 0;
+        }
+    }
+    rc = write_word(at0, g->w[0].word);
+    if (rc != 0) {
+        LOGW("showall-group: %s FAILED at word 0 %s @%p (mprotect errno=%d); staging branch left in place",
+             g->name, g->w[0].name, (void *)at0, -rc);
+        return 0;
+    }
+    g_word_group_state[gi] = 3;
+    LOGI("showall-group: %s %d/%d applied (@%p..%p)", g->name, g->n, g->n, (void *)at0,
+         (void *)(base + g->w[g->n - 1].rva));
+    return 1;
+}
+
 static void *patch_thread(void *_unused) {
     (void)_unused;
     // Wait for libil2cpp.so to be mapped. HTProtect decodes the code segment around load; we additionally
@@ -1190,6 +1318,9 @@ static void *patch_thread(void *_unused) {
         else LOGW("showall: %s @%p FAILED (mprotect errno=%d)", WORD_PATCHES[i].name, (void *)at, -rc);
     }
     LOGI("showall: applied %d/%d store-list show-all patches", wok, N_WORD_PATCHES);
+    int gok = 0;
+    for (int i = 0; i < N_WORD_GROUPS; i++) gok += apply_word_group(g_il2cpp_base, i);
+    LOGI("showall-group: %d/%d word groups live", gok, N_WORD_GROUPS);
     install_fix_hooks(g_il2cpp_base); // install the inventory fix (force WarehouseWindow::OnAddListener)
     return 0;
 }

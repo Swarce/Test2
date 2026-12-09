@@ -32,6 +32,7 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
     private readonly AccountStore _store;
     private readonly AvatarProfileHandlers _profile;
     private readonly AvatarStoreHandlers _storeRows;
+    private readonly StoreCommonHandlers _storeCommon;
     private TcpListener? _listener;
     private Task? _loop;
 
@@ -54,6 +55,7 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
     {
         _store = store;
         _profile = new AvatarProfileHandlers(store);
+        _storeCommon = new StoreCommonHandlers(store);
         _storeRows = new AvatarStoreHandlers(store);
     }
 
@@ -212,6 +214,9 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
         => Send(conn, s, KbeMsg.Client_onRemoteMethodCall,
                 KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, aliasId, args.ToArray()));
 
+    /// <summary>The BLOB_LIST of onBuySystemItemGroupResult (alias 15): one empty SystemArmorExtraData per armor id.</summary>
+    internal static byte[][] GroupArmorBlobs(uint[] armorIds) => armorIds.Select(_ => Array.Empty<byte>()).ToArray();
+
     /// <summary>onBuySystemWeaponResult(INT32 result, UINT32 weaponId, INT32 level) arguments (alias 17).</summary>
     internal static KbeWriter BuySystemWeaponArgs(int result, uint weaponId, uint level)
     {
@@ -337,6 +342,14 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                 await SendCommonResponse(conn, s, eid, callId, ResultCodec.BattlePassExpResponseType, Array.Empty<byte>());
                 Log.Info("kbe", "<- TryReceiveBattlePassExtraRewardsRequest -> Success (isSuccess=false, no battle pass offline)");
                 break;
+            case var m when StoreCommonHandlers.Handles(m):
+            {
+                // Store buys/equips for character items, fly effects, monster items and survival props (and the collect
+                // toggle): persisted first, then code=1 Success. A malformed body gets no reply (logged by the handler).
+                var typeUrl = _storeCommon.Handle(conn.AccountId, m, anyValue);
+                if (typeUrl != null) await SendCommonResponse(conn, s, eid, callId, typeUrl);
+                break;
+            }
             default:
                 // Another generic request we do not model (e.g. UpdateEquippedWeapons_2_Request). Logging keeps
                 // the connection up; the client's callback will time out, which is benign for an unmodelled op.
@@ -623,7 +636,10 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                             uint[] l1 = r.U32List(), l2 = r.U32List(), l3 = r.U32List(), l4 = r.U32List();
                             var a = new KbeWriter();
                             a.I32(ok); a.U32List(l1); a.U32List(l2); a.U32List(l3); a.U32List(l4);
-                            a.BlobList(Array.Empty<byte[]>());
+                            // One SystemArmorExtraData blob per armor id, in l3 order: the client handler indexes
+                            // blobs[i] for each armor (0x3D66B98), so an empty BLOB_LIST threw for any bundle with an
+                            // armor. An empty blob is an empty SystemArmorExtraData, as reqBuySystemArmor (alias 14) sends.
+                            a.BlobList(GroupArmorBlobs(l3));
                             await SendResult(conn, s, eid, AvatarDef.Res.BuySystemItemGroupResult, a);
                             // The four lists are the item ids granted, by category. The client handler
                             // (onBuySystemItemGroupResult) builds a WeaponExtraData from the first list and runs
