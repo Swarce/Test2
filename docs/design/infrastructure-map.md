@@ -168,7 +168,8 @@ without these items logs in with byte-identical AvatarData. In-session ownership
 CommonResponse callbacks (V for character items and fly effects, inferred for monsters and survival props); the alias 1
 `notifyReceiveReward` push that could force it is **not** sent (not verified). `reqBuySystemItemGroup` (39) now answers
 alias 15 with one empty `SystemArmorExtraData` blob per armor id (the client indexes `blobs[i]` per armor; the old empty
-BLOB_LIST threw for any bundle with an armor).
+BLOB_LIST threw for any bundle with an armor). The client half (BUY shown for BP-only / limited items, the skin confirm
+body) is the loader's; see [store-buy-all.md](store-buy-all.md).
 
 Rest of the table (Wave 6) — **handled, table-driven** in `AvatarStoreHandlers` (one row per utype: request args, reply
 alias and reply args, all copied from the extracted table and pinned by a test; one byte-exact reply test per row);
