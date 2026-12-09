@@ -110,6 +110,21 @@ static const cnr_word_patch_t WORD_PATCHES[] = {
     { "StoreArmorListCtrl::DisplayArmors show-all",          0x3FBE54CULL, 0x36000AC0u, 0x14000038u }, // -> append 0x3FBE62C
     { "StoreSkinListCtrl::DisplaySkins show-all",            0x3FC7B60ULL, 0x3607FEE0u, 0x140000D6u }, // -> append 0x3FC7EB8
     { "StoreWeaponSkinListCtrl::DisplayWeaponSkins show-all", 0x3FCA62CULL, 0x3607F8E0u, 0xD503201Fu }, // nop the skip tbz
+    // embMATCH7: WarehouseCtrl::CheckWarehouseNewTips(7 GameObjects) 0x3F9875C throws an NRE on the first null tip
+    // object (each `cbz xN, throw` at the sites below). It is a listener of event 0x99B, which the STORE's
+    // StoreArmorSelector::OnChange_ArmorType also broadcasts (CheckStoreArmorNewTips, bl 0x3764768) BEFORE it calls
+    // StoreArmorListCtrl::DisplayArmors (bl 0x37647A0). After the Warehouse window has been opened its listener stays
+    // registered with a null tip field, so the throw escapes OnChange_ArmorType and the store armor shelf is never
+    // filled (device log 09_12: NRE at CheckWarehouseNewTips <- Broadcast <- StoreArmorSelector.OnChange_ArmorType).
+    // Make it null-safe: each null skips only its own SetActive; the last one returns through the shared epilogue
+    // at 0x3F987D8 (ldp x20,x19 / ... / add sp / ret). Words decoded with capstone from the recon image.
+    { "WarehouseCtrl::CheckWarehouseNewTips null-safe tip 1", 0x3F98800ULL, 0xB4000779u, 0xB40000B9u }, // cbz x25 -> 0x3F98814
+    { "WarehouseCtrl::CheckWarehouseNewTips null-safe tip 2", 0x3F98820ULL, 0xB4000678u, 0xB40000B8u }, // cbz x24 -> 0x3F98834
+    { "WarehouseCtrl::CheckWarehouseNewTips null-safe tip 3", 0x3F98840ULL, 0xB4000577u, 0xB40000B7u }, // cbz x23 -> 0x3F98854
+    { "WarehouseCtrl::CheckWarehouseNewTips null-safe tip 4", 0x3F98860ULL, 0xB4000476u, 0xB40000B6u }, // cbz x22 -> 0x3F98874
+    { "WarehouseCtrl::CheckWarehouseNewTips null-safe tip 5", 0x3F98880ULL, 0xB4000375u, 0xB40000B5u }, // cbz x21 -> 0x3F98894
+    { "WarehouseCtrl::CheckWarehouseNewTips null-safe tip 6", 0x3F988A0ULL, 0xB4000274u, 0xB40000B4u }, // cbz x20 -> 0x3F988B4
+    { "WarehouseCtrl::CheckWarehouseNewTips null-safe tip 7", 0x3F988C0ULL, 0xB4000173u, 0xB4FFF8D3u }, // cbz x19 -> ret path 0x3F987D8
     // (emb27 NOPped InitPrice's `tbz w26,#0,#0x37D9A88` @0x37D99E0 to force the buy button — WRONG: w26 is the
     // "owned" flag and [this+0x48] is the OWNED button, so it made every weapon show "owned". Reverted.)
     //
