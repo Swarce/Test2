@@ -1213,3 +1213,13 @@ fixes (6027d58) + seven expect-checked `cbz` retargets in WarehouseCtrl::CheckWa
 so a null tip is skipped instead of throwing (7aba0a9). libcnrboot.so 27f005c6…, libcnrsrv.so 9fc2e947…; split
 `cnr-b01embMATCH7-config.arm64_v8a.apk` signed bfa12fc0…. Breadcrumb: `showall: WarehouseCtrl::CheckWarehouseNewTips
 null-safe tip 1..7` and `showall: applied 13/13`.
+
+**embMATCH7 DEVICE RESULT (2026-12-09):** `showall: applied 13/13`; the store armor shelf loads when the store is
+opened first, but inventory armor tab → main menu → store armor tab still throws the NRE in
+WarehouseCtrl.CheckWarehouseNewTips (log 09_12-09-26). The tip objects are not null: the Warehouse window was
+DESTROYED with its 0x99B listener still registered, so GameObject.SetActive on a destroyed object throws.
+
+**embMATCH7b (2026-12-09): expected; to be confirmed on a device.** Loader only. `install_warehouse_tips_guard`:
+WarehouseWindow::CheckWarehouseNewTips 0x4550EF4 (first word d100c3ff) → trampoline that returns when the window's
+m_CachedPtr (+0x10) is 0, else runs the original. Breadcrumb `whguard: … ignores a destroyed window`. The seven
+null-safe words stay. `cnr-b01embMATCH7b-config.arm64_v8a.apk`, server unchanged from embMATCH7.

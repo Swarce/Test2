@@ -995,6 +995,35 @@ static int install_spawn_fallback(uintptr_t base) {
     return 1;
 }
 
+// embMATCH7: the Warehouse window is destroyed when the player leaves the inventory, but its listener for event
+// 0x99B (WarehouseWindow::CheckWarehouseNewTips 0x4550EF4) stays registered. The store broadcasts 0x99B from
+// StoreArmorSelector::OnChange_ArmorType (0x3764768) BEFORE DisplayArmors (0x37647A0); the dead window then calls
+// GameObject.SetActive on its destroyed tip objects, which throws a NullReferenceException in a player build and
+// aborts the store's armor shelf (device logs 09_12-09-03 and 09_12-09-26: inventory armor tab -> store armor tab).
+// Guard the listener: if this window's native object is gone (UnityEngine.Object.m_CachedPtr at +0x10 == 0), return.
+//   tramp: ldr x16,[x0,#0x10] ; cbz x16,+12 ; sub sp,sp,#0x30 (displaced) ; b site+4 ; ret
+#define WH_TIPS_RVA 0x4550EF4ULL
+static int install_warehouse_tips_guard(uintptr_t base) {
+    uintptr_t site = base + WH_TIPS_RVA;
+    uint32_t w0 = 0;
+    if (read_word(site, &w0) != 0) return 0;
+    if (w0 != 0xD100C3FFu) { LOGW("whguard: WarehouseWindow::CheckWarehouseNewTips word %08x != d100c3ff; refused", w0); return -1; }
+    uint32_t *t = (uint32_t *)alloc_exec_b_range(site);
+    if (!t) { LOGW("whguard: no page within branch range; refused"); return -1; }
+    uint32_t back = enc_b((uintptr_t)&t[3], site + 4), bs = enc_b(site, (uintptr_t)t);
+    if (!back || !bs) { LOGW("whguard: branch out of range; refused"); munmap(t, (size_t)sysconf(_SC_PAGESIZE)); return -1; }
+    t[0] = 0xF9400810u; // ldr x16,[x0,#0x10]   (m_CachedPtr)
+    t[1] = 0xB4000070u; // cbz x16,+12 -> t[4]
+    t[2] = 0xD100C3FFu; // sub sp,sp,#0x30      (displaced first word)
+    t[3] = back;        // b site+4
+    t[4] = 0xD65F03C0u; // ret                  (destroyed window: ignore the event)
+    __builtin___clear_cache((char *)t, (char *)&t[5]);
+    int rc = write_word(site, bs);
+    if (rc != 0) { LOGW("whguard: site write failed (errno=%d)", -rc); munmap(t, (size_t)sysconf(_SC_PAGESIZE)); return -1; }
+    LOGI("whguard: WarehouseWindow::CheckWarehouseNewTips ignores a destroyed window @%p (tramp %p)", (void *)site, (void *)t);
+    return 1;
+}
+
 // embMATCH6: Tier 3 bot behaviour (peek state machine, LOS cover, last-seen search, strafe/backpedal legs) plus
 // the Tier 1/2 AI word patches. See ai_hooks.c and docs/design/ai-behaviour.md.
 #include "ai_hooks.c"
@@ -1014,11 +1043,12 @@ static void *gate_thread(void *_unused) {
     int wdone[N_EARLY_WORD_PATCHES]; memset(wdone, 0, sizeof(wdone));
     int tdone[N_TRACE_TARGETS]; memset(tdone, 0, sizeof(tdone));
     int fbdone = 0;
+    int whdone = 0;
     int aiw = 1, t3done = 0;
 #ifdef CNR_MINIMAL
     int left = N_GATE_PATCHES; // minimal: only the sign-in gate branch; no anti-cheat/ff_late stubs
 #else
-    int left = N_GATE_PATCHES + N_EARLY_STUBS + N_EARLY_WORD_PATCHES + N_TRACE_TARGETS + 1 + 2; // +1 spawn fallback, +2 AI words/T3 hooks
+    int left = N_GATE_PATCHES + N_EARLY_STUBS + N_EARLY_WORD_PATCHES + N_TRACE_TARGETS + 1 + 1 + 2; // +1 spawn fallback, +1 warehouse tips guard, +2 AI words/T3 hooks
 #endif
     for (int tick = 0; tick < 3000 && left > 0; tick++) { // poll every 10 ms, up to ~30 s
         for (int i = 0; i < N_GATE_PATCHES; i++) {
@@ -1061,6 +1091,7 @@ static void *gate_thread(void *_unused) {
             wdone[i] = 1; left--;
         }
         if (!fbdone && install_spawn_fallback(g_il2cpp_base) != 0) { fbdone = 1; left--; }
+        if (!whdone && install_warehouse_tips_guard(g_il2cpp_base) != 0) { whdone = 1; left--; }
         if (aiw && apply_ai_word_patches(g_il2cpp_base) == 0) { aiw = 0; left--; }
         if (!t3done && install_ai_hooks(g_il2cpp_base) != 0) { t3done = 1; left--; }
         // Entry-trace hooks go last in the tick, so a stub/word patch at the same site is already in place.
@@ -1100,6 +1131,7 @@ static void *gate_thread(void *_unused) {
         read_word(g_il2cpp_base + TRACE_TARGETS[i].rva, &w);
         LOGW("trace: %s NOT hooked: first word %08x, expected %08x", TRACE_TARGETS[i].name, w, TRACE_TARGETS[i].expect);
     }
+    if (!whdone) LOGW("whguard: NOT applied (WarehouseWindow::CheckWarehouseNewTips not readable)");
     if (!fbdone) {
         uint32_t w = 0, wc = 0, w3 = 0;
         read_word(g_il2cpp_base + SPAWN_CASE2_RVA, &w);
