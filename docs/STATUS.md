@@ -1243,4 +1243,4 @@ wf_809b7dc8-2d7): stock Show/Hide do call OnAddListener/OnRemoveListener; the em
 `install_warehouse_unlisten` (WarehouseWindow::OnDisable 0x45510C0, first word a9be57fe) removes the forcehook's copy
 right after the stock removal. Breadcrumb `whunlisten: … removes the forced listeners`. Follow-up: drop the now-redundant
 forcehook once a device log shows OnEnable completing (handlers currently run twice while the inventory is open).
-libcnrboot.so 4ad5ad2d…; `cnr-b01embMATCH8b-config.arm64_v8a.apk`.
+libcnrboot.so 9370a690…; `cnr-b01embMATCH8b-config.arm64_v8a.apk`.
