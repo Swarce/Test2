@@ -642,9 +642,12 @@ static void *alloc_exec_near(uintptr_t near) {
 // THE FIX: WarehouseWindow::OnEnable runs on open but the base lifecycle never calls the window's
 // OnAddListener, so its 0x5A6 weapon-list listener is never registered and the broadcast is dropped (device-
 // proven: OnEnable RAN, OnAddListener never ran, OnRemoveListener never ran, broadcast count=18). We hook
-// OnEnable's entry and force-call OnAddListener(this) once per window instance (its MethodInfo arg is unused;
-// OnRemoveListener never fires so one registration sticks). After this the window receives 0x5A6 and renders the
-// owned weapons. Trampoline preserves x0/x1/x30 across the call, runs the 4 original (PI) prologue words, returns.
+// OnEnable's entry and force-call OnAddListener(this) once per window instance (its MethodInfo arg is unused).
+// After this the window receives 0x5A6 and renders the owned weapons. Trampoline preserves x0/x1/x30 across the
+// call, runs the 4 original (PI) prologue words, returns.
+// CORRECTION (embMATCH8b review): the lifecycle does call both. Show = OnEnable then OnAddListener; Hide =
+// OnRemoveListener then OnDisable. The embINV trace saw neither because OnEnable threw (CheckWarehouseNewTips) and
+// aborted Show. With that fixed this hook registers a second copy; install_warehouse_unlisten removes it on OnDisable.
 static volatile uintptr_t g_wh_forced_inst;   // last WarehouseWindow we force-registered (guards against re-add)
 static void install_force_onaddlistener_hook(uintptr_t base) {
     uintptr_t site = base + 0x4550978ULL;              // WarehouseWindow::OnEnable
@@ -1086,13 +1089,18 @@ static int install_warehouse_tips_guard(uintptr_t base) {
     return 1;
 }
 
-// embMATCH8b: balance the embINV forcehook. That hook force-calls WarehouseWindow::OnAddListener once per window
-// instance (26 EventCenter listeners), but nothing ever calls OnRemoveListener, so after the player leaves the
-// inventory every store-side broadcast (0x99B new tips, 0x5A6.. list refreshes) still reaches the hidden/destroyed
-// window: NREs in CheckWarehouseNewTips and UIWrapContent.CacheScrollView (device logs 09_12-09-26, 09_12-10-18) that
-// abort the next screen's list. OnAddListener 0x454F4A0 and OnRemoveListener 0x454FF0C cover the same 26 event ids
-// (verified), so on WarehouseWindow::OnDisable 0x45510C0 we remove exactly what we added, and clear
-// g_wh_forced_inst so the next OnEnable registers again.
+// embMATCH8b: balance the embINV forcehook. Stock BaseWindow::Show (0x406E98C) calls OnEnable (vtable +0x1d8) and then
+// tail-calls OnAddListener (+0x1b8); BaseWindow::Hide (0x40659C0) calls OnRemoveListener (+0x1c8) and then OnDisable
+// (+0x1e8) (vtable slots read from the metadata, review wf_809b7dc8-2d7). The embINV symptom ("OnAddListener never runs")
+// was OnEnable throwing in CheckWarehouseNewTips, which aborted Show before its tail call. With that fixed (null-safe
+// words + whguard) Show registers the 26 listeners itself AND the forcehook registers them again; Hide's stock removal
+// takes one copy (Delegate.Remove removes one occurrence) and the other stayed on the destroyed window, so store
+// broadcasts threw NREs (CheckWarehouseNewTips, UIWrapContent.CacheScrollView; logs 09_12-09-26, 09_12-10-18).
+// OnAddListener 0x454F4A0 and OnRemoveListener 0x454FF0C register the same 26 (event, delegate type, method, target)
+// pairs (verified), so in OnDisable, right after the stock removal, we remove the forcehook's copy for the instance it
+// registered and clear g_wh_forced_inst. Balanced either way: 2 adds/2 removes when OnEnable completes; if OnEnable
+// throws again it is 1/1 plus a no-op removal (EventCenter only LogErrors, never throws, for a missing listener).
+// Known cost (follow-up): while the window is open each WarehouseWindow handler runs twice per broadcast.
 //   tramp: ldr x17,=&g_wh_forced_inst ; ldr x16,[x17] ; cmp x16,x0 ; b.ne orig ; str xzr,[x17]
 //          save x0/x1/x30 ; mov x1,#0 ; blr OnRemoveListener ; restore
 //   orig:  stp x30,x21,[sp,#-0x20]! (displaced) ; ldr x16,=site+4 ; br x16

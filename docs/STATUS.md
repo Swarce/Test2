@@ -1232,3 +1232,15 @@ order) so the skin confirm sends utype 37. Server: store CommonRequests (charact
 monsters + their equip list, survival props, collect toggle) persisted and returned at login; bundle (39) blob per
 armor; buys 36–39 persist before replying. Includes embMATCH7b. Tests 317 / 311 pass / 6 skip.
 libcnrboot.so edfeda87…, libcnrsrv.so 9f4fc0c9…; split `cnr-b01embMATCH8-config.arm64_v8a.apk` signed bfa12fc0….
+
+**embMATCH8 DEVICE RESULT (2026-12-09):** purchases work (log 09_12-10-18: BuyCharacterItem, ActiveFlyEffect,
+EquipFlyEffect, ModifyEquippedCharacterItem all Success; `showall: applied 22/22`, `showall-group … 14/14 applied`),
+but after buying, the inventory list went empty: NRE in UIWrapContent.CacheScrollView ← WarehouseWindow.OnRefreshList_Weapon.
+
+**embMATCH8b (2026-12-09): expected; to be confirmed on a device.** Loader only (server = embMATCH8). Root cause (review
+wf_809b7dc8-2d7): stock Show/Hide do call OnAddListener/OnRemoveListener; the embINV forcehook adds a second copy of the
+26 WarehouseWindow listeners, and Hide removed only one, leaving a copy on the destroyed window. New
+`install_warehouse_unlisten` (WarehouseWindow::OnDisable 0x45510C0, first word a9be57fe) removes the forcehook's copy
+right after the stock removal. Breadcrumb `whunlisten: … removes the forced listeners`. Follow-up: drop the now-redundant
+forcehook once a device log shows OnEnable completing (handlers currently run twice while the inventory is open).
+libcnrboot.so 4ad5ad2d…; `cnr-b01embMATCH8b-config.arm64_v8a.apk`.
