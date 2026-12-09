@@ -1086,6 +1086,56 @@ static int install_warehouse_tips_guard(uintptr_t base) {
     return 1;
 }
 
+// embMATCH8b: balance the embINV forcehook. That hook force-calls WarehouseWindow::OnAddListener once per window
+// instance (26 EventCenter listeners), but nothing ever calls OnRemoveListener, so after the player leaves the
+// inventory every store-side broadcast (0x99B new tips, 0x5A6.. list refreshes) still reaches the hidden/destroyed
+// window: NREs in CheckWarehouseNewTips and UIWrapContent.CacheScrollView (device logs 09_12-09-26, 09_12-10-18) that
+// abort the next screen's list. OnAddListener 0x454F4A0 and OnRemoveListener 0x454FF0C cover the same 26 event ids
+// (verified), so on WarehouseWindow::OnDisable 0x45510C0 we remove exactly what we added, and clear
+// g_wh_forced_inst so the next OnEnable registers again.
+//   tramp: ldr x17,=&g_wh_forced_inst ; ldr x16,[x17] ; cmp x16,x0 ; b.ne orig ; str xzr,[x17]
+//          save x0/x1/x30 ; mov x1,#0 ; blr OnRemoveListener ; restore
+//   orig:  stp x30,x21,[sp,#-0x20]! (displaced) ; ldr x16,=site+4 ; br x16
+#define WH_ONDISABLE_RVA 0x45510C0ULL
+#define WH_ONREMOVE_RVA  0x454FF0CULL
+static int install_warehouse_unlisten(uintptr_t base) {
+    uintptr_t site = base + WH_ONDISABLE_RVA;
+    uint32_t w0 = 0;
+    if (read_word(site, &w0) != 0) return 0;
+    if (w0 != 0xA9BE57FEu) { LOGW("whunlisten: WarehouseWindow::OnDisable word %08x != a9be57fe; refused", w0); return -1; }
+    uint32_t *t = (uint32_t *)alloc_exec_b_range(site);
+    if (!t) { LOGW("whunlisten: no page within branch range; refused"); return -1; }
+    uint32_t bs = enc_b(site, (uintptr_t)t);
+    if (!bs) { LOGW("whunlisten: branch out of range; refused"); munmap(t, (size_t)sysconf(_SC_PAGESIZE)); return -1; }
+    static const uint32_t code[] = {
+        0x58000231u, // 0x00 ldr x17,#0x44  -> &g_wh_forced_inst
+        0xF9400230u, // 0x04 ldr x16,[x17]
+        0xEB00021Fu, // 0x08 cmp x16,x0
+        0x54000161u, // 0x0c b.ne #0x38      (not the instance we force-registered: stock path only)
+        0xF900023Fu, // 0x10 str xzr,[x17]   (the next OnEnable registers again)
+        0xD10083FFu, // 0x14 sub sp,sp,#0x20
+        0xA90007E0u, // 0x18 stp x0,x1,[sp]
+        0xF9000BFEu, // 0x1c str x30,[sp,#0x10]
+        0xD2800001u, // 0x20 mov x1,#0       (MethodInfo; x0 = this)
+        0x58000150u, // 0x24 ldr x16,#0x4c  -> OnRemoveListener
+        0xD63F0200u, // 0x28 blr x16
+        0xF9400BFEu, // 0x2c ldr x30,[sp,#0x10]
+        0xA94007E0u, // 0x30 ldp x0,x1,[sp]
+        0x910083FFu, // 0x34 add sp,sp,#0x20
+        0xA9BE57FEu, // 0x38 stp x30,x21,[sp,#-0x20]!  (displaced first word)
+        0x580000D0u, // 0x3c ldr x16,#0x54  -> site+4
+        0xD61F0200u, // 0x40 br x16
+    };
+    for (int i = 0; i < 17; i++) t[i] = code[i];
+    uintptr_t fi = (uintptr_t)&g_wh_forced_inst, rm = base + WH_ONREMOVE_RVA, back = site + 4;
+    memcpy(&t[17], &fi, 8); memcpy(&t[19], &rm, 8); memcpy(&t[21], &back, 8);
+    __builtin___clear_cache((char *)t, (char *)&t[23]);
+    int rc = write_word(site, bs);
+    if (rc != 0) { LOGW("whunlisten: site write failed (errno=%d)", -rc); munmap(t, (size_t)sysconf(_SC_PAGESIZE)); return -1; }
+    LOGI("whunlisten: WarehouseWindow::OnDisable removes the forced listeners @%p (tramp %p)", (void *)site, (void *)t);
+    return 1;
+}
+
 // embMATCH6: Tier 3 bot behaviour (peek state machine, LOS cover, last-seen search, strafe/backpedal legs) plus
 // the Tier 1/2 AI word patches. See ai_hooks.c and docs/design/ai-behaviour.md.
 #include "ai_hooks.c"
@@ -1106,11 +1156,12 @@ static void *gate_thread(void *_unused) {
     int tdone[N_TRACE_TARGETS]; memset(tdone, 0, sizeof(tdone));
     int fbdone = 0;
     int whdone = 0;
+    int wudone = 0;
     int aiw = 1, t3done = 0;
 #ifdef CNR_MINIMAL
     int left = N_GATE_PATCHES; // minimal: only the sign-in gate branch; no anti-cheat/ff_late stubs
 #else
-    int left = N_GATE_PATCHES + N_EARLY_STUBS + N_EARLY_WORD_PATCHES + N_TRACE_TARGETS + 1 + 1 + 2; // +1 spawn fallback, +1 warehouse tips guard, +2 AI words/T3 hooks
+    int left = N_GATE_PATCHES + N_EARLY_STUBS + N_EARLY_WORD_PATCHES + N_TRACE_TARGETS + 1 + 1 + 1 + 2; // +1 spawn fallback, +1 warehouse tips guard, +1 warehouse unlisten, +2 AI words/T3 hooks
 #endif
     for (int tick = 0; tick < 3000 && left > 0; tick++) { // poll every 10 ms, up to ~30 s
         for (int i = 0; i < N_GATE_PATCHES; i++) {
@@ -1154,6 +1205,7 @@ static void *gate_thread(void *_unused) {
         }
         if (!fbdone && install_spawn_fallback(g_il2cpp_base) != 0) { fbdone = 1; left--; }
         if (!whdone && install_warehouse_tips_guard(g_il2cpp_base) != 0) { whdone = 1; left--; }
+        if (!wudone && install_warehouse_unlisten(g_il2cpp_base) != 0) { wudone = 1; left--; }
         if (aiw && apply_ai_word_patches(g_il2cpp_base) == 0) { aiw = 0; left--; }
         if (!t3done && install_ai_hooks(g_il2cpp_base) != 0) { t3done = 1; left--; }
         // Entry-trace hooks go last in the tick, so a stub/word patch at the same site is already in place.
@@ -1193,6 +1245,7 @@ static void *gate_thread(void *_unused) {
         read_word(g_il2cpp_base + TRACE_TARGETS[i].rva, &w);
         LOGW("trace: %s NOT hooked: first word %08x, expected %08x", TRACE_TARGETS[i].name, w, TRACE_TARGETS[i].expect);
     }
+    if (!wudone) LOGW("whunlisten: NOT applied (WarehouseWindow::OnDisable not readable)");
     if (!whdone) LOGW("whguard: NOT applied (WarehouseWindow::CheckWarehouseNewTips not readable)");
     if (!fbdone) {
         uint32_t w = 0, wc = 0, w3 = 0;
