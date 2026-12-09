@@ -1223,3 +1223,12 @@ DESTROYED with its 0x99B listener still registered, so GameObject.SetActive on a
 WarehouseWindow::CheckWarehouseNewTips 0x4550EF4 (first word d100c3ff) → trampoline that returns when the window's
 m_CachedPtr (+0x10) is 0, else runs the original. Breadcrumb `whguard: … ignores a destroyed window`. The seven
 null-safe words stay. `cnr-b01embMATCH7b-config.arm64_v8a.apk`, server unchanged from embMATCH7.
+
+**embMATCH8 (2026-12-09): buy-all store — expected; to be confirmed on a device.** Design
+docs/design/store-buy-all.md (workflow wf_5f79bb85-146 research + verify; wf_caa287fa-7b4 implement + two reviews,
+6 findings fixed). Loader: InitPrice BUY unlock U1 (0x37D9A94 nop) covering every store family, limited weapon-skin
+and weapon-effect words, hidden characters, and a 14-word OnEvent_BuySkin body (all-or-nothing group, staged write
+order) so the skin confirm sends utype 37. Server: store CommonRequests (character items, fly effects, mutation
+monsters + their equip list, survival props, collect toggle) persisted and returned at login; bundle (39) blob per
+armor; buys 36–39 persist before replying. Includes embMATCH7b. Tests 317 / 311 pass / 6 skip.
+libcnrboot.so edfeda87…, libcnrsrv.so 9f4fc0c9…; split `cnr-b01embMATCH8-config.arm64_v8a.apk` signed bfa12fc0….
