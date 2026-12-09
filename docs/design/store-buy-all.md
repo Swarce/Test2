@@ -1,8 +1,11 @@
 # Store "buy all": skins, BP-only and limited items (task 17)
 
-Goal: every store item can be bought offline with the in-game currency, including skins (whose confirm window did
-nothing), battle-pass-only and event-limited items (which showed GO-GET instead of BUY). No real payment is involved;
-the embedded server ignores the price. Everything below is **expected; to be confirmed on a device**.
+Goal: every not-owned store item whose cell has no tip text can be bought offline with the in-game currency,
+including skins (whose confirm window did nothing), battle-pass-only and event-limited items (which showed GO-GET
+instead of BUY). Exceptions: monster items flagged by an activity keep their tip and stay locked, and the families
+with no store path (icon frames, chat bubbles, sprays, inlay cards, background frames, honor medals, homeland items,
+monster skins) and texture packages are not covered. No real payment is involved; the embedded server ignores the
+price. Everything below is **expected; to be confirmed on a device**.
 
 Two halves, which must ship together (the loader makes BUY visible; without the server half, the new CommonRequest
 buys would hang on the spinner until timeout):
@@ -87,8 +90,11 @@ branch) was written for that entry.
 
 - Every touched method begins with an IFix check; a loaded hotfix would bypass the patches. None is expected offline.
 - The skin confirm window shows price and currency but no name, and keeps the previous icon (cosmetic).
-- A custom (non-system) skin reaching `OnEvent_BuySkin` would throw on the null `systemSkinProps`. The store lists only
-  system skins.
+- The new `OnEvent_BuySkin` body reads `systemSkinProps` (+0x18) and then +0x28/+0x2C inline, without the custom-skin
+  branch and null check that `SkinItemInfo::get_PurchaseType`/`get_Price` have. A custom (non-system) skin, or any skin
+  with null props, reaching it would fault natively (SIGSEGV at address 0x28) and kill the game; it would **not**
+  raise a managed exception. The store lists only system skins, so this is not expected to be reachable (inferred).
+  Making it safe would mean calling the two getters, which needs a larger frame (a re-laid-out body).
 - U1 shows BUY on every not-owned item with empty tips, including fly effects, monsters and survival props; their buys
   need the server half. Flagged monster items keep a non-empty tip and stay locked (not widened on purpose).
 - W3 lets a weapon skin be bought without owning the weapon; it can still only be equipped once the weapon is owned.
@@ -106,5 +112,9 @@ branch) was written for that entry.
    -> `reqActiveSystemWeaponSkin`.
 5. Fly effect BP: BUY -> `ActiveFlyEffectRequest` then `EquipFlyEffectRequest`. Glider / dive / guard / strategy tool
    limited: BUY -> `UnlockOrUpgradeSurvivalPropsRequest`.
-6. Weapon effect limited (WeaponConfigurate and the sound panel): BUY -> `reqBuyWeaponEffect`.
-7. Relog: everything above still Owned; no `(unhandled)` lines for the new methods.
+6. Monster item with an empty tip (fresh account, at most 3 equipped): BUY -> `BuyMutationMonsterRequest(itemId=..) ->
+   Success +owned`, then `ModifyEquippedMutationMonsterRequest(itemIds=[..]) -> Success`; the loading overlay closes
+   at once (no ~31 s wait). Flagged monster items still show their tip and no BUY.
+7. Weapon effect limited (WeaponConfigurate and the sound panel): BUY -> `reqBuyWeaponEffect`.
+8. Relog: everything above still Owned (and the monster still equipped); no `(unhandled)` lines for any of the
+   methods above.

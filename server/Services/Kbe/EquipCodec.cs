@@ -47,6 +47,7 @@ public static class EquipCodec
     private const int FEqSkins = 3;       // EquippedList (equipped character skin)
     private const int FEqChatBubbleId = 6; // int32 chatBubbleId (written only when non-zero, proto3)
     private const int FEqFlyEffectId = 7;  // uint32 flyEffectId (written only when non-zero)
+    private const int FEqMutationMonsterIds = 8; // repeated uint32 mutationMonsterIds (packed; written only when non-empty)
     private const int FEqCharacterItemId = 9; // uint32 characterItemId (written only when non-zero)
 
     /// <summary>EquippedList{ repeated EquippedItem{ id, isSystem } equippeds=1 }. The payload of
@@ -76,8 +77,10 @@ public static class EquipCodec
     /// <param name="chatBubbleId">EquippedData.chatBubbleId (field 6), the equipped chat bubble; 0 = none (omitted).</param>
     /// <param name="flyEffectId">EquippedData.flyEffectId (field 7), the equipped fly effect; 0 = none (omitted).</param>
     /// <param name="characterItemId">EquippedData.characterItemId (field 9), the equipped character item; 0 = none (omitted).</param>
+    /// <param name="mutationMonsterIds">EquippedData.mutationMonsterIds (field 8, packed), the equipped monster items;
+    /// null or empty = none (omitted).</param>
     public static byte[] EquippedData(uint weaponLimitNum, IReadOnlyCollection<EquippedWeapon> weapons, int chatBubbleId = 0,
-                                      uint flyEffectId = 0, uint characterItemId = 0)
+                                      uint flyEffectId = 0, uint characterItemId = 0, IReadOnlyList<uint>? mutationMonsterIds = null)
     {
         var eq = new ProtoWriter();
         eq.VarintField(FEqLimit, weaponLimitNum);
@@ -85,6 +88,7 @@ public static class EquipCodec
         eq.LenField(FEqSkins, Array.Empty<byte>());
         if (chatBubbleId != 0) eq.VarintField(FEqChatBubbleId, unchecked((ulong)(long)chatBubbleId)); // int32: sign-extended varint
         eq.OptVarint(FEqFlyEffectId, flyEffectId);
+        if (mutationMonsterIds != null) eq.PackedUInt32(FEqMutationMonsterIds, mutationMonsterIds); // nothing when empty
         eq.OptVarint(FEqCharacterItemId, characterItemId);
         return eq.ToArray();
     }

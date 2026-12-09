@@ -119,6 +119,9 @@ public sealed class LocalAccount
     // (EquipFlyEffectRequest; EquippedData.flyEffectId, field 7). 0 = none (omitted at login).
     public uint CharacterItemId { get; set; }
     public uint FlyEffectId { get; set; }
+    // Equipped mutation-monster items (ModifyEquippedMutationMonsterRequest.itemIds, the whole list each time;
+    // EquippedData.mutationMonsterIds, field 8, packed). Empty = none (omitted at login).
+    public List<uint> EquippedMutationMonsters { get; set; } = [];
 
     // A MemberwiseClone is shallow, so the lists would be shared with the stored instance; clone them too so a
     // snapshot handed outside the lock cannot mutate (or be mutated by) the live account.
@@ -155,6 +158,7 @@ public sealed class LocalAccount
         c.SurvivalGliders = [.. SurvivalGliders];
         c.SurvivalDiveEffects = [.. SurvivalDiveEffects];
         c.SurvivalStrategyTools = new Dictionary<uint, uint>(SurvivalStrategyTools);
+        c.EquippedMutationMonsters = [.. EquippedMutationMonsters];
         return c;
     }
 }
@@ -492,6 +496,17 @@ public sealed class AccountStore
     /// for an unknown account id.</summary>
     public bool SetEquippedFlyEffect(ulong accountId, uint effectId)
         => MutateIf(accountId, a => { if (a.FlyEffectId == effectId) return false; a.FlyEffectId = effectId; return true; });
+
+    /// <summary>Replace the equipped mutation-monster list (EquippedData.mutationMonsterIds; empty = none) with
+    /// <paramref name="itemIds"/>, in the client's order, persisting immediately. Returns false only for an unknown account
+    /// id. Ownership is not checked (the client sends ids it owns).</summary>
+    public bool SetEquippedMutationMonsters(ulong accountId, IReadOnlyList<uint> itemIds)
+        => MutateIf(accountId, a =>
+        {
+            if (a.EquippedMutationMonsters.SequenceEqual(itemIds)) return false;
+            a.EquippedMutationMonsters = [.. itemIds];
+            return true;
+        });
 
     /// <summary>Clear loadout slot <paramref name="slot"/>. Returns true if a weapon was removed.</summary>
     public bool ClearEquippedWeapon(ulong accountId, int slot)

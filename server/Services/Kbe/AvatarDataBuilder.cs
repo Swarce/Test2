@@ -142,8 +142,10 @@ public static class AvatarDataBuilder
         // written, empty when there is nothing equipped (see EquipCodec.EquippedData: the client crashes on a null
         // list). The equipped loadout survives relogin (slot = list position; isSystem preserved).
         // EquippedData.chatBubbleId (field 6) carries the equipped chat bubble when there is one.
-        // EquippedData.flyEffectId (7) / characterItemId (9) carry the equipped fly effect / character item when set.
-        w.LenField(FEquippeds, EquipCodec.EquippedData(WeaponLimit(a), a.EquippedWeapons, a.ChatBubbleId, a.FlyEffectId, a.CharacterItemId));
+        // EquippedData.flyEffectId (7) / mutationMonsterIds (8) / characterItemId (9) carry the equipped fly effect /
+        // monster items / character item when set.
+        w.LenField(FEquippeds, EquipCodec.EquippedData(WeaponLimit(a), a.EquippedWeapons, a.ChatBubbleId, a.FlyEffectId, a.CharacterItemId,
+            a.EquippedMutationMonsters));
 
         // field 7: texturePkgs (packed uint32)
         w.PackedUInt32(FTexturePkgs, a.TexturePkgs);

@@ -34,6 +34,8 @@ public sealed class StoreCommonTests
           "080110011a4b0a45" + TypePrefixHex + "4571756970466c79456666656374526573706f6e736512020801" },
         { StoreCommonHandlers.BuyMutationMonsterResponseType, 73,
           "080110011a4f0a49" + TypePrefixHex + "4275794d75746174696f6e4d6f6e73746572526573706f6e736512020801" },
+        { StoreCommonHandlers.ModifyEquippedMutationMonsterResponseType, 84,
+          "080110011a5a0a54" + TypePrefixHex + "4d6f6469667945717569707065644d75746174696f6e4d6f6e73746572526573706f6e736512020801" },
         { StoreCommonHandlers.UnlockOrUpgradeSurvivalPropsResponseType, 83,
           "080110011a590a53" + TypePrefixHex + "556e6c6f636b4f7255706772616465537572766976616c50726f7073526573706f6e736512020801" },
         { StoreCommonHandlers.UpdateCollectItemResponseType, 72,
@@ -52,7 +54,8 @@ public sealed class StoreCommonTests
     public void Every_handled_method_has_its_response_type()
     {
         foreach (var m in new[] { "BuyCharacterItem", "ModifyEquippedCharacterItem", "ActiveFlyEffect", "EquipFlyEffect",
-                                  "BuyMutationMonster", "UnlockOrUpgradeSurvivalProps", "UpdateCollectItem" })
+                                  "BuyMutationMonster", "ModifyEquippedMutationMonster", "UnlockOrUpgradeSurvivalProps",
+                                  "UpdateCollectItem" })
             Assert.True(StoreCommonHandlers.Handles(m + "Request"));
         Assert.False(StoreCommonHandlers.Handles("UpdateEquippedWeapons_2_Request"));
         Assert.False(StoreCommonHandlers.Handles("BuyCharacterItemResponse"));
@@ -101,6 +104,25 @@ public sealed class StoreCommonTests
         Assert.Equal(new Dictionary<uint, uint> { [5] = 1, [9] = 2 }, a.SurvivalStrategyTools);
         Assert.Equal("1a00320a080812001a003845484b" + TestData.UgcSeed +
                      "aa010145ba010103c201014bd201190a060805120208010a060809120208021a01022201122a0104", Hex(AvatarDataBuilder.Build(a)));
+    }
+
+    [Fact]
+    public void Monster_equip_list_is_stored_packed_or_unpacked_and_comes_back_in_EquippedData()
+    {
+        // The store follows a monster buy with ModifyEquippedMutationMonsterRequest{itemIds=1 repeated uint32}; the
+        // overlay it raises closes only on this reply.
+        var (store, id, h, dir) = New();
+        string t = StoreCommonHandlers.ModifyEquippedMutationMonsterResponseType;
+        Assert.Equal(t, h.Handle(id, "ModifyEquippedMutationMonsterRequest", B("0a020305")));   // packed [3,5]
+        Assert.Equal([3u, 5u], new AccountStore(dir, new SystemClock()).Get(id)!.EquippedMutationMonsters);
+        Assert.Equal("1a00320a080812001a0042020305" + TestData.UgcSeed, Hex(AvatarDataBuilder.Build(store.Get(id)!)));
+        Assert.Equal(t, h.Handle(id, "ModifyEquippedMutationMonsterRequest", B("08050803")));   // unpacked [5,3]: replaces
+        Assert.Equal([5u, 3u], store.Get(id)!.EquippedMutationMonsters);
+        Assert.Equal(t, h.Handle(id, "ModifyEquippedMutationMonsterRequest", []));             // empty list: none equipped
+        Assert.Empty(store.Get(id)!.EquippedMutationMonsters);
+        Assert.Equal("1a003206080812001a00" + TestData.UgcSeed, Hex(AvatarDataBuilder.Build(store.Get(id)!)));
+        Assert.Null(h.Handle(id, "ModifyEquippedMutationMonsterRequest", B("0a0283")));        // truncated packed varint
+        Assert.Empty(store.Get(id)!.EquippedMutationMonsters);
     }
 
     [Fact]
@@ -170,12 +192,14 @@ public sealed class StoreCommonTests
         {
             a.CharacterItems.Add(1); a.FlyEffects.Add(2); a.MutationMonsterItems.Add(3); a.SurvivalGuards.Add(4);
             a.SurvivalGliders.Add(5); a.SurvivalDiveEffects.Add(6); a.SurvivalStrategyTools[7] = 1;
+            a.EquippedMutationMonsters.Add(8);
         });
         var snap = store.Get(id)!;
         store.Mutate(id, a =>
         {
             a.CharacterItems.Add(11); a.FlyEffects.Add(12); a.MutationMonsterItems.Add(13); a.SurvivalGuards.Add(14);
             a.SurvivalGliders.Add(15); a.SurvivalDiveEffects.Add(16); a.SurvivalStrategyTools[7] = 2; a.SurvivalStrategyTools[17] = 1;
+            a.EquippedMutationMonsters.Add(18);
         });
         Assert.Equal([1u], snap.CharacterItems);
         Assert.Equal([2u], snap.FlyEffects);
@@ -184,6 +208,7 @@ public sealed class StoreCommonTests
         Assert.Equal([5u], snap.SurvivalGliders);
         Assert.Equal([6u], snap.SurvivalDiveEffects);
         Assert.Equal(new Dictionary<uint, uint> { [7] = 1 }, snap.SurvivalStrategyTools);
+        Assert.Equal([8u], snap.EquippedMutationMonsters);
         snap.CharacterItems.Clear(); snap.SurvivalStrategyTools.Clear();      // and the other way round
         Assert.Equal([1u, 11u], store.Get(id)!.CharacterItems);
         Assert.Equal(2, store.Get(id)!.SurvivalStrategyTools.Count);
@@ -216,6 +241,7 @@ public sealed class StoreCommonTests
         Assert.Empty(a.SurvivalDiveEffects);
         Assert.Empty(a.SurvivalStrategyTools);
         Assert.Equal((0u, 0u), (a.CharacterItemId, a.FlyEffectId));
+        Assert.Empty(a.EquippedMutationMonsters);
         // Exactly the bytes this account had before the new fields existed (empty-account golden + systemSkins [4]).
         Assert.Equal("1201041a003206080812001a00" + TestData.UgcSeed, Hex(AvatarDataBuilder.Build(a)));
     }
@@ -247,6 +273,10 @@ public sealed class StoreCommonTests
     {
         Assert.Equal("080812001a003845484b", Hex(EquipCodec.EquippedData(8, [], 0, 69, 75)));
         Assert.Equal("080812001a0030033845", Hex(EquipCodec.EquippedData(8, [], 3, 69)));
+        // mutationMonsterIds (8, packed) sits between 7 and 9; an empty list writes nothing.
+        Assert.Equal("080812001a003845420103484b", Hex(EquipCodec.EquippedData(8, [], 0, 69, 75, [3])));
+        Assert.Equal("080812001a0042020305", Hex(EquipCodec.EquippedData(8, [], 0, 0, 0, [3, 5])));
+        Assert.Equal("080812001a00", Hex(EquipCodec.EquippedData(8, [], 0, 0, 0, [])));
         // The defaults keep the old bytes.
         Assert.Equal("080812001a00", Hex(EquipCodec.EquippedData(8, [])));
         Assert.Equal("080812001a00", Hex(EquipCodec.EquippedData(8, [], 0, 0, 0)));

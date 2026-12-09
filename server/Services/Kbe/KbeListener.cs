@@ -608,8 +608,9 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                                 level = Math.Max(acc.WeaponLevels.GetValueOrDefault(itemId), lv > 0 ? (uint)lv : 0u);
                                 if (level > 0) acc.WeaponLevels[itemId] = level;
                             });
-                            await SendResult(conn, s, eid, AvatarDef.Res.BuySystemWeaponResult, BuySystemWeaponArgs(ok, itemId, level));
+                            // Persist before replying: a client that relogs as soon as it reads the reply must see the grant.
                             bool added = _store.AddOwned(conn.AccountId, OwnedKind.SystemWeapon, itemId);
+                            await SendResult(conn, s, eid, AvatarDef.Res.BuySystemWeaponResult, BuySystemWeaponArgs(ok, itemId, level));
                             Log.Info("kbe", $"<- reqBuySystemWeapon(weaponId={itemId}, lv={lv}) -> result=200 lv={level} granted{(added ? " +owned" : "")}");
                             break;
                         }
@@ -617,8 +618,8 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                         {
                             uint itemId = r.U32();
                             var a = new KbeWriter(); a.I32(ok); a.U32(itemId);
+                            bool added = _store.AddOwned(conn.AccountId, OwnedKind.SystemSkin, itemId); // persist, then reply
                             await SendResult(conn, s, eid, AvatarDef.Res.BuySystemSkinResult, a);
-                            bool added = _store.AddOwned(conn.AccountId, OwnedKind.SystemSkin, itemId);
                             Log.Info("kbe", $"<- reqBuySystemSkin(skinId={itemId}) -> result=200 granted{(added ? " +owned" : "")}");
                             break;
                         }
@@ -626,8 +627,8 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                         {
                             uint itemId = r.U32();
                             var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.Blob(Array.Empty<byte>());
+                            bool added = _store.AddOwned(conn.AccountId, OwnedKind.SystemArmor, itemId); // persist, then reply
                             await SendResult(conn, s, eid, AvatarDef.Res.BuySystemArmorResult, a);
-                            bool added = _store.AddOwned(conn.AccountId, OwnedKind.SystemArmor, itemId);
                             Log.Info("kbe", $"<- reqBuySystemArmor(armorId={itemId}) -> result=200 granted{(added ? " +owned" : "")}");
                             break;
                         }
@@ -640,8 +641,8 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                             // blobs[i] for each armor (0x3D66B98), so an empty BLOB_LIST threw for any bundle with an
                             // armor. An empty blob is an empty SystemArmorExtraData, as reqBuySystemArmor (alias 14) sends.
                             a.BlobList(GroupArmorBlobs(l3));
-                            await SendResult(conn, s, eid, AvatarDef.Res.BuySystemItemGroupResult, a);
-                            // The four lists are the item ids granted, by category. The client handler
+                            // Persist before replying (as StoreCommonHandlers does): a relogin right after the reply
+                            // must already see the grant. The four lists are the item ids granted, by category. The client handler
                             // (onBuySystemItemGroupResult) builds a WeaponExtraData from the first list and runs
                             // UpdateSystemArmorCache for an armor list; the four AvatarData id-collections are
                             // weapons/skins/armors/weaponSkins, so we persist L1..L4 in that order. The order is verified:
@@ -651,6 +652,7 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                             foreach (var gid in l2) _store.AddOwned(conn.AccountId, OwnedKind.SystemSkin, gid);
                             foreach (var gid in l3) _store.AddOwned(conn.AccountId, OwnedKind.SystemArmor, gid);
                             foreach (var gid in l4) _store.AddOwned(conn.AccountId, OwnedKind.SystemWeaponSkin, gid);
+                            await SendResult(conn, s, eid, AvatarDef.Res.BuySystemItemGroupResult, a);
                             Log.Info("kbe", $"<- reqBuySystemItemGroup({l1.Length},{l2.Length},{l3.Length},{l4.Length}) -> result=200 granted +owned");
                             break;
                         }

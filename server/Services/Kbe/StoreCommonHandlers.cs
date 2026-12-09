@@ -5,11 +5,12 @@ namespace Cnr.Services.Kbe;
 
 /// <summary>
 /// The store CommonRequests (reqCommonRequest, utype 126 -&gt; onCommonResponse, alias 21) for the item families the KBE
-/// buy methods do not cover: character items, fly effects, mutation-monster items and the four survival props, plus the
-/// collect toggle. Every reply is <c>CommonResponse{CallId, ErrorCode=Success 1, Any{type_url, value=08 01}}</c>: the
+/// buy methods do not cover: character items, fly effects, mutation-monster items (buy, then the equip the store sends
+/// right after it) and the four survival props, plus the collect toggle. Every reply is <c>CommonResponse{CallId, ErrorCode=Success 1, Any{type_url, value=08 01}}</c>: the
 /// response's field 1 (code, or isSuccess for UpdateCollectItemResponse) = 1 = Success. The client records the purchase
-/// in-session from its own CommonResponse callback (NewUserDataPrefs b__137_57 for character items, b__137_11 for fly
-/// effects; the monster and survival callbacks are inferred) and reloads ownership at login from the AvatarData fields
+/// in-session from its own CommonResponse callback (NewUserDataPrefs b__137_57 for character items, verified; b__137_11
+/// for fly effects, inferred: its body adds to flyEffects but its request/response slot mapping is not verified; the
+/// monster and survival callbacks are inferred) and reloads ownership at login from the AvatarData fields
 /// AvatarDataBuilder writes from the persisted lists. Request and response shapes, the type_url package and the
 /// Success values were read from the client (descriptor literal and skeletons); behaviour is expected, to be confirmed
 /// on a device. The price is ignored (offline, nothing is charged).
@@ -21,6 +22,7 @@ public sealed class StoreCommonHandlers(AccountStore store)
     public const string ActiveFlyEffectResponseType = EquipCodec.TypeUrlPrefix + "ActiveFlyEffectResponse";
     public const string EquipFlyEffectResponseType = EquipCodec.TypeUrlPrefix + "EquipFlyEffectResponse";
     public const string BuyMutationMonsterResponseType = EquipCodec.TypeUrlPrefix + "BuyMutationMonsterResponse";
+    public const string ModifyEquippedMutationMonsterResponseType = EquipCodec.TypeUrlPrefix + "ModifyEquippedMutationMonsterResponse";
     public const string UnlockOrUpgradeSurvivalPropsResponseType = EquipCodec.TypeUrlPrefix + "UnlockOrUpgradeSurvivalPropsResponse";
     public const string UpdateCollectItemResponseType = EquipCodec.TypeUrlPrefix + "UpdateCollectItemResponse";
 
@@ -29,7 +31,7 @@ public sealed class StoreCommonHandlers(AccountStore store)
 
     /// <summary>True for the CommonRequest methods this class answers.</summary>
     public static bool Handles(string method) => method is "BuyCharacterItemRequest" or "ModifyEquippedCharacterItemRequest"
-        or "ActiveFlyEffectRequest" or "EquipFlyEffectRequest" or "BuyMutationMonsterRequest"
+        or "ActiveFlyEffectRequest" or "EquipFlyEffectRequest" or "BuyMutationMonsterRequest" or "ModifyEquippedMutationMonsterRequest"
         or "UnlockOrUpgradeSurvivalPropsRequest" or "UpdateCollectItemRequest";
 
     /// <summary>
@@ -40,12 +42,24 @@ public sealed class StoreCommonHandlers(AccountStore store)
     public string? Handle(ulong accountId, string method, byte[] anyValue)
     {
         var f = new ulong[5]; // fields 1..4 (varint) of the request; index 0 unused
+        // ModifyEquippedMutationMonsterRequest.itemIds (field 1, repeated uint32): packed (proto3 default) or unpacked.
+        bool listField1 = method == "ModifyEquippedMutationMonsterRequest";
+        var ids = new List<uint>();
         try
         {
             var pr = new ProtoReader(anyValue);
             while (pr.ReadTag(out int field, out int wire))
             {
-                if (field is >= 1 and <= 4 && wire == 0) f[field] = pr.Varint();
+                if (listField1 && field == 1 && wire == 2)
+                {
+                    var packed = new ProtoReader(pr.Bytes());
+                    while (!packed.End) ids.Add((uint)packed.Varint());
+                }
+                else if (field is >= 1 and <= 4 && wire == 0)
+                {
+                    f[field] = pr.Varint();
+                    if (listField1 && field == 1) ids.Add((uint)f[1]);
+                }
                 else pr.Skip(wire);
             }
         }
@@ -87,6 +101,17 @@ public sealed class StoreCommonHandlers(AccountStore store)
                 bool added = store.AddOwned(accountId, OwnedKind.MutationMonster, id);
                 Log.Info("kbe", $"<- BuyMutationMonsterRequest(itemId={id}) -> Success{(added ? " +owned" : "")}");
                 return BuyMutationMonsterResponseType;
+            }
+            case "ModifyEquippedMutationMonsterRequest":
+            {
+                // The store sends this right after a successful BuyMutationMonsterRequest (StoreBuyConfirmWindow
+                // <BuyMonsterItem>b__37_0: the equipped list plus the new item while it holds at most 3) behind a
+                // RequestServerResultCtrl overlay that only its callback (b__37_1) closes; the warehouse sends it too.
+                // The reply's code (field 1) = Success 1 makes the callback raise its success event. The list replaces the
+                // stored one.
+                store.SetEquippedMutationMonsters(accountId, ids);
+                Log.Info("kbe", $"<- ModifyEquippedMutationMonsterRequest(itemIds=[{string.Join(",", ids)}]) -> Success");
+                return ModifyEquippedMutationMonsterResponseType;
             }
             case "UnlockOrUpgradeSurvivalPropsRequest":
             {

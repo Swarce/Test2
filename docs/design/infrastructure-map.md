@@ -158,17 +158,21 @@ families the KBE buy methods do not cover go through `reqCommonRequest`(126) and
 with `CommonResponse{CallId, ErrorCode=1, Any{type.googleapis.com/riovox.protocol.kbe.client.<Name>Response, 08 01}}`
 (code/isSuccess = 1 Success), after the state is persisted: `BuyCharacterItemRequest` (+owned),
 `ModifyEquippedCharacterItemRequest` (equipped id), `ActiveFlyEffectRequest` (+owned), `EquipFlyEffectRequest` (equipped
-id), `BuyMutationMonsterRequest` (+owned), `UnlockOrUpgradeSurvivalPropsRequest` (propsType 59 strategy tool: level + 1,
+id), `BuyMutationMonsterRequest` (+owned), `ModifyEquippedMutationMonsterRequest` (equipped list replaced; the store sends it
+right after a monster buy behind a loading overlay that only its reply closes, and the warehouse sends it too),
+`UnlockOrUpgradeSurvivalPropsRequest` (propsType 59 strategy tool: level + 1,
 starting at 1, never down; 62 guard / 63 glider / 64 dive effect: +owned; any other propsType: answered, not stored) and
 `UpdateCollectItemRequest` (answered, not stored: the client keeps the collect toggle itself). A malformed request body
 gets no reply. The price is ignored. Login: `AvatarData.flyEffects` (21), `mutationMonsterItems` (23), `characterItems`
 (24), `survivalModeProps` (26: strategyTools map ascending, guards 3, gliders 4, diveEffects 5) and
-`EquippedData.flyEffectId` (7) / `characterItemId` (9), each written only when non-empty / non-zero, so an account
+`EquippedData.flyEffectId` (7) / `mutationMonsterIds` (8, packed) / `characterItemId` (9), each written only when non-empty / non-zero, so an account
 without these items logs in with byte-identical AvatarData. In-session ownership relies on the client's own
-CommonResponse callbacks (V for character items and fly effects, inferred for monsters and survival props); the alias 1
+CommonResponse callbacks (verified for character items; inferred for fly effects (the b__137_11 request/response slot
+mapping), monsters and survival props); the alias 1
 `notifyReceiveReward` push that could force it is **not** sent (not verified). `reqBuySystemItemGroup` (39) now answers
 alias 15 with one empty `SystemArmorExtraData` blob per armor id (the client indexes `blobs[i]` per armor; the old empty
-BLOB_LIST threw for any bundle with an armor). The client half (BUY shown for BP-only / limited items, the skin confirm
+BLOB_LIST threw for any bundle with an armor). The KBE buys (utype 36/37/38/39) now persist the grant **before**
+sending their result, as the CommonRequest handlers do, so a relogin right after the reply already sees it. The client half (BUY shown for BP-only / limited items, the skin confirm
 body) is the loader's; see [store-buy-all.md](store-buy-all.md).
 
 Rest of the table (Wave 6) — **handled, table-driven** in `AvatarStoreHandlers` (one row per utype: request args, reply
