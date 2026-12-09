@@ -18,6 +18,8 @@ usage: scripts/build.sh <command>
   install     adb install-multiple ./deliver/*.apk, then forward the server ports (adb reverse)
   reverse     only forward the server ports to a connected phone (adb reverse)
   research    run tools/research end to end (needs CNR_XAPK, CNR_CPP2IL, Python deps)
+  navgen      dev CLI of the bot navmesh generator: navgen report|assets|tiles [options] (needs CNR_XAPK;
+              writes only under build/nav; see docs/design/navmesh.md)
   content     copy build/research/endpoints.json next to the server
   publish     self-contained cnr-server and cnr-patch for linux-x64, win-x64, osx-arm64 in build/publish
   all         build + test
@@ -26,11 +28,18 @@ USAGE
 
 build() {
   dotnet build Cnr.slnx -c "$CONFIG" -nologo -v:q
-  # Verify the native loader's arm64 stub encoding (host self-test; no NDK needed). The arm64
+  # Verify the native loader's arm64 stub encoding and map selection (host self-tests; no NDK needed). The arm64
   # libcnrboot.so itself is built by hosts/embedded/native/build-boot.sh with CNR_NDK set.
   if command -v cc >/dev/null 2>&1; then
     local t; t="$(mktemp -d)"
     cc hosts/embedded/native/boot_selftest.c -o "$t/boot_selftest" && "$t/boot_selftest"
+    # offline-match map selection: pools, picker, guard, nav-ready marker (mapsel_pure.h / mapsel_apk.h), and on
+    # Linux the device handlers of mapsel.c against fake il2cpp objects (process_vm_readv is Linux-only)
+    cc -O2 -Wall -Wextra -Werror hosts/embedded/native/mapsel_selftest.c -o "$t/mapsel_selftest" && "$t/mapsel_selftest" "$t"
+    if [[ "$(uname -s)" == Linux ]]; then
+      cc -O2 -Wall -Wextra -Werror hosts/embedded/native/mapsel_hosttest.c -o "$t/mapsel_hosttest" &&
+        { "$t/mapsel_hosttest" >"$t/mapsel_hosttest.log" || { cat "$t/mapsel_hosttest.log"; exit 1; }; } && tail -n 1 "$t/mapsel_hosttest.log"
+    fi
     rm -rf "$t"
   fi
 }
@@ -80,6 +89,12 @@ install() {
 
 research() { "$PY" tools/research/cnr-research all; }
 
+navgen() {
+  : "${CNR_XAPK:?set CNR_XAPK to your copy of the game}"
+  build
+  dotnet "tools/navgen/Cnr.NavGen.Cli/bin/$CONFIG/net10.0/cnr-navgen.dll" "$@"
+}
+
 publish() {
   for rid in linux-x64 win-x64 osx-arm64; do
     for proj in hosts/standalone/Cnr.Standalone.csproj patcher/Cnr.Patcher.csproj; do
@@ -100,6 +115,7 @@ case "$cmd" in
   install) install ;;
   reverse) reverse ;;
   research) research ;;
+  navgen) navgen "$@" ;;
   content) content ;;
   publish) publish ;;
   all) build && run_tests ;;

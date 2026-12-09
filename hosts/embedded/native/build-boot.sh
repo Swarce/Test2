@@ -3,8 +3,10 @@
 #
 #   CNR_NDK=/path/to/android-ndk-r27c ./build-boot.sh [out_dir]
 #
-# The host self-tests always run (no NDK needed) and fail the build if the stub encoding or the platform-free AI
-# helpers (ai_pure.h: profile assignment, quaternion math) are wrong.
+# The host self-tests always run (no NDK needed) and fail the build if the stub encoding, the platform-free AI
+# helpers (ai_pure.h: profile assignment, quaternion math) or the map selection rules (mapsel_pure.h: pools, picker,
+# guard, nav-ready marker; mapsel_apk.h: the APK reader) are wrong. CNR_MAPSEL_APK=<a patched base.apk of your own
+# copy> additionally reports what the loader would read from it (read only).
 # With CNR_NDK set, cross-compiles boot.c to an arm64 libcnrboot.so into out_dir (default ./out).
 # No game files are involved; the output .so is our own code and is delivered to the player privately.
 set -euo pipefail
@@ -19,6 +21,14 @@ cc "$here/boot_selftest.c" -o "$out/boot_selftest"
 echo "== host self-test (ai_pure.h: profiles, angles, quaternions) =="
 cc -O2 -Wall -Wextra -Werror "$here/ai_selftest.c" -o "$out/ai_selftest" -lm
 "$out/ai_selftest"
+
+echo "== host self-test (mapsel_pure.h / mapsel_apk.h: map pools, picker, guard, nav-ready marker) =="
+cc -O2 -Wall -Wextra -Werror "$here/mapsel_selftest.c" -o "$out/mapsel_selftest"
+"$out/mapsel_selftest" "$out" ${CNR_MAPSEL_APK:+"$CNR_MAPSEL_APK"}
+echo "== host test (mapsel.c handlers on fake il2cpp objects) =="
+cc -O2 -Wall -Wextra -Werror "$here/mapsel_hosttest.c" -o "$out/mapsel_hosttest"
+"$out/mapsel_hosttest" >"$out/mapsel_hosttest.log" || { cat "$out/mapsel_hosttest.log"; exit 1; }
+tail -n 1 "$out/mapsel_hosttest.log"
 
 if [[ -z "${CNR_NDK:-}" ]]; then
   echo "CNR_NDK not set; skipping arm64 libcnrboot.so (self-test only)."

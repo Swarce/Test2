@@ -14,6 +14,12 @@ public sealed class PatchOptions
     public string OutDir { get; set; } = "deliver";
     public string KeyDir { get; set; } = Signer.DefaultKeyDir();
     public bool Sign { get; set; } = true;
+    /// <summary>Generate and add the bot navigation assets for every system map (off: <c>--no-nav</c>).</summary>
+    public bool NavAssets { get; set; } = true;
+    /// <summary>Re-point the stock nav keys (maps 1, 33) to the generated assets (<c>--nav-regen-stock</c>).</summary>
+    public bool NavRegenerateStock { get; set; }
+    /// <summary>Device-test option: deliver only these maps (all are still generated and validated).</summary>
+    public IReadOnlySet<int>? NavMaps { get; set; }
 }
 
 public sealed class PatchFailedException(string message) : Exception(message);
@@ -33,6 +39,7 @@ public sealed class ApkPatcher(PatchOptions options, Action<string> log)
 
     private readonly StringBuilder report = new();
     private bool packConfigRewritten;
+    private NavAssets.Output? nav;
 
     private void Note(string line)
     {
@@ -208,6 +215,14 @@ public sealed class ApkPatcher(PatchOptions options, Action<string> log)
             }
         }
 
+        // Bot navigation assets for every system map (all or nothing).
+        if (options.NavAssets)
+        {
+            nav = NavAssets.Run(reader, options, Note);
+            replacements[Cnr.NavGen.GameAssets.CatalogJson] = nav.Result.Catalog;
+        }
+        else Note("nav: SKIPPED on request (--no-nav); bots stay limited to the stock maps 1 and 33");
+
         using var writer = new ZipWriter(new FileStream(output, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 1 << 16));
         var stripped = 0;
         foreach (var e in reader.Entries)
@@ -225,8 +240,15 @@ public sealed class ApkPatcher(PatchOptions options, Action<string> log)
             writer.Add(FastFollowMerger.BundleDir + b.Name + ".bundle", data, ZipMethod.Stored);
             added += data.Length;
         }
+        if (nav is not null)
+        {
+            FastFollowMerger.CheckBundle(nav.Result.FileName, nav.Result.Bundle);
+            writer.Add(nav.Result.BundlePath, nav.Result.Bundle, ZipMethod.Stored);
+            writer.Add(Cnr.NavGen.NavReadyMarker.Path, nav.Marker, ZipMethod.Stored);
+        }
         writer.Finish();
-        Note($"base: {reader.Entries.Count - stripped} entries kept, {stripped} signature files removed, {additions.Count} bundles added ({added / (1024 * 1024)} MiB)");
+        Note($"base: {reader.Entries.Count - stripped} entries kept, {stripped} signature files removed, {additions.Count} bundles added ({added / (1024 * 1024)} MiB)" +
+             (nav is null ? "" : $", nav bundle added ({nav.Result.Bundle.Length / 1024} KiB)"));
     }
 
     private void CopySplit(string input, string output)
@@ -257,6 +279,7 @@ public sealed class ApkPatcher(PatchOptions options, Action<string> log)
                 if (text.Contains(u, StringComparison.Ordinal)) throw new PatchFailedException($"verify: {u} is still present");
             if (r.Find(AppGuidPath) is { } g && Encoding.ASCII.GetString(r.ReadAll(g)) != AppGuidFor(meta))
                 throw new PatchFailedException("verify: unity_app_guid does not match the patched metadata");
+            if (nav is not null) NavAssets.Verify(r, nav);
             if (packConfigRewritten && r.Find(FastFollowMerger.PackConfigPath) is { } pc)
             {
                 var packs = FastFollowMerger.ReadConfig(r.ReadAll(pc));

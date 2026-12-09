@@ -53,7 +53,7 @@ public class ReviewFixTests
         var other = Path.Combine(outDir, "cnr-b00-base.apk");
         File.WriteAllText(other, "older build, kept");
 
-        var o = new PatchOptions { FastFollowSource = pack, OutDir = outDir, Sign = false };
+        var o = new PatchOptions { FastFollowSource = pack, OutDir = outDir, Sign = false, NavAssets = false };
         o.Inputs.Add(dir);
         new ApkPatcher(o, _ => { }).Run();
         Assert.False(File.Exists(stale));
@@ -68,7 +68,7 @@ public class ReviewFixTests
         TestData.FakeGame(dir, []);
         var pack = Path.Combine(dir, "pack");
         Directory.CreateDirectory(pack);
-        var o = new PatchOptions { FastFollowSource = pack, OutDir = Path.Combine(dir, "deliver"), Sign = false };
+        var o = new PatchOptions { FastFollowSource = pack, OutDir = Path.Combine(dir, "deliver"), Sign = false, NavAssets = false };
         o.Inputs.Add(dir);
         Assert.Equal(2, new ApkPatcher(o, _ => { }).Run().Count);
     }
@@ -79,7 +79,7 @@ public class ReviewFixTests
         var dir = TestData.TempDir();
         TestData.FakeGame(dir, ["b1"]);
         var outDir = Path.Combine(dir, "deliver");
-        var o = new PatchOptions { FastFollowSource = Path.Combine(dir, "missing-pack"), OutDir = outDir, Sign = false };
+        var o = new PatchOptions { FastFollowSource = Path.Combine(dir, "missing-pack"), OutDir = outDir, Sign = false, NavAssets = false };
         o.Inputs.Add(dir);
         Assert.ThrowsAny<Exception>(() => new ApkPatcher(o, _ => { }).Run());
         Assert.False(Directory.Exists(outDir) && Directory.EnumerateFileSystemEntries(outDir).Any());

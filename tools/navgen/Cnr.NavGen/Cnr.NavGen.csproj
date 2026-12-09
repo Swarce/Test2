@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Generator for bot navigation assets. Everything it produces is derived from the player's own copy of the
+       game at patch time and is never committed (see tools/navgen/README.md). -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <RootNamespace>Cnr.NavGen</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- zlib (ikpil/DotRecast @16976369); see tools/navgen/THIRD-PARTY-NOTICES.md. Pinned: the regression tests
+         depend on its exact output. -->
+    <PackageReference Include="DotRecast.Recast" Version="2026.3.1" />
+  </ItemGroup>
+</Project>

@@ -38,7 +38,7 @@ public class RealGameTests
         var inputs = ApkSet.Resolve([xapk], work);
         using var orig = ZipReader.Open(inputs.Single(i => i.IsBase).Path);
         using var patched = ZipReader.Open(outputs.Single(p => p.Contains("-base")));
-        var changed = new HashSet<string> { MetadataPatcher.MetadataPath, ApkPatcher.AppGuidPath, FastFollowMerger.PackConfigPath };
+        var changed = new HashSet<string> { MetadataPatcher.MetadataPath, ApkPatcher.AppGuidPath, FastFollowMerger.PackConfigPath, Cnr.NavGen.GameAssets.CatalogJson };
         foreach (var e in orig.Entries.Where(e => !ApkSet.IsSignatureFile(e.Name) && !changed.Contains(e.Name)))
         {
             var p = patched.Find(e.Name);
@@ -47,8 +47,21 @@ public class RealGameTests
             Assert.Equal(e.Method, p.Method);
             Assert.Equal(e.CompressedSize, p.CompressedSize);
         }
-        if (!string.IsNullOrEmpty(pack))
-            Assert.Equal(53, patched.Entries.Count(e => orig.Find(e.Name) is null));
+        // the generated nav bundle (stored) is the one addition besides the asset pack's bundles
+        var navBundle = Assert.Single(patched.Entries, e => e.Name.StartsWith("assets/aa/Android/cnrnav_assets_all_", StringComparison.Ordinal));
+        Assert.Equal((ushort)ZipMethod.Stored, navBundle.Method);
+        Assert.Contains(log, l => l.StartsWith("nav: 64 maps generated and validated; 62 delivered", StringComparison.Ordinal));
+        // the loader's nav-ready marker: stored, bound to that bundle and the patched catalog, all 64 maps ready
+        var me = patched.Find(Cnr.NavGen.NavReadyMarker.Path);
+        Assert.NotNull(me);
+        Assert.Equal((ushort)ZipMethod.Stored, me.Method);
+        var marker = Cnr.NavGen.NavReadyMarker.Parse(patched.ReadAll(me));
+        Assert.NotNull(marker);
+        Assert.Equal(navBundle.Name, marker.BundlePath);
+        Assert.Equal(navBundle.UncompressedSize, marker.BundleSize);
+        Assert.Equal(patched.Find(Cnr.NavGen.GameAssets.CatalogJson)!.Crc, marker.CatalogCrc);
+        Assert.Equal(Enumerable.Range(1, 64), marker.Maps);
+        Assert.Equal(string.IsNullOrEmpty(pack) ? 2 : 55, patched.Entries.Count(e => orig.Find(e.Name) is null)); // + nav bundle + nav-ready marker
     }
 
     [Fact]

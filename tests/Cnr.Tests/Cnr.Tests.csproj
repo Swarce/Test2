@@ -13,6 +13,7 @@
     <ProjectReference Include="../../server/Services/Cnr.Services.csproj" />
     <ProjectReference Include="../../patcher/Cnr.Patcher.csproj" />
     <ProjectReference Include="../../hosts/embedded/Cnr.Embedded.csproj" />
+    <ProjectReference Include="../../tools/navgen/Cnr.NavGen/Cnr.NavGen.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="xunit.v3" Version="4.0.4" />

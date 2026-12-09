@@ -17,7 +17,7 @@ public class PatcherEndToEndTests
         Directory.CreateDirectory(pack);
         if (makePack is null) foreach (var b in Bundles) File.WriteAllBytes(Path.Combine(pack, b + ".bundle"), TestData.Bundle(b));
         else makePack(pack);
-        var o = new PatchOptions { FastFollowSource = Path.Combine(dir, "ff_late"), OutDir = Path.Combine(dir, "deliver"), Sign = false };
+        var o = new PatchOptions { FastFollowSource = Path.Combine(dir, "ff_late"), OutDir = Path.Combine(dir, "deliver"), Sign = false, NavAssets = false };
         o.Inputs.Add(Path.Combine(dir, "base.apk"));
         o.Inputs.Add(Path.Combine(dir, "split_config.arm64_v8a.apk"));
         return (o, o.OutDir);
@@ -110,11 +110,40 @@ public class PatcherEndToEndTests
     }
 
     [Fact]
+    public void Nav_step_refuses_a_game_without_map_data_and_writes_nothing()
+    {
+        // the fake game has no assets/ConfigData/map.zip or catalog: with the nav step on (the default), the patch
+        // must fail as a whole and point at --no-nav
+        var (o, outDir) = Setup();
+        o.NavAssets = true;
+        var ex = Assert.Throws<PatchFailedException>(() => new ApkPatcher(o, _ => { }).Run());
+        Assert.StartsWith("nav:", ex.Message);
+        Assert.Contains("--no-nav", ex.Message);
+        Assert.False(Directory.Exists(outDir) && Directory.EnumerateFileSystemEntries(outDir).Any());
+    }
+
+    [Fact]
+    public void Nav_step_refuses_an_apk_that_already_has_the_loader_marker()
+    {
+        var (o, outDir) = Setup();
+        using (var z = new System.IO.Compression.ZipArchive(File.Open(o.Inputs[0], FileMode.Open), System.IO.Compression.ZipArchiveMode.Update))
+        {
+            using var w = z.CreateEntry(Cnr.NavGen.NavReadyMarker.Path, System.IO.Compression.CompressionLevel.NoCompression).Open();
+            w.Write("cnrnav-ready 1\n"u8);
+        }
+        o.NavAssets = true;
+        var ex = Assert.Throws<PatchFailedException>(() => new ApkPatcher(o, _ => { }).Run());
+        Assert.Contains(Cnr.NavGen.NavReadyMarker.Path, ex.Message);
+        Assert.Contains("already patched", ex.Message);
+        Assert.False(Directory.Exists(outDir) && Directory.EnumerateFileSystemEntries(outDir).Any());
+    }
+
+    [Fact]
     public void Refuses_its_own_output()
     {
         var (o, _) = Setup();
         var outputs = new ApkPatcher(o, _ => { }).Run();
-        var again = new PatchOptions { FastFollowSource = o.FastFollowSource, OutDir = o.OutDir + "2", Sign = false };
+        var again = new PatchOptions { FastFollowSource = o.FastFollowSource, OutDir = o.OutDir + "2", Sign = false, NavAssets = false };
         again.Inputs.AddRange(outputs);
         Assert.Throws<PatchFailedException>(() => new ApkPatcher(again, _ => { }).Run());
     }

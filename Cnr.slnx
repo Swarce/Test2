@@ -16,6 +16,11 @@
   <Folder Name="/server/Services/">
     <Project Path="server/Services/Cnr.Services.csproj" />
   </Folder>
+  <Folder Name="/tools/" />
+  <Folder Name="/tools/navgen/">
+    <Project Path="tools/navgen/Cnr.NavGen/Cnr.NavGen.csproj" />
+    <Project Path="tools/navgen/Cnr.NavGen.Cli/Cnr.NavGen.Cli.csproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Cnr.Tests/Cnr.Tests.csproj" />
   </Folder>

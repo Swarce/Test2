@@ -19,8 +19,23 @@ public static class Program
           --out <dir>            output folder (default ./deliver).
           --key-dir <dir>        signing key folder (default ~/.config/CNR or $CNR_SIGNING_DIR).
           --no-sign              leave the APKs unsigned (for inspection only; they will not install).
+          --no-nav               do not add the generated bot navigation assets (bots stay on maps 1 and 33).
+          --nav-regen-stock      also replace the game's own navigation assets of maps 1 and 33 with generated ones.
+          --nav-maps <a,b,...>   device tests: add the generated assets of these maps only (all are still checked).
           --version              print the build number.
         """;
+
+    private static HashSet<int> ParseMaps(string s)
+    {
+        var maps = new HashSet<int>();
+        foreach (var part in s.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (!int.TryParse(part, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var m) || m < 1 || m > 64)
+                throw new ArgumentException($"--nav-maps: '{part}' is not a system map id (1..64)");
+            maps.Add(m);
+        }
+        return maps.Count > 0 ? maps : throw new ArgumentException("--nav-maps needs at least one map id");
+    }
 
     public static int Main(string[] args)
     {
@@ -39,6 +54,9 @@ public static class Program
                     case "--out": o.OutDir = Next(); break;
                     case "--key-dir": o.KeyDir = Next(); break;
                     case "--no-sign": o.Sign = false; break;
+                    case "--no-nav": o.NavAssets = false; break;
+                    case "--nav-regen-stock": o.NavRegenerateStock = true; break;
+                    case "--nav-maps": o.NavMaps = ParseMaps(Next()); break;
                     case "--version": Console.WriteLine($"cnr-patch build {BuildInfo.Build:00} ({BuildInfo.Name})"); return 0;
                     case "-h": case "--help": Console.WriteLine(Usage); return 0;
                     default:

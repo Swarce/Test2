@@ -702,9 +702,10 @@ static void install_force_onaddlistener_hook(uintptr_t base) {
 //   0x20 ctx (8) ; 0x28 &cnr_trace_common (8) ; 0x30 site+4 (8)
 // x16/x17 are the AAPCS64 intra-procedure-call scratch registers: a caller may not expect them preserved
 // across a call, so using them at a function entry is invisible to it (linker veneers do the same).
-// cnr_trace_common saves x0-x15, x17, x18, x29, x30, NZCV and q0-q7, logs through cnr_trace_log (first
-// TRACE_MAX hits per site), restores everything and branches to ctx->resume (stub+0x10), which runs the
-// displaced instruction and returns to site+4. Every target's first word is a position-independent frame push
+// cnr_trace_common saves x0-x15, x17, x18, x29, x30, NZCV and q0-q7, calls cnr_trace_log (the site's optional
+// handler on every hit, then a log line for the first TRACE_MAX hits per site), restores everything and branches to
+// ctx->resume (stub+0x10), which runs the displaced instruction and returns to site+4, or to the address the
+// handler returned. Every target's first word is a position-independent frame push
 // (str/stp x30 or sub sp), checked here again: anything PC-relative is refused. The expect word doubles as the
 // decode guard (sites may be HTProtect-encrypted at rest) and the build guard, exactly like EARLY_WORD_PATCHES.
 // The two MutiplayCheatProtect entries are EARLY_STUBS (movz w0,#0 ; ret): their expect is the stub's first
@@ -722,67 +723,84 @@ static void install_force_onaddlistener_hook(uintptr_t base) {
 #define TF_ARM   2u
 #define TF_EXC   4u
 #define TF_STR0  8u
-typedef struct { const char *name; uint64_t rva; uint32_t expect; uint32_t flags; } cnr_trace_target_t;
+// Optional per-site handler (navmesh loader step, mapsel.c): called on EVERY hit, before the TRACE_MAX budget and the
+// TF_ARM check, with the hooked method's x0..x4. It returns 0 to resume the method, or another address to resume at
+// instead (cnr_ret_stub: return to the caller without running the method; x30 is intact at the entry).
+typedef uintptr_t (*cnr_trace_handler_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4);
+typedef struct { const char *name; uint64_t rva; uint32_t expect; uint32_t flags; cnr_trace_handler_t handler; } cnr_trace_target_t;
+#ifndef CNR_MINIMAL
+static uintptr_t ms_h_join(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+static uintptr_t ms_h_press(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+static uintptr_t ms_h_navload(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+static uintptr_t ms_h_initai(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+static uintptr_t ms_h_createroom(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+static void mapsel_battle_start(void);
+#define MS_H(f) f
+#else
+#define MS_H(f) 0
+#endif
 static const cnr_trace_target_t TRACE_TARGETS[] = {
-    { "LobbyMatchWindow::MatchingGame",               0x43FE914ULL, 0xF81D0FFEu, 0 },
-    { "LobbyMatchCtrl::MatchingJoinRoom",             0x3FAB9D8ULL, 0xF81C0FFEu, 0 },
-    { "BattleBtnControl::MatchingAIBattle",           0x35F71E0ULL, 0xA9BE57FEu, 0 },
-    { "PhotonNetwork::set_offlineMode",               0x2EEF11CULL, 0xA9BE57FEu, 0 },
-    { "PhotonNetwork::Disconnect",                    0x2EEBCB8ULL, 0xF81E0FFEu, 0 },
-    { "PhotonNetwork::LeaveRoom",                     0x2EF3C8CULL, 0xD10103FFu, 0 },
-    { "LobbyManager::OnConnectedToMaster",            0x315E234ULL, 0xD10243FFu, 0 },
-    { "LobbyManager::CreateRoom",                     0x315E608ULL, 0xD10503FFu, 0 },
-    { "LobbyManager::CreateRoomAddShadowFileFinshed", 0x3160364ULL, 0xD101C3FFu, 0 },
-    { "PhotonNetwork::CreateRoom(s,opt,lobby)",       0x2EF2B34ULL, 0xA9BD5FFEu, 0 },
-    { "PhotonNetwork::CreateRoom(s,opt,lobby,exp)",   0x2EF2894ULL, 0xF81C0FFEu, 0 },
-    { "PhotonNetwork::EnterOfflineRoom",              0x2EF2BA4ULL, 0xF81C0FFEu, 0 },
-    { "LobbyManager::OnJoinedRoom",                   0x315CD74ULL, 0xF81B0FFEu, 0 },
-    { "MapInterface::CheckSystemMapMD5",              0x34AFA7CULL, 0xF81B0FFEu, 0 },
-    { "LobbyWaitingCtrl::Enter",                      0x3FAEA54ULL, 0xF81E0FFEu, 0 },
-    { "LobbyWaitingCtrl::Exit",                       0x3FAEDE0ULL, 0xF81E0FFEu, 0 },
-    { "GameStateManager::ChangeGameStateTo",          0x3EA9AF4ULL, 0xF81C0FFEu, 0 },
-    { "NetworkLogic::Start",                          0x33096E0ULL, 0xA9BD5FFEu, TF_ARMER },
-    { "PhotonNetwork::ConnectUsingSettings(String)",  0x2EF0DECULL, 0xD10143FFu, 0 },
-    { "PhotonCustomExtensions::ConnectUsingSettings", 0x3E985DCULL, 0xD10303FFu, 0 },
-    { "LobbyManager::OnDisconnectedFromPhoton",       0x3161254ULL, 0xF81E0FFEu, 0 },
-    { "LobbyManager::ReMatch",                        0x315FA98ULL, 0xF81E0FFEu, 0 },
-    { "MutiplayCheatProtectCtrl::Enter (stubbed)",    0x3FB5E90ULL, 0x52800000u, 0 },
-    { "LoadScenes::MutiplayCheatProtectEnter (stubbed)", 0x37A3254ULL, 0x52800000u, 0 },
+    { "LobbyMatchWindow::MatchingGame",               0x43FE914ULL, 0xF81D0FFEu, 0, 0 },
+    { "LobbyMatchCtrl::MatchingJoinRoom",             0x3FAB9D8ULL, 0xF81C0FFEu, 0, MS_H(ms_h_join) },
+    // navmesh loader step: the create-room map selection for the next MatchingJoinRoom (mapsel.c, clear site)
+    { "LobbyCreateRoomWindow::PressMathingButton",    0x43F8504ULL, 0xA9BE57FEu, 0, MS_H(ms_h_press) },
+    { "BattleBtnControl::MatchingAIBattle",           0x35F71E0ULL, 0xA9BE57FEu, 0, 0 },
+    { "PhotonNetwork::set_offlineMode",               0x2EEF11CULL, 0xA9BE57FEu, 0, 0 },
+    { "PhotonNetwork::Disconnect",                    0x2EEBCB8ULL, 0xF81E0FFEu, 0, 0 },
+    { "PhotonNetwork::LeaveRoom",                     0x2EF3C8CULL, 0xD10103FFu, 0, 0 },
+    { "LobbyManager::OnConnectedToMaster",            0x315E234ULL, 0xD10243FFu, 0, 0 },
+    { "LobbyManager::CreateRoom",                     0x315E608ULL, 0xD10503FFu, 0, MS_H(ms_h_createroom) },
+    { "LobbyManager::CreateRoomAddShadowFileFinshed", 0x3160364ULL, 0xD101C3FFu, 0, 0 },
+    { "PhotonNetwork::CreateRoom(s,opt,lobby)",       0x2EF2B34ULL, 0xA9BD5FFEu, 0, 0 },
+    { "PhotonNetwork::CreateRoom(s,opt,lobby,exp)",   0x2EF2894ULL, 0xF81C0FFEu, 0, 0 },
+    { "PhotonNetwork::EnterOfflineRoom",              0x2EF2BA4ULL, 0xF81C0FFEu, 0, 0 },
+    { "LobbyManager::OnJoinedRoom",                   0x315CD74ULL, 0xF81B0FFEu, 0, 0 },
+    { "MapInterface::CheckSystemMapMD5",              0x34AFA7CULL, 0xF81B0FFEu, 0, 0 },
+    { "LobbyWaitingCtrl::Enter",                      0x3FAEA54ULL, 0xF81E0FFEu, 0, 0 },
+    { "LobbyWaitingCtrl::Exit",                       0x3FAEDE0ULL, 0xF81E0FFEu, 0, 0 },
+    { "GameStateManager::ChangeGameStateTo",          0x3EA9AF4ULL, 0xF81C0FFEu, 0, 0 },
+    { "NetworkLogic::Start",                          0x33096E0ULL, 0xA9BD5FFEu, TF_ARMER, 0 },
+    { "PhotonNetwork::ConnectUsingSettings(String)",  0x2EF0DECULL, 0xD10143FFu, 0, 0 },
+    { "PhotonCustomExtensions::ConnectUsingSettings", 0x3E985DCULL, 0xD10303FFu, 0, 0 },
+    { "LobbyManager::OnDisconnectedFromPhoton",       0x3161254ULL, 0xF81E0FFEu, 0, 0 },
+    { "LobbyManager::ReMatch",                        0x315FA98ULL, 0xF81E0FFEu, 0, 0 },
+    { "MutiplayCheatProtectCtrl::Enter (stubbed)",    0x3FB5E90ULL, 0x52800000u, 0, 0 },
+    { "LoadScenes::MutiplayCheatProtectEnter (stubbed)", 0x37A3254ULL, 0x52800000u, 0, 0 },
     // embMATCH3: the battle-scene spawn chain inside NetworkLogic::Start, in call order. The last one that fires
     // before the managed exception names the failing step (il2cpp shares one throw call per function, so the
     // helper lr alone only names the function). All but SetMode (which runs before Start, in ChangeScenseTo*) are
     // TF_ARM: several are shared with the lobby (GetCurEquippedSkin, set_team, AddOrUpdateCustomFlag), so they
     // stay silent until a battle starts and get a fresh budget at every NetworkLogic::Start (reviews A+B).
-    { "NetworkSceneInfo::SetMode",                    0x333F830ULL, 0xF81E0FFEu, 0 },
-    { "NetworkLogic::InitPlayer",                     0x3309AE4ULL, 0xD102C3FFu, TF_ARM },
-    { "SkinConfigManager::GetCurEquippedSkin",        0x30E6A0CULL, 0xF81E0FFEu, TF_ARM },
-    { "GameRPCManager::ModeTeamAllocate",             0x350EB0CULL, 0xD100C3FFu, TF_ARM },
-    { "PhotonNetwork::Instantiate",                   0x2EF52E8ULL, 0xD10283FFu, TF_ARM | TF_STR0 },
-    { "NetworkLogic::AddLocalPlayerComponent",        0x330C7F4ULL, 0xFC170FEEu, TF_ARM },
-    { "PlayerLogic::set_team",                        0x326BC8CULL, 0xF81E0FFEu, TF_ARM },
-    { "NetworkLogic::OnChangedWeapon",                0x330A644ULL, 0xA9BE57FEu, TF_ARM },
-    { "NetworkLogic::LoadNavMeshScenes",              0x330A77CULL, 0xD102C3FFu, TF_ARM },
-    { "NavMesh::AddNavMeshData",                      0x6C68CECULL, 0xA9BE57FEu, TF_ARM },
-    { "NetworkLogic::InitAllAIPlayer",                0x330B204ULL, 0xFC1D0FE8u, TF_ARM },
-    { "NetworkLogic::InitAIPlayer",                   0x330B2E8ULL, 0xD10203FFu, TF_ARM },
-    { "PhotonNetwork::InstantiateSceneObject",        0x2EF58B8ULL, 0xD10303FFu, TF_ARM | TF_STR0 },
-    { "CommonCtrl::ReqUpdateAvatarRecord",            0x3F427ACULL, 0xF81D0FFEu, TF_ARM },
-    { "CommonCtrl::AddOrUpdateCustomFlag",            0x3F3C2B4ULL, 0xA9BE57FEu, TF_ARM },
-    { "NetworkLogic::DelayMutiplayPlayerJoined",      0x330AED8ULL, 0xF81E0FFEu, TF_ARM },
-    { "NetworkLogic.<DelayMutiplayPlayerJoined>::MoveNext", 0x3338AF8ULL, 0xF81E0FFEu, TF_ARM },
+    { "NetworkSceneInfo::SetMode",                    0x333F830ULL, 0xF81E0FFEu, 0, 0 },
+    { "NetworkLogic::InitPlayer",                     0x3309AE4ULL, 0xD102C3FFu, TF_ARM, 0 },
+    { "SkinConfigManager::GetCurEquippedSkin",        0x30E6A0CULL, 0xF81E0FFEu, TF_ARM, 0 },
+    { "GameRPCManager::ModeTeamAllocate",             0x350EB0CULL, 0xD100C3FFu, TF_ARM, 0 },
+    { "PhotonNetwork::Instantiate",                   0x2EF52E8ULL, 0xD10283FFu, TF_ARM | TF_STR0, 0 },
+    { "NetworkLogic::AddLocalPlayerComponent",        0x330C7F4ULL, 0xFC170FEEu, TF_ARM, 0 },
+    { "PlayerLogic::set_team",                        0x326BC8CULL, 0xF81E0FFEu, TF_ARM, 0 },
+    { "NetworkLogic::OnChangedWeapon",                0x330A644ULL, 0xA9BE57FEu, TF_ARM, 0 },
+    { "NetworkLogic::LoadNavMeshScenes",              0x330A77CULL, 0xD102C3FFu, TF_ARM, MS_H(ms_h_navload) },
+    { "NavMesh::AddNavMeshData",                      0x6C68CECULL, 0xA9BE57FEu, TF_ARM, 0 },
+    { "NetworkLogic::InitAllAIPlayer",                0x330B204ULL, 0xFC1D0FE8u, TF_ARM, MS_H(ms_h_initai) },
+    { "NetworkLogic::InitAIPlayer",                   0x330B2E8ULL, 0xD10203FFu, TF_ARM, 0 },
+    { "PhotonNetwork::InstantiateSceneObject",        0x2EF58B8ULL, 0xD10303FFu, TF_ARM | TF_STR0, 0 },
+    { "CommonCtrl::ReqUpdateAvatarRecord",            0x3F427ACULL, 0xF81D0FFEu, TF_ARM, 0 },
+    { "CommonCtrl::AddOrUpdateCustomFlag",            0x3F3C2B4ULL, 0xA9BE57FEu, TF_ARM, 0 },
+    { "NetworkLogic::DelayMutiplayPlayerJoined",      0x330AED8ULL, 0xF81E0FFEu, TF_ARM, 0 },
+    { "NetworkLogic.<DelayMutiplayPlayerJoined>::MoveNext", 0x3338AF8ULL, 0xF81E0FFEu, TF_ARM, 0 },
     // Generic sinks, armed by NetworkLogic::Start. For the three il2cpp throw helpers lr-4 is the managed
     // faulting call site. The NRE/IOOR helpers take no arguments (x0 is junk). For vm::Exception::Raise the lr
     // points inside the helper that called it, not at managed code; it also misses rethrows.
-    { "il2cpp raise NullReferenceException",          0x2BC1CECULL, 0xF81F0FFEu, TF_ARM },
-    { "il2cpp raise IndexOutOfRangeException",        0x2BC1CF4ULL, 0xF81F0FFEu, TF_ARM },
-    { "il2cpp_codegen_raise_exception",               0x2BC1BB8ULL, 0xF81F0FFEu, TF_ARM | TF_EXC },
-    { "il2cpp vm::Exception::Raise",                  0x2C3E0A0ULL, 0xA9BF4FFEu, TF_ARM | TF_EXC },
-    { "Debug::LogError(Object)",                      0x6C983B8ULL, 0xA9BE57FEu, TF_ARM | TF_STR0 },
-    { "ObsoleteResources::LoadAsset",                 0x48DB7F4ULL, 0xF81D0FFEu, TF_ARM | TF_STR0 },
+    { "il2cpp raise NullReferenceException",          0x2BC1CECULL, 0xF81F0FFEu, TF_ARM, 0 },
+    { "il2cpp raise IndexOutOfRangeException",        0x2BC1CF4ULL, 0xF81F0FFEu, TF_ARM, 0 },
+    { "il2cpp_codegen_raise_exception",               0x2BC1BB8ULL, 0xF81F0FFEu, TF_ARM | TF_EXC, 0 },
+    { "il2cpp vm::Exception::Raise",                  0x2C3E0A0ULL, 0xA9BF4FFEu, TF_ARM | TF_EXC, 0 },
+    { "Debug::LogError(Object)",                      0x6C983B8ULL, 0xA9BE57FEu, TF_ARM | TF_STR0, 0 },
+    { "ObsoleteResources::LoadAsset",                 0x48DB7F4ULL, 0xF81D0FFEu, TF_ARM | TF_STR0, 0 },
 };
 #define N_TRACE_TARGETS ((int)(sizeof(TRACE_TARGETS) / sizeof(TRACE_TARGETS[0])))
 
-typedef struct { const char *name; uint32_t hits; uintptr_t resume; uint32_t flags; } cnr_trace_ctx_t;
+typedef struct { const char *name; uint32_t hits; uintptr_t resume; uint32_t flags; cnr_trace_handler_t handler; } cnr_trace_ctx_t;
 static cnr_trace_ctx_t g_trace_ctx[N_TRACE_TARGETS];
 static volatile int g_trace_armed;
 
@@ -819,17 +837,29 @@ static void trace_string(uintptr_t str, char *buf, size_t cap) {
     buf[n] = 0;
 }
 
-// Called only from cnr_trace_common: x0 = ctx, x1..x4 = the hooked method's x0..x3, x5 = its caller (x30).
-// Returns the resume address.
+#ifndef CNR_MINIMAL
+#include "mapsel.c"
+#endif
+
+// Called only from cnr_trace_common: x0 = ctx, x1..x4 = the hooked method's x0..x3, x5 = its caller (x30),
+// x6 = the hooked method's x4. Returns the resume address.
 __attribute__((visibility("hidden"), used))
-uintptr_t cnr_trace_log(cnr_trace_ctx_t *c, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t lr) {
+uintptr_t cnr_trace_log(cnr_trace_ctx_t *c, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t lr, uintptr_t a4) {
     if (c->flags & TF_ARMER) {
         // A battle scene started: arm the generic sinks with a fresh budget for this battle.
         for (int i = 0; i < N_TRACE_TARGETS; i++)
             if (g_trace_ctx[i].flags & TF_ARM) __atomic_store_n(&g_trace_ctx[i].hits, 0, __ATOMIC_RELAXED);
         __atomic_store_n(&g_trace_armed, 1, __ATOMIC_RELEASE);
+#ifndef CNR_MINIMAL
+        mapsel_battle_start();
+#endif
     }
-    if ((c->flags & TF_ARM) && !__atomic_load_n(&g_trace_armed, __ATOMIC_ACQUIRE)) return c->resume;
+    uintptr_t resume = c->resume;
+    if (c->handler) {   // every hit, before the arm check and the TRACE_MAX budget
+        uintptr_t alt = c->handler(a0, a1, a2, a3, a4);
+        if (alt) resume = alt;
+    }
+    if ((c->flags & TF_ARM) && !__atomic_load_n(&g_trace_armed, __ATOMIC_ACQUIRE)) return resume;
     uint32_t n = __atomic_add_fetch(&c->hits, 1, __ATOMIC_RELAXED);
     if (n <= TRACE_MAX && (c->flags & (TF_EXC | TF_STR0))) {
         char cls[64], txt[200];
@@ -853,7 +883,7 @@ uintptr_t cnr_trace_log(cnr_trace_ctx_t *c, uintptr_t a0, uintptr_t a1, uintptr_
         LOGI("trace: %s #%u x0=%p x1=%p x2=%p x3=%p lr=%s%llx tid=%d", c->name, n, (void *)a0, (void *)a1,
              (void *)a2, (void *)a3, (b && lr >= b && lr - b < 0x10000000ULL) ? "rva:" : "0x", lrv, (int)gettid());
     }
-    return c->resume;
+    return resume;
 }
 
 #if defined(__aarch64__)
@@ -882,6 +912,7 @@ __asm__(
     "    stp  q4, q5, [sp, #0xf0]\n"
     "    stp  q6, q7, [sp, #0x110]\n"
     "    add  x29, sp, #0x90\n"
+    "    mov  x6, x4\n"
     "    mov  x5, x30\n"
     "    mov  x4, x3\n"
     "    mov  x3, x2\n"
@@ -965,7 +996,7 @@ static int install_trace(uintptr_t base, int i) {
     uint32_t *st = (uint32_t *)alloc_exec_b_range(site);
     if (!st) { LOGW("trace: %s no page within branch range; refused", t->name); return -1; }
     cnr_trace_ctx_t *c = &g_trace_ctx[i];
-    c->name = t->name; c->hits = 0; c->resume = (uintptr_t)&st[4]; c->flags = t->flags;
+    c->name = t->name; c->hits = 0; c->resume = (uintptr_t)&st[4]; c->flags = t->flags; c->handler = t->handler;
     st[0] = 0x58000111u; // ldr x17, #0x20
     st[1] = 0x58000130u; // ldr x16, #0x28
     st[2] = 0xD61F0200u; // br  x16
@@ -1157,6 +1188,9 @@ static void *gate_thread(void *_unused) {
         usleep(10 * 1000);
     }
     if (g_il2cpp_base == 0) { LOGE("gate: libil2cpp.so not found; sign-in/ff_late gate patches skipped"); return 0; }
+#ifndef CNR_MINIMAL
+    mapsel_load_marker(); // which maps have nav assets in the installed base.apk (assets/cnr/nav_ready.txt)
+#endif
 
     int bdone[N_GATE_PATCHES]; memset(bdone, 0, sizeof(bdone));
     int sdone[N_EARLY_STUBS]; memset(sdone, 0, sizeof(sdone));

@@ -11,6 +11,7 @@
 | `patcher` | `cnr-patch` | APK patcher: zip I/O, metadata rewrite, asset pack merge, signing |
 | `tests/Cnr.Tests` | xunit v3 | unit tests on synthetic data, plus real-game tests behind `CNR_*` |
 | `tools/research` | Python + `rvamap` | facts derived from the player's copy; output in `build/research` |
+| `tools/navgen` | `Cnr.NavGen`, `cnr-navgen` | bot navmesh generator used by the patcher (patch time, from the player's copy; outputs never committed) and its dev CLI |
 | `scripts/build.sh` | | single entry point |
 
 ## Rules

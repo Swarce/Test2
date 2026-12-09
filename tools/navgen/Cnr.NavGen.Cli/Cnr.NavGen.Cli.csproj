@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Dev CLI for the nav generator. It reads the player's copy (CNR_XAPK or the game option) and writes only under a
+       git-ignored build/ folder; its outputs are game-derived and never committed. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>cnr-navgen</AssemblyName>
+    <RootNamespace>Cnr.NavGen.Cli</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Cnr.NavGen/Cnr.NavGen.csproj" />
+  </ItemGroup>
+</Project>

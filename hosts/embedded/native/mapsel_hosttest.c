@@ -1,0 +1,135 @@
+// Host test of the device handlers in mapsel.c (navmesh loader step, design A9 "handler guards"): mapsel.c is compiled
+// unchanged on the build host against a fake libil2cpp image (an anonymous mapping holding the class slots) and fake
+// il2cpp objects, and its handlers are called the way cnr_trace_log calls them. Reads and writes go through the same
+// process_vm_readv/writev path as on the device. Run by build-boot.sh; no NDK, no game.
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/uio.h>
+#include <unistd.h>
+
+#define LOGI(...) (printf("  I " __VA_ARGS__), printf("\n"))
+#define LOGW(...) (printf("  W " __VA_ARGS__), printf("\n"))
+static uintptr_t g_il2cpp_base;
+static int safe_read(uintptr_t addr, void *out, size_t len) {   // same as boot.c
+    if (addr < 0x10000) return -1;
+    struct iovec local = { out, len }, remote = { (void *)addr, len };
+    return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == (ssize_t)len ? 0 : -1;
+}
+#if !defined(__aarch64__)
+char cnr_ret_stub[4];   // the device build defines it in asm (a single `ret`)
+#endif
+#include "mapsel.c"
+
+static int g_bad;
+#define CHECK(cond, ...) do { if (!(cond)) { printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); g_bad = 1; } } while (0)
+
+// fake il2cpp world
+static uint8_t klass[0x200], statics[0x40], arr[0x30], inst[0x40], other_klass[0x200];
+static uint8_t mi[0x40], gen[0x100], rgc[0x40], cr_klass[0x200], cr_statics[0x10], cr_inst[0x40];
+static void p64(void *at, const void *v) { uintptr_t x = (uintptr_t)v; memcpy(at, &x, 8); }
+static void i32(void *at, int32_t v) { memcpy(at, &v, 4); }
+static int32_t g32(const void *at) { int32_t v; memcpy(&v, at, 4); return v; }
+
+static void reset(void) {
+    memset(klass, 0, sizeof klass); memset(statics, 0, sizeof statics); memset(arr, 0, sizeof arr); memset(inst, 0, sizeof inst);
+    p64((void *)(g_il2cpp_base + MS_LOBBYMATCHCTRL_KLASS_RVA), klass);
+    i32(klass + 0xE0, 1);               // cctor done
+    p64(klass + 0xB8, statics);         // static fields
+    p64(statics + 8, arr);              // AIMapId
+    i32(arr + 0x18, 2); i32(arr + 0x20, 33); i32(arr + 0x24, 1);   // the .cctor's {33, 1}
+    p64(inst, klass);                   // LobbyMatchCtrl instance
+    i32(inst + 0x10, 2);                // mSearchGameModeTag
+    g_ms_ready = MS_STOCK_READY; g_ms_loadable = MS_STOCK_LOADABLE; g_ms_marker_state = 1;
+    g_ms_session_map = 0; g_ms_botless = 0; g_ms_pending = 0; g_ms_pending_ms = 0;
+}
+static void join(int mode) { ms_h_join((uintptr_t)inst, (uintptr_t)(uint32_t)mode, 0, 0, 0); }
+#define AIM(a, b) (g32(arr + 0x20) == (a) && g32(arr + 0x24) == (b))
+
+int main(void) {
+    void *img = mmap(0, 0x7400000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (img == MAP_FAILED) { printf("mmap failed\n"); return 1; }
+    g_il2cpp_base = (uintptr_t)img;
+
+    printf("stock (no marker): every pool mode -> 33 in both slots; the room mode is written to +0x10\n");
+    reset(); join(2);
+    CHECK(AIM(33, 33) && g32(inst + 0x10) == 2, "mode 2: {%d,%d}", g32(arr + 0x20), g32(arr + 0x24));
+    reset(); join(3);
+    CHECK(AIM(33, 33) && g32(inst + 0x10) == 3, "create-room mode 3 must make a mode-3 room on 33");
+    reset(); join(20);
+    CHECK(AIM(33, 33) && g32(inst + 0x10) == 20, "mode 20 stock");
+    reset(); join(4);
+    CHECK(AIM(33, 1) && g32(inst + 0x10) == 4, "KEEP mode leaves AIMapId alone");
+
+    printf("guards: nothing is written on a wrong class, an uninitialised class, an unresolved slot or a short array\n");
+    reset(); p64(inst, other_klass); join(2);
+    CHECK(AIM(33, 1) && g32(inst + 0x10) == 2, "wrong klass");
+    reset(); i32(klass + 0xE0, 0); join(2);
+    CHECK(AIM(33, 1) && g32(inst + 0x10) == 2, "cctor not done");
+    reset(); p64((void *)(g_il2cpp_base + MS_LOBBYMATCHCTRL_KLASS_RVA), (void *)((uintptr_t)klass | 1)); join(2);
+    CHECK(AIM(33, 1) && g32(inst + 0x10) == 2, "unresolved slot");
+    reset(); i32(arr + 0x18, 1); join(2);
+    CHECK(AIM(33, 1), "len < 2");
+    reset(); p64(statics + 8, (void *)0); join(2);
+    CHECK(g32(arr + 0x20) == 33, "null array");
+    reset(); join(64);
+    CHECK(AIM(33, 1) && g32(inst + 0x10) == 2, "mode out of range");
+    reset(); ms_h_join(0x20, 2, 0, 0, 0);   // unreadable x0
+    CHECK(AIM(33, 1), "bad x0");
+
+    printf("all maps nav-ready (marker): pool picks; the pending create-room selection; session lock\n");
+    reset(); g_ms_ready = ~0ULL; g_ms_loadable = ~0ULL;
+    uint64_t seen = 0;
+    for (int i = 0; i < 200; i++) { join(2); CHECK(g32(arr + 0x20) == g32(arr + 0x24), "slots differ"); seen |= MS_BIT(g32(arr + 0x20)); }
+    CHECK(seen == ms_mode(2)->pool, "KC picks %llx", (unsigned long long)seen);
+    join(5);
+    CHECK(AIM(33, 33), "Ghost -> 33");
+    // create-room: PressMathingButton remembers mCurCustomIndex + 1, the next Match uses it once
+    p64((void *)(g_il2cpp_base + MS_CREATEROOM_INST_MI_RVA), mi);
+    p64(mi + 0x20, gen); p64(gen + 0xC0, rgc); p64(rgc + 0x10, cr_klass);
+    cr_klass[0x135] = 1; i32(cr_klass + 0xE0, 1); p64(cr_klass + 0xB8, cr_statics); p64(cr_statics, cr_inst);
+    i32(cr_inst + 0x28, 27);
+    ms_h_press(0, 0, 0, 0, 0);
+    CHECK(g_ms_pending == 28, "pending %d", g_ms_pending);
+    join(2);
+    CHECK(AIM(28, 28) && g_ms_pending == 0, "pending used once");
+    i32(cr_inst + 0x28, 1);             // map 2: disconnected, not in the KC pool
+    ms_h_press(0, 0, 0, 0, 0); join(2);
+    CHECK(g32(arr + 0x20) != 2 && g_ms_pending == 0, "pending outside the pool ignored and consumed");
+    cr_klass[0x135] = 0; ms_h_press(0, 0, 0, 0, 0);
+    CHECK(g_ms_pending == 0, "class not initialised: no pending");
+    cr_klass[0x135] = 1; i32(cr_inst + 0x28, 27); ms_h_press(0, 0, 0, 0, 0);
+    g_ms_pending_ms -= MS_PENDING_TTL_MS + 1; join(2);
+    CHECK(g_ms_pending == 0, "stale pending consumed");
+    // LoadNavMeshScenes records the session map; later matches keep it (NavMeshData is never removed)
+    CHECK(ms_h_navload(0, 55, 0, 0, 0) == 0 && g_ms_session_map == 55, "navload 55");
+    join(5);
+    CHECK(AIM(55, 55), "session map kept for another mode");
+    join(4);
+    CHECK(AIM(55, 55) && g32(inst + 0x10) == 4, "KEEP mode after session");
+
+    printf("guard: a system map without nav assets -> bot-less battle; a new battle clears it\n");
+    reset();
+    CHECK(ms_h_navload(0, 3, 0, 0, 0) == (uintptr_t)cnr_ret_stub && g_ms_botless == 1, "map 3 without marker must be bot-less");
+    CHECK(ms_h_initai(0, 0, 0, 0, 0) == (uintptr_t)cnr_ret_stub, "InitAllAIPlayer skipped in a bot-less battle");
+    CHECK(g_ms_session_map == 0, "a skipped map is not the session map");
+    mapsel_battle_start();
+    CHECK(ms_h_initai(0, 0, 0, 0, 0) == 0, "new battle: InitAllAIPlayer runs");
+    CHECK(ms_h_navload(0, 33, 0, 0, 0) == 0 && ms_h_navload(0, 1, 0, 0, 0) == 0 && g_ms_botless == 0, "stock maps load");
+    CHECK(ms_h_navload(0, 1001, 0, 0, 0) == 0, "non-system id untouched");
+    g_ms_loadable = MS_BIT(3) | MS_STOCK_LOADABLE;
+    CHECK(ms_h_navload(0, 3, 0, 0, 0) == 0, "map 3 with marker loads");
+
+    printf("marker lookup on the host: no base.apk -> stock selection, retried at the next Match\n");
+    reset(); g_ms_marker_state = 0; join(2);
+    CHECK(g_ms_marker_state == 2 && AIM(33, 33), "no base.apk");
+    CHECK(ms_h_createroom(0, 12, 0, 0, 3) == 0, "CreateRoom handler only logs");
+    munmap(img, 0x7400000);
+    if (g_bad) { printf("mapsel host test FAILED\n"); return 1; }
+    printf("mapsel host test passed (H, P, G, G2 handlers on fake il2cpp objects)\n");
+    return 0;
+}
