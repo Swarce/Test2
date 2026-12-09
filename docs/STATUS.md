@@ -1210,6 +1210,6 @@ throw aborts the shelf. Not caused by the new server data (traced: no new field 
 
 **embMATCH7 (2026-12-09): final — expected; to be confirmed on a device.** Preview + the five deferred-item review
 fixes (6027d58) + seven expect-checked `cbz` retargets in WarehouseCtrl::CheckWarehouseNewTips (0x3F98800..0x3F988C0)
-so a null tip is skipped instead of throwing (7aba0a9). libcnrboot.so 6185377e…, libcnrsrv.so 5f2f1ca8…; split
+so a null tip is skipped instead of throwing (7aba0a9). libcnrboot.so 27f005c6…, libcnrsrv.so 9fc2e947…; split
 `cnr-b01embMATCH7-config.arm64_v8a.apk` signed bfa12fc0…. Breadcrumb: `showall: WarehouseCtrl::CheckWarehouseNewTips
 null-safe tip 1..7` and `showall: applied 13/13`.
