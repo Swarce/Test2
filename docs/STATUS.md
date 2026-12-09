@@ -1244,3 +1244,16 @@ wf_809b7dc8-2d7): stock Show/Hide do call OnAddListener/OnRemoveListener; the em
 right after the stock removal. Breadcrumb `whunlisten: … removes the forced listeners`. Follow-up: drop the now-redundant
 forcehook once a device log shows OnEnable completing (handlers currently run twice while the inventory is open).
 libcnrboot.so 9370a690…; `cnr-b01embMATCH8b-config.arm64_v8a.apk`.
+
+**embNAV1 (2026-12-09): generated bot navigation for every system map — expected; to be confirmed on a device.**
+Design docs/design/navmesh.md (research wf_b44b2e7f-01f; implementation + two reviews wf_fd5aea1f-463, 12 findings
+fixed). Generator tools/navgen (DotRecast; VAND v16 tiles; NavPoints; bundle + catalog writers; patcher step
+NavAssets) and loader map selection (hosts/embedded/native/mapsel*.c/h). On the player's copy: 64 maps generated and
+validated, 62 delivered (stock 1/33 kept), bundle 4 625 110 B, catalog +249 entries; host metrics: stock tiles 8/8
+byte-identical round trip, map 1 IoU 1.000, map 33 IoU 0.902.
+Delivered as TWO APKs (the bundle lives in base): `cnr-b01embNAV1-base.apk` = cnr-b01-base + catalog + bundle +
+assets/cnr/nav_ready.txt (pools 1), `cnr-b01embNAV1-config.arm64_v8a.apk` = embMATCH8b + mapsel loader
+(libcnrboot 2a41f00a…, libcnrsrv 9f4fc0c9… unchanged). Pools: KillingComp {1,3,5,28,33,55}, PartyWars {1,15,59},
+Ghost {33}, FFA/ArmRace none (spawns on several islands → 33); one map per app session (session lock).
+Breadcrumbs: `mapsel: nav marker ok …`, `mapsel: mode=… pool=… pick=…`, `mapsel: LoadNavMeshScenes map=… nav=yes`.
+Kill switch: files/cnr_no_mapsel (restart the app). Device order: first team match after a fresh start (random pick).
