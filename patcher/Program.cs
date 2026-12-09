@@ -20,6 +20,10 @@ public static class Program
           --key-dir <dir>        signing key folder (default ~/.config/CNR or $CNR_SIGNING_DIR).
           --no-sign              leave the APKs unsigned (for inspection only; they will not install).
           --no-nav               do not add the generated bot navigation assets (bots stay on maps 1 and 33).
+                                 Use it if the navigation step fails on your copy.
+          --nav-pools            let bot matches pick random maps from the generated ones (per-mode pools).
+                                 Off by default: every bot match stays on map 33 until the device tests pass;
+                                 the generated maps can still be forced for tests (files/cnr_mapsel_force).
           --nav-regen-stock      also replace the game's own navigation assets of maps 1 and 33 with generated ones.
           --nav-maps <a,b,...>   device tests: add the generated assets of these maps only (all are still checked).
           --version              print the build number.
@@ -56,6 +60,7 @@ public static class Program
                     case "--no-sign": o.Sign = false; break;
                     case "--no-nav": o.NavAssets = false; break;
                     case "--nav-regen-stock": o.NavRegenerateStock = true; break;
+                    case "--nav-pools": o.NavPools = true; break;
                     case "--nav-maps": o.NavMaps = ParseMaps(Next()); break;
                     case "--version": Console.WriteLine($"cnr-patch build {BuildInfo.Build:00} ({BuildInfo.Name})"); return 0;
                     case "-h": case "--help": Console.WriteLine(Usage); return 0;

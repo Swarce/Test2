@@ -20,23 +20,42 @@ public sealed record NavAssetOptions
     public IReadOnlySet<int>? DeliverOnly { get; init; }
     public NavGenOptions Generation { get; init; } = new();
     public NavPointsOptions Points { get; init; } = NavPointsOptions.Default;
-    public int MaxParallelism { get; init; } = Environment.ProcessorCount;
+    /// <summary>Maps generated at once. Peak memory grows with it (about 1.2 GB measured at 4), so it is capped at 4
+    /// whatever the core count.</summary>
+    public int MaxParallelism { get; init; } = Math.Min(Environment.ProcessorCount, 4);
 }
+
+/// <summary>One birth list of a map: how many births, how many lie off the mesh, and the navmesh islands (graph
+/// components) the others lie on.</summary>
+public sealed record BirthListReport(string List, int Births, int OffMesh, IReadOnlySet<int> Components);
 
 /// <summary>Per-map facts for the patch report (design §5.3). Connectivity, kept area and off-mesh births are
 /// report-only: they never fail the patch.</summary>
+/// <param name="CopRobberConnected">Every cop and robber birth on the mesh lies on ONE island (null: the map lacks cop or
+/// robber births).</param>
 public sealed record MapReport(int MapId, string? Name, int Tiles, int Polys, double WalkableM2, double KeptM2, int Islands, int Points, int CoverPoints,
-    double MaxNearest, double Within10, bool? CopRobberConnected, IReadOnlyList<(string List, int Births, int OffMesh)> Births, int UnmatchedPortals,
+    double MaxNearest, double Within10, bool? CopRobberConnected, IReadOnlyList<BirthListReport> Births, int UnmatchedPortals,
     string Delivery)
 {
+    /// <summary>Number of islands the on-mesh births of <paramref name="lists"/> span together (1 = every bot that spawns
+    /// on them can reach every other one; 0 = no birth on the mesh).</summary>
+    public int SpawnIslands(IEnumerable<string> lists)
+    {
+        var want = lists.ToHashSet(StringComparer.Ordinal);
+        return Births.Where(b => want.Contains(b.List)).SelectMany(b => b.Components).Distinct().Count();
+    }
+
     public string Line()
     {
         var ci = CultureInfo.InvariantCulture;
-        var births = string.Join(" ", Births.Where(b => b.Births > 0).Select(b => $"{b.List} {b.OffMesh}/{b.Births}"));
+        var births = string.Join(" ", Births.Where(b => b.Births > 0).Select(b =>
+            string.Create(ci, $"{b.List} {b.OffMesh}/{b.Births} on {b.Components.Count}")));
         var conn = CopRobberConnected switch { true => "yes", false => "NO", null => "n/a" };
+        var all = SpawnIslands(Births.Select(b => b.List));
         return string.Create(ci, $"nav map {MapId,2}: tiles {Tiles}, polys {Polys}, walkable {WalkableM2:0} m², kept {KeptM2:0} m² ({Islands} island(s)), " +
-            $"points {Points} ({CoverPoints} cover), max gap {MaxNearest:0.0} m, within 10 m {Within10:P0}, cop/robber connected {conn}, " +
-            $"off-mesh births [{(births.Length == 0 ? "-" : births)}], unmatched portals {UnmatchedPortals}{(Delivery.Length == 0 ? "" : ", " + Delivery)}");
+            $"points {Points} ({CoverPoints} cover), max gap {MaxNearest:0.0} m, within 10 m {Within10:P0}, cop/robber on one island {conn}, " +
+            $"births [list off/total on islands: {(births.Length == 0 ? "-" : births)}; all lists on {all} island(s)], unmatched portals {UnmatchedPortals}" +
+            $"{(Delivery.Length == 0 ? "" : ", " + Delivery)}");
     }
 }
 
@@ -92,10 +111,13 @@ public static class NavAssetBuilder
         var failures = new ConcurrentDictionary<int, string>();
         Parallel.ForEach(ids, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, o.MaxParallelism) }, id =>
         {
+            // every exception is a failure of that map (a bug in the voxel or DotRecast code included), so the patch
+            // reports which map failed instead of an anonymous AggregateException
             try { results[id] = GenerateMap(inputs, id, o, cached?.Invoke(id)); }
-            catch (Exception e) when (e is InvalidDataException or InvalidOperationException or NotSupportedException or KeyNotFoundException)
+            catch (Exception e) when (e is not OutOfMemoryException)
             {
-                failures[id] = e.Message;
+                failures[id] = e is InvalidDataException or InvalidOperationException or NotSupportedException or KeyNotFoundException
+                    ? e.Message : $"{e.GetType().Name}: {e.Message}";
             }
         });
         foreach (var (id, r) in results)
@@ -117,7 +139,7 @@ public static class NavAssetBuilder
         var graph = NavGraph.Build(nav.Tiles, o.Points.Climb);
         var points = NavPoints.Generate(graph, grid, inputs.Blocks, seed: id, o.Points);
         var births = BirthBlocks.Find(grid, BirthBlocks.Lists.Select(l => l.Id).ToHashSet());
-        var lists = new List<(string, int, int)>();
+        var lists = new List<BirthListReport>();
         var compsOf = new Dictionary<int, HashSet<int>>();
         foreach (var (name, bid) in BirthBlocks.Lists)
         {
@@ -130,9 +152,10 @@ public static class NavAssetBuilder
                 else off++;
             }
             compsOf[bid] = comps;
-            lists.Add((name, cells.Count, off));
+            lists.Add(new BirthListReport(name, cells.Count, off, comps));
         }
-        bool? connected = births.Any(b => b.Id == 0x8001) && births.Any(b => b.Id == 0x8002) ? compsOf[0x8001].Overlaps(compsOf[0x8002]) : null;
+        // connected = all cop and robber births share one island (overlap alone would accept cops split over A and B)
+        bool? connected = births.Any(b => b.Id == 0x8001) && births.Any(b => b.Id == 0x8002) ? compsOf[0x8001].Union(compsOf[0x8002]).Count() == 1 : null;
         var report = new MapReport(id, inputs.MapNames.GetValueOrDefault(id), nav.Tiles.Count, nav.PolyCount, points.TotalM2, points.KeptM2, points.ComponentsKept,
             points.Points.Count, points.CoverPoints, points.MaxNearest, points.FractionWithin10, connected, lists, nav.Warnings.Count, "");
         return new MapAssets(nav, points, report);
@@ -200,7 +223,7 @@ public static class NavAssetBuilder
         var small = reports.Where(r => r.KeptM2 < 350).Select(r => r.MapId).ToList();
         lines.Add($"nav: {maps.Count} maps generated and validated; {delivered.Count} delivered ({Describe(delivered)}); " +
                   $"{reports.Count(r => r.Delivery.StartsWith("stock", StringComparison.Ordinal))} stock kept");
-        lines.Add($"nav: cop/robber on separate islands (report only): {Describe(disconnected)}; kept area < 350 m²: {Describe(small)}");
+        lines.Add($"nav: cop/robber not on one island (report only): {Describe(disconnected)}; kept area < 350 m²: {Describe(small)}");
         lines.Add($"nav: bundle {GameAssets.BundleDir}{fileName}: {bundle.Length} bytes sha256={Convert.ToHexString(SHA256.HashData(bundle)).ToLowerInvariant()}");
         lines.Add($"nav: catalog.json {stockCatalog.Length} -> {patched.Length} bytes; buckets {catalog.Buckets.Count}, entries {catalog.Entries.Count} " +
                   $"(+{catAssets.Count + 1}); {append.Assets.Count(a => a.Replaced)} stock key(s) re-pointed; dependency hash {append.DependencyHash}");

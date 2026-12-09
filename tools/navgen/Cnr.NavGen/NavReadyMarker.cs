@@ -14,7 +14,9 @@ namespace Cnr.NavGen;
 /// bundle &lt;apk entry&gt; &lt;size&gt;
 /// catalog &lt;apk entry&gt; &lt;crc32, 8 lowercase hex digits&gt;
 /// maps &lt;comma-separated ids&gt;
+/// pools 1                       (only with cnr-patch --nav-pools: the loader may pick the maps at random)
 /// </code>
+/// Without "pools 1" the maps are loadable (forced device tests, the loader's guard) but every bot match stays on 33.
 /// Contains only our own file names, a size, a checksum of the patched catalog and map ids: nothing of the game.
 /// </summary>
 public static class NavReadyMarker
@@ -22,7 +24,7 @@ public static class NavReadyMarker
     public const string Path = "assets/cnr/nav_ready.txt";
     public const int MaxBytes = 2048;   // MS_MARKER_MAX in mapsel_pure.h
 
-    public sealed record Content(string BundlePath, long BundleSize, string CatalogPath, uint CatalogCrc, IReadOnlyList<int> Maps);
+    public sealed record Content(string BundlePath, long BundleSize, string CatalogPath, uint CatalogCrc, IReadOnlyList<int> Maps, bool Pools = false);
 
     public static byte[] Write(Content c)
     {
@@ -38,6 +40,7 @@ public static class NavReadyMarker
             .Append(ci, $"bundle {c.BundlePath} {c.BundleSize}\n")
             .Append(ci, $"catalog {c.CatalogPath} {c.CatalogCrc:x8}\n")
             .Append("maps ").Append(string.Join(",", c.Maps.Order().Select(m => m.ToString(ci)))).Append('\n')
+            .Append(c.Pools ? "pools 1\n" : "")
             .ToString();
         var bytes = Encoding.ASCII.GetBytes(s);
         if (bytes.Length > MaxBytes) throw new InvalidOperationException("nav-ready marker too long");
@@ -53,6 +56,7 @@ public static class NavReadyMarker
         long size = 0;
         uint crc = 0;
         List<int>? maps = null;
+        bool? pools = null;
         var header = false;
         foreach (var raw in Encoding.ASCII.GetString(data).Split('\n'))
         {
@@ -83,9 +87,13 @@ public static class NavReadyMarker
                         maps.Add(m);
                     }
                     break;
+                case "pools":
+                    if (pools is not null || t.Length < 2 || (t[1] != "0" && t[1] != "1")) return null;
+                    pools = t[1] == "1";
+                    break;
             }
         }
-        return header && bundle is not null && catalog is not null && maps is { Count: > 0 } ? new Content(bundle, size, catalog, crc, maps) : null;
+        return header && bundle is not null && catalog is not null && maps is { Count: > 0 } ? new Content(bundle, size, catalog, crc, maps, pools ?? false) : null;
     }
 
     private static bool PathOk(string p) => p.StartsWith("assets/", StringComparison.Ordinal) && p.Length < 160 && p.All(ch => ch > 0x20 && ch < 0x7f && ch != '\\');

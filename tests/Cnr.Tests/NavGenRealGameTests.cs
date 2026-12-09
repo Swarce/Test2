@@ -292,7 +292,8 @@ public class NavGenRealGameTests
         }
         // connectivity is report-only, but the research verdict is a good regression signal
         var disconnected = all.Where(m => m.Report.CopRobberConnected == false).Select(m => m.Report.MapId).Order().ToList();
-        Assert.Equal([2, 4, 6, 7, 12, 14, 19, 26, 30, 31, 36, 37, 51, 54, 60, 61], disconnected);
+        // "connected" = every cop and robber birth on one island (17, 20, 27: cops on islands the robbers do not share)
+        Assert.Equal([2, 4, 6, 7, 12, 14, 17, 19, 20, 26, 27, 30, 31, 36, 37, 51, 54, 60, 61], disconnected);
     }
 
     // 9.1.8: catalog codec and type-tree writer on the player's own files
@@ -371,10 +372,23 @@ public class NavGenRealGameTests
         Assert.Contains(r.Maps, m => m.MapId == 33 && m.Delivery == "delivered, replaces stock");
     }
 
-    // navmesh loader step: the C pools (mapsel_pure.h) against the player's copy. Every pool map offers the mode (map
-    // description GameMode mask), keeps ≥ 350 m² around its spawns, and has the spawns the mode uses on the mesh (team
-    // modes: cop/robber; no-team modes: every list, since bots spawn on all_Spawn); team modes also need cop and robber
-    // spawns on one island. The default patch marks every map nav-ready.
+    // review R5: an unexpected exception of one map (a generator bug) fails the build naming that map and the type,
+    // not as an anonymous AggregateException
+    [Fact]
+    public void An_unexpected_map_failure_names_the_map()
+    {
+        var g = Load();
+        Assets(g, false);   // fills the navmesh cache
+        var e = Assert.Throws<NavGenException>(() => NavAssetBuilder.GenerateAll(g.Inputs, new NavAssetOptions(),
+            id => id == 12 ? throw new IndexOutOfRangeException("synthetic") : g.Map(id)));
+        Assert.Equal("nav: map 12: IndexOutOfRangeException: synthetic", e.Message);
+    }
+
+    // navmesh loader step: the C pools (mapsel_pure.h) against the player's copy, one rule for every mode. Every pool
+    // map offers the mode (map description GameMode mask), keeps ≥ 350 m² around its spawns, and every birth of the
+    // lists the mode uses (team modes: cop/robber; no-team modes: every list, since bots spawn on all_Spawn) lies on
+    // the mesh and on ONE island. The session-safe set (first map of a session under the lock) meets the no-team rule
+    // and the team rule at once. The default patch marks every map nav-ready.
     [Fact]
     public void Loader_pools_match_the_game()
     {
@@ -391,12 +405,34 @@ public class NavGenRealGameTests
                 var rep = reports[id];
                 if ((g.Inputs.GameModes[id] >> mode.Id & 1) == 0) problems.Add($"mode {mode.Id}: map {id} does not offer it");
                 if (rep.KeptM2 < 350) problems.Add($"mode {mode.Id}: map {id} kept {rep.KeptM2:0} m²");
-                var lists = teamModes.Contains(mode.Id) ? new[] { "cop", "robber" } : ["cop", "robber", "solo", "hider", "seeker"];
-                foreach (var (list, births, off) in rep.Births.Where(b => lists.Contains(b.List)))
-                    if (off > 0) problems.Add($"mode {mode.Id}: map {id} {list} {off}/{births} births off the mesh");
-                if (teamModes.Contains(mode.Id) && rep.CopRobberConnected != true) problems.Add($"mode {mode.Id}: map {id} cop/robber not connected");
+                var lists = teamModes.Contains(mode.Id) ? new[] { "cop", "robber" } : AllLists;
+                problems.AddRange(SpawnProblems(rep, lists).Select(p => $"mode {mode.Id}: map {id} {p}"));
+                if (teamModes.Contains(mode.Id) && rep.CopRobberConnected != true) problems.Add($"mode {mode.Id}: map {id} cop/robber not on one island");
                 if (teamModes.Contains(mode.Id) && !rep.Births.Any(b => b.List == "cop" && b.Births > 0)) problems.Add($"mode {mode.Id}: map {id} has no cop spawns");
             }
+        foreach (var id in LoaderPools.Define("MS_POOL_SESSION_SAFE"))
+        {
+            var rep = reports[id];
+            problems.AddRange(SpawnProblems(rep, AllLists).Select(p => $"session-safe: map {id} {p}"));
+            if (rep.KeptM2 < 350) problems.Add($"session-safe: map {id} kept {rep.KeptM2:0} m²");
+            if (rep.CopRobberConnected != true) problems.Add($"session-safe: map {id} cop/robber not on one island");
+        }
+        // FFA/ArmRace: the maps offering them must still all fail the rule; if one passes, it belongs in MS_POOL_FFA
+        var ffaOk = Enumerable.Range(1, 64).Where(id => (g.Inputs.GameModes[id] >> 3 & 1) != 0 && reports[id].KeptM2 >= 350 &&
+            SpawnProblems(reports[id], AllLists).Count == 0).ToList();
+        Assert.Equal(LoaderPools.Modes().Single(m => m.Id == 3).Maps, ffaOk);
         Assert.Empty(problems);
+    }
+
+    private static readonly string[] AllLists = ["cop", "robber", "solo", "hider", "seeker"];
+
+    /// <summary>Births of <paramref name="lists"/> off the mesh, or on more than one island.</summary>
+    private static List<string> SpawnProblems(MapReport rep, IReadOnlyCollection<string> lists)
+    {
+        var p = new List<string>();
+        foreach (var b in rep.Births.Where(b => lists.Contains(b.List) && b.OffMesh > 0)) p.Add($"{b.List} {b.OffMesh}/{b.Births} births off the mesh");
+        if (rep.SpawnIslands(lists) > 1) p.Add($"births of {string.Join("/", lists.Where(l => rep.Births.Any(b => b.List == l && b.Births > 0)))} on {rep.SpawnIslands(lists)} islands");
+        if (!rep.Births.Any(b => lists.Contains(b.List) && b.Births > 0)) p.Add("no births of the lists the mode uses");
+        return p;
     }
 }

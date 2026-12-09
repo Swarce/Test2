@@ -20,15 +20,23 @@
 
 // ---- per-mode policy (design §6, v1: stock agent, no off-mesh links, no spawn filter) ------------------------------
 // POOL: pick from the pool (intersected with the nav-ready set), else MS_STOCK_MAP.
-// KEEP: do not touch AIMapId (modes this design leaves unchanged, or that never reach MatchingJoinRoom offline).
-// Pools exclude maps whose cop/robber spawn islands are disconnected (team modes), whose kept walkable area is
-// < 350 m2, or where births of the lists the mode uses (cop/robber for team modes, all lists for no-team modes) lie
-// > 1 m off the mesh; NavGenRealGameTests checks all of it on the player's copy, plus "every pool map offers the mode".
+// KEEP: no pool. AIMapId is set to the stock map 33, or to the session map under the session lock, so a KEEP mode
+//       never inherits an older pick of another mode (it is written only if slot 0 differs).
+// One rule for every pool, whatever the mode: every birth of the lists the mode uses (cop/robber for team modes, all
+// lists for no-team modes, since those bots spawn on all_Spawn) lies on the mesh and on ONE navmesh island, so every
+// bot can reach every other one; the kept walkable area is >= 350 m2; and the map's own description offers the mode.
+// NavGenRealGameTests.Loader_pools_match_the_game checks all of it on the player's copy.
 enum { MS_KEEP = 0, MS_POOL = 1 };
 typedef struct { int mode; int policy; uint64_t pool; const char *name; int warn_noobj; } ms_mode_t;
-// No-team modes: bots spawn on all_Spawn (every list), so every birth of the map must be on the mesh. The design's
-// candidates 6 and 13 have 3/39 and 2/10 births off the mesh on the generated meshes: out until a spawn filter exists.
-#define MS_POOL_FFA (MS_BIT(9) | MS_BIT(11) | MS_BIT(12))
+// No-team modes: every map whose description offers FFA/ArmRace (6, 9, 11, 12, 13) has its births spread over several
+// islands (or off the mesh), so the pool is empty and these modes keep the stock map 33 until off-mesh links or a
+// spawn filter exist.
+#define MS_POOL_FFA (0)
+// Session-safe maps: every birth list on one island and on the mesh, cop and robber births present, kept >= 350 m2, so
+// bots reach each other whatever mode is played on it (checked on the player's copy by the same test). Under the
+// session lock (one AI map per app session) the FIRST map of a session comes from here, because every later mode of
+// the session plays on it. (15 is not: its solo births lie on two islands; it is picked only with cnr_mapsel_multi.)
+#define MS_POOL_SESSION_SAFE (MS_BIT(1) | MS_BIT(3) | MS_BIT(5) | MS_BIT(28) | MS_BIT(33) | MS_BIT(55) | MS_BIT(59))
 static const ms_mode_t MS_MODES[] = {
     { 2,  MS_POOL, MS_BIT(1) | MS_BIT(3) | MS_BIT(5) | MS_BIT(28) | MS_BIT(33) | MS_BIT(55), "kc",        0 },
     { 5,  MS_POOL, MS_BIT(33),                                                                 "ghost",     0 },
@@ -44,6 +52,13 @@ static inline const ms_mode_t *ms_mode(int mode) {
     for (int i = 0; i < MS_NMODES; i++) if (MS_MODES[i].mode == mode) return &MS_MODES[i];
     return 0;   // every other mode: KEEP
 }
+// mSearchGameModeTag (+0x10) is written only for modes that play on the map the picker gives them (2, 3, 5, 14, 20).
+// Stronghold (and every KEEP mode) would get a room of its own mode on a map without its features (no capture
+// points, a race that never ends, ...), so those keep the stock tag (a mode-2 room), as before this step.
+static inline int ms_writes_tag(int mode) {
+    const ms_mode_t *md = ms_mode(mode);
+    return md && md->policy == MS_POOL && !md->warn_noobj;
+}
 static inline int ms_popcount(uint64_t m) { int n = 0; while (m) { m &= m - 1; n++; } return n; }
 static inline int ms_has(uint64_t mask, int map) { return map >= 1 && map <= MS_MAX_MAP && (mask & MS_BIT(map)) != 0; }
 // The n-th (0-based) set map of mask, or 0.
@@ -52,34 +67,50 @@ static inline int ms_nth(uint64_t mask, int n) {
     return 0;
 }
 
+// An il2cpp metadata variable (the target of a .got slot: Il2CppClass* or MethodInfo*) is usable only once the runtime
+// has resolved it: before that it holds an odd metadata token. Same rule as ai_hooks.c t3_nav_points.
+static inline int ms_resolved_ptr(uint64_t v) { return v != 0 && (v & 7) == 0 && v >= 0x10000; }
+
 // ---- the picker --------------------------------------------------------------------------------------------------
 enum { MS_SRC_KEEP = 0, MS_SRC_FORCE, MS_SRC_SESSION, MS_SRC_PENDING, MS_SRC_POOL, MS_SRC_FALLBACK };
 static const char *const MS_SRC_NAME[] = { "keep", "force", "session", "pending", "pool", "fallback" };
 typedef struct {
     int mode;           // the GameMode MatchingJoinRoom was called with
-    uint64_t ready;     // maps the picker may choose: the marker's list, or MS_STOCK_READY without a valid marker
-    uint64_t loadable;  // maps whose nav assets exist (ready | stock): the guard's set; force must be in it
+    uint64_t ready;     // maps the picker may choose: the marker's list if it enables pools, else MS_STOCK_READY
+    uint64_t loadable;  // maps whose nav assets exist (marker list | stock): the guard's set; force must be in it
     int pending;        // create-room selection (map id, 0 = none); the caller consumes it after this call
     int session_map;    // map the last LoadNavMeshScenes of this app session loaded (0 = none yet)
     int session_lock;   // 1: one AI map per app session (design R3: NavMeshData is never removed)
     int force;          // device-test override (map id, 0 = none)
     uint32_t rnd;       // random value for the pool pick
 } ms_in_t;
-typedef struct { int map; int src; int candidates; int warn_noobj; } ms_out_t;   // map 0 = leave AIMapId alone
+// map: the AIMapId to write (0 = write nothing). botless: the session map is not safe for this mode (bots could not
+// reach each other on it) and a second navmesh must not be loaded, so this battle runs without bots.
+typedef struct { int map; int src; int candidates; int warn_noobj; int botless; } ms_out_t;
 
 static inline ms_out_t ms_pick(const ms_in_t *in) {
-    ms_out_t o = { 0, MS_SRC_KEEP, 0, 0 };
+    ms_out_t o = { 0, MS_SRC_KEEP, 0, 0, 0 };
     const ms_mode_t *md = ms_mode(in->mode);
-    if (!md || md->policy != MS_POOL) return o;
+    int session = in->session_lock && in->session_map && ms_has(in->loadable, in->session_map) ? in->session_map : 0;
+    if (!md || md->policy != MS_POOL) {   // KEEP: stock map, or the map this session already loaded
+        o.map = session ? session : MS_STOCK_MAP;
+        return o;
+    }
     uint64_t cand = md->pool & in->ready;
     o.candidates = ms_popcount(cand);
     o.warn_noobj = md->warn_noobj;
     if (in->force && ms_has(in->loadable, in->force)) { o.map = in->force; o.src = MS_SRC_FORCE; return o; }
-    if (in->session_lock && in->session_map && ms_has(in->loadable, in->session_map)) {
-        o.map = in->session_map; o.src = MS_SRC_SESSION; return o;
+    if (session) {
+        o.map = session; o.src = MS_SRC_SESSION;
+        // safe: session-safe, the stock map, or a map of this mode's own pool
+        o.botless = !ms_has(MS_POOL_SESSION_SAFE | cand | MS_BIT(MS_STOCK_MAP), session);
+        return o;
     }
-    if (in->pending && ms_has(cand, in->pending)) { o.map = in->pending; o.src = MS_SRC_PENDING; return o; }
-    if (o.candidates > 0) { o.map = ms_nth(cand, (int)(in->rnd % (uint32_t)o.candidates)); o.src = MS_SRC_POOL; return o; }
+    // under the lock this pick becomes the map of every later mode: session-safe maps only
+    uint64_t first = in->session_lock ? cand & MS_POOL_SESSION_SAFE : cand;
+    int n = ms_popcount(first);
+    if (in->pending && ms_has(first, in->pending)) { o.map = in->pending; o.src = MS_SRC_PENDING; return o; }
+    if (n > 0) { o.map = ms_nth(first, (int)(in->rnd % (uint32_t)n)); o.src = MS_SRC_POOL; return o; }
     o.map = MS_STOCK_MAP; o.src = MS_SRC_FALLBACK;
     return o;
 }
@@ -120,6 +151,9 @@ static inline const char *ms_mask_str(const char *name, uint64_t mask, char *buf
 //   bundle <apk entry path> <size in bytes>
 //   catalog <apk entry path> <crc32 of the patched catalog, 8 hex digits>
 //   maps <comma-separated map ids whose four nav keys resolve in the patched catalog>
+//   pools 1                      (optional; only cnr-patch --nav-pools writes it)
+// Without "pools 1" the listed maps are loadable (cnr_mapsel_force, the guard) but the picker keeps the stock map 33:
+// random per-mode pools stay off until the device tests pass (design: staged rollout).
 // The loader trusts the list only if the bundle entry exists with that size and the catalog entry has that CRC, i.e.
 // the installed base.apk still carries exactly what the patcher wrote.
 #define MS_MARKER_PATH "assets/cnr/nav_ready.txt"
@@ -129,6 +163,7 @@ typedef struct {
     char bundle[MS_PATH_MAX]; uint64_t bundle_size;
     char catalog[MS_PATH_MAX]; uint32_t catalog_crc;
     uint64_t maps;
+    int pools;          // 1: the picker may use the maps (random per-mode pools)
 } ms_marker_t;
 
 static inline int ms_isdigit(char c) { return c >= '0' && c <= '9'; }
@@ -206,11 +241,15 @@ static inline int ms_marker_parse(const char *txt, int len, ms_marker_t *m) {
                     } else return -1;
                 }
                 seen |= 8;
+            } else if (strcmp(key, "pools") == 0) {
+                if ((seen & 16) || ms_tok(&q, eol, b, sizeof b) || (strcmp(b, "0") != 0 && strcmp(b, "1") != 0)) return -1;
+                m->pools = b[0] == '1';
+                seen |= 16;
             } // unknown keys: ignored (forward compatible)
         }
         p = eol < end ? eol + 1 : end;
     }
-    return (seen == 15 && m->maps) ? 0 : -1;
+    return ((seen & 15) == 15 && m->maps) ? 0 : -1;
 }
 
 // ---- ZIP (APK) central directory, read-only; no ZIP64, no encryption -----------------------------------------------
@@ -284,6 +323,25 @@ static inline int ms_marker_check(const ms_marker_t *m, const uint8_t *cd, uint3
     if (rc == 0) return MS_MK_NO_CATALOG;
     if (c.crc != m->catalog_crc) return MS_MK_CATALOG_CRC;
     return MS_MK_OK;
+}
+
+// ---- which base.apk is ours ----------------------------------------------------------------------------------------
+// /proc/self/maps also maps OTHER packages' base.apk (WebView, Play services, ...), so a line is accepted only if its
+// path ends in "/base.apk" and its folder is this package's install folder ("/data/app/[~~x==/]<pkg>-<y>/base.apk").
+// Returns the start of the path inside line (cut at the newline), or 0.
+#define MS_PKG "com.joydo.minestrikenew"
+static inline char *ms_maps_line_base_apk(char *line) {
+    char *p = strchr(line, '/');
+    if (!p) return 0;
+    size_t n = strcspn(p, "\n");
+    p[n] = 0;
+    if (n < 9 || strcmp(p + n - 9, "/base.apk") != 0) return 0;
+    const char *dir_end = p + n - 9;          // the '/' before base.apk
+    const char *dir = dir_end;
+    while (dir > p && dir[-1] != '/') dir--;  // the install folder's own name: "<pkg>-<y>"
+    size_t pl = strlen(MS_PKG);
+    if ((size_t)(dir_end - dir) <= pl || strncmp(dir, MS_PKG, pl) != 0 || dir[pl] != '-') return 0;
+    return p;
 }
 
 // Pending create-room selection: mCurCustomIndex + 1 (the game's own MapSelectName), valid for a short time only.

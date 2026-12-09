@@ -386,3 +386,32 @@ OnCompetitionResult runs (it sets isShow and ignores later answers). The respons
 After it, ShowRewardResult may ask for battle-pass exp (TryReceiveBattlePassExtraRewardsRequest, modes 9/17/18/20)
 behind a modal spinner; the weapon-relation request only logs. The server answers all three. Modes 9 and 19 use a
 different result path (GetBattleSoloResultRequest / GetBattleResultRequest), not handled yet.
+
+## Map selection and generated navigation (navmesh loader step)
+
+Until now every offline bot match used map 33: `LobbyMatchCtrl.AIMapId` is `{33, 1}` and slot 0 is always read
+offline, once for the room (0x315E45C) and once for the navmesh (0x3309908). Only maps 1 and 33 ship navigation
+assets. The patcher now generates them for every system map (design: [navmesh.md](navmesh.md)), and libcnrboot
+(`hosts/embedded/native/mapsel.c`) chooses the map:
+
+- **MatchingJoinRoom** 0x3FAB9D8 handler (every hit): for modes 2, 3, 5, 14 and 20 writes the mode to
+  `mSearchGameModeTag` (+0x10), so a create-room "Match" with mode 3 (5, 14, 20) now makes a room of that mode instead
+  of mode 2; Stronghold (1) and the modes without a pool (4, 10, ...) keep the mode-2 room, since map 33 lacks their
+  features. Picks a map from the mode's pool and writes it to **both** AIMapId slots, so room and navmesh always
+  agree. Modes without a pool get the session map (or 33), never an older pick of another mode.
+- **PressMathingButton** 0x43F8504: the create-room map selection is used by the next Match if it is in the pool.
+- **LoadNavMeshScenes** 0x330A77C / **InitAllAIPlayer** 0x330B204 guard: a system map without nav assets is played
+  without bots instead of throwing in `NetworkLogic::Start`.
+- **Which maps are nav-ready** comes from `assets/cnr/nav_ready.txt`, written by cnr-patch with the nav bundle and
+  checked against the installed `base.apk` (bundle size, catalog CRC). A player without the generated bundle keeps
+  today's behaviour (map 33 for every mode).
+- **Random pools are opt-in** (`cnr-patch --nav-pools`, recorded in the marker) until the device tests pass: a plain
+  patch keeps map 33 for every mode; the generated maps can be forced for tests (`cnr_mapsel_force`).
+- One AI map per app session (the game never removes a navmesh), chosen from maps where every spawn list lies on one
+  navmesh island, so bots reach each other in every later mode; FFA/ArmRace stay on 33 (every map offering them has
+  split spawns). Breadcrumb `mapsel: mode=%d pool=%s pick=%d src=...`. Switches: `files/cnr_no_mapsel` (full effect
+  after an app restart: AIMapId keeps the last pick), `cnr_mapsel_multi`, `cnr_mapsel_force`.
+
+All of it is expected; to be confirmed on a device (test order in [navmesh.md](navmesh.md)). Not yet covered:
+create-room "Create" and create-room hide-and-seek (the A4b redirects), bot-less Peace/Parkour on their own maps, and
+mode-specific objectives (Stronghold falls back to map 33 with a warning).

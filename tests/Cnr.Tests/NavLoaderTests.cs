@@ -51,6 +51,14 @@ public static partial class LoaderPools
         return [.. maps];
     }
 
+    /// <summary>A <c>#define MS_POOL_X (...)</c> set, e.g. MS_POOL_SESSION_SAFE.</summary>
+    public static List<int> Define(string name)
+    {
+        var defines = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        foreach (Match d in DefineRx().Matches(Header())) defines[d.Groups[1].Value] = Bits(d.Groups[2].Value, defines);
+        return defines.TryGetValue(name, out var v) ? v : throw new KeyNotFoundException(name + " is not defined in mapsel_pure.h");
+    }
+
     [GeneratedRegex(@"#define (MS_POOL_\w+) \(([^\n]*)\)")]
     private static partial Regex DefineRx();
     [GeneratedRegex(@"\{\s*(\d+),\s*(MS_POOL|MS_KEEP),\s*([^,]+),\s*""(\w+)"",\s*([01])\s*\}")]
@@ -65,10 +73,10 @@ public class NavLoaderTests
     [Fact]
     public void Marker_is_written_in_the_format_the_loader_parses()
     {
-        var c = new NavReadyMarker.Content("assets/aa/Android/cnrnav_assets_all_0123456789abcdef0123456789abcdef.bundle", 4625110,
+        var c = new NavReadyMarker.Content("assets/aa/Android/cnrnav_assets_all_0123456789abcdef0123456789abcdef.bundle", 1234567,
             "assets/aa/catalog.json", 0x0A1B2C3Du, [33, 1, 3]);
         var bytes = NavReadyMarker.Write(c);
-        Assert.Equal("cnrnav-ready 1\nbundle assets/aa/Android/cnrnav_assets_all_0123456789abcdef0123456789abcdef.bundle 4625110\n" +
+        Assert.Equal("cnrnav-ready 1\nbundle assets/aa/Android/cnrnav_assets_all_0123456789abcdef0123456789abcdef.bundle 1234567\n" +
                      "catalog assets/aa/catalog.json 0a1b2c3d\nmaps 1,3,33\n", Encoding.ASCII.GetString(bytes));
         var back = NavReadyMarker.Parse(bytes);
         Assert.NotNull(back);
@@ -98,6 +106,15 @@ public class NavLoaderTests
         ];
         foreach (var b in bad) Assert.Null(NavReadyMarker.Parse(Encoding.ASCII.GetBytes(b)));
         Assert.NotNull(NavReadyMarker.Parse("cnrnav-ready 1\r\nbundle assets/b 5\r\ncatalog assets/c 00000000\r\nfuture x\r\nmaps 7\r\n"u8));
+
+        // random pools: only with --nav-pools ("pools 1"); absent = off
+        Assert.False(back.Pools);
+        var on = NavReadyMarker.Write(c with { Pools = true });
+        Assert.EndsWith("maps 1,3,33\npools 1\n", Encoding.ASCII.GetString(on), StringComparison.Ordinal);
+        Assert.True(NavReadyMarker.Parse(on)!.Pools);
+        Assert.False(NavReadyMarker.Parse("cnrnav-ready 1\npools 0\nbundle assets/b 5\ncatalog assets/c 00000000\nmaps 7\n"u8)!.Pools);
+        foreach (var b in new[] { "pools 2\n", "pools 1\npools 1\n", "pools\n" })
+            Assert.Null(NavReadyMarker.Parse(Encoding.ASCII.GetBytes("cnrnav-ready 1\nbundle assets/b 5\ncatalog assets/c 00000000\nmaps 7\n" + b)));
     }
 
     [Fact]
@@ -117,12 +134,13 @@ public class NavLoaderTests
         Assert.All(modes.Values, m => Assert.True(m.Pool));
         Assert.Equal([1, 3, 5, 28, 33, 55], modes[2].Maps);
         Assert.Equal([33], modes[5].Maps);
-        Assert.Equal([9, 11, 12], modes[3].Maps);
+        Assert.Empty(modes[3].Maps);   // every FFA/ArmRace map has its births on several islands
         Assert.Equal(modes[3].Maps, modes[14].Maps);
         Assert.Equal([1, 15, 59], modes[20].Maps);
         Assert.Empty(modes[1].Maps);
         Assert.True(modes[1].WarnNoObjective);
         Assert.All(modes.Values.SelectMany(m => m.Maps), id => Assert.InRange(id, 1, NavInputs.SystemMapMaxIndex));
+        Assert.Equal([1, 3, 5, 28, 33, 55, 59], LoaderPools.Define("MS_POOL_SESSION_SAFE"));
     }
 
     [Fact]

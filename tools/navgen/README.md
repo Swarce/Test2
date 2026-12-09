@@ -34,7 +34,7 @@ tiles byte-identically (IoU 1.000), map 33 IoU 0.904, all 64 maps validate with 
 ```
 scripts/build.sh build
 dotnet test --project tests/Cnr.Tests                                  # synthetic tests (NavGenTests)
-CNR_XAPK=<your game copy> dotnet test --project tests/Cnr.Tests        # + NavGenRealGameTests (~30 s)
+CNR_XAPK=<your game copy> dotnet test --project tests/Cnr.Tests        # + NavGenRealGameTests (~60-75 s)
 ```
 
 The real-game tests read everything in memory and write nothing.
@@ -44,7 +44,14 @@ The real-game tests read everything in memory and write nothing.
 `Cnr.NavGen.Cli` (`scripts/build.sh navgen report|assets|tiles`, needs `CNR_XAPK`) writes only under a git-ignored
 `build/` folder (default `build/nav`) and refuses any other folder inside a git work tree.
 
+## Loader
+
+The device side lives in libcnrboot: `hosts/embedded/native/mapsel.c` (handlers on MatchingJoinRoom,
+PressMathingButton, LoadNavMeshScenes, InitAllAIPlayer) with its rules in `mapsel_pure.h` (pools, picker, guard,
+nav-ready marker). The patcher writes `assets/cnr/nav_ready.txt` with the bundle; random per-mode pools only with
+`cnr-patch --nav-pools`. Design: [docs/design/navmesh.md](../../docs/design/navmesh.md) "Loader".
+
 ## Not done yet
 
-The loader-side map selection (handler on MatchingJoinRoom, LoadNavMeshScenes guard, per-mode pools), off-mesh links
-and a spawn filter. Third-party notices: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Off-mesh links, a spawn filter for births off the mesh or on small islands (FFA/ArmRace maps), and every device test
+(expected; to be confirmed on a device). Third-party notices: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

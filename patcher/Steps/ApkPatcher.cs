@@ -18,6 +18,9 @@ public sealed class PatchOptions
     public bool NavAssets { get; set; } = true;
     /// <summary>Re-point the stock nav keys (maps 1, 33) to the generated assets (<c>--nav-regen-stock</c>).</summary>
     public bool NavRegenerateStock { get; set; }
+    /// <summary>Let the loader pick random maps from the per-mode pools (<c>--nav-pools</c>; written to the nav-ready
+    /// marker). Off by default: staged rollout, every bot match stays on map 33 until the device tests pass.</summary>
+    public bool NavPools { get; set; }
     /// <summary>Device-test option: deliver only these maps (all are still generated and validated).</summary>
     public IReadOnlySet<int>? NavMaps { get; set; }
 }

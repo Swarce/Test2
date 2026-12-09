@@ -31,7 +31,7 @@ from the voxel map data, the same way Unity baked the stock ones.
 | tiles | `Nav/TileConverter.cs`, `Nav/Vand*.cs` | Unity "VAND" v16 tiles, detail + BV rebuild, validation (errors fail the map) |
 | poly graph | `Nav/NavGraph.cs` | internal neighbours + cross-tile portals within the 0.4 m climb; union-find components |
 | NavPoints | `Nav/NavPoints.cs` | see below |
-| report | `NavAssetBuilder.cs` (`MapReport`) | tiles, polys, walkable / kept m², islands, points (cover), max gap, cop/robber connected, off-mesh births, unmatched portals |
+| report | `NavAssetBuilder.cs` (`MapReport`) | tiles, polys, walkable / kept m², islands, points (cover), max gap, cop/robber on one island, births per list (off the mesh, islands spanned), islands of all lists, unmatched portals |
 | bundle | `Unity/NavBundle.cs`, `Unity/BundleWriter.cs`, `Unity/TypeTreeWriter.cs` | see "Delivery" |
 | catalog | `Unity/Catalog.cs` | see "Delivery" |
 | checks | `NavAssetCheck.cs` | structural re-read of the bundle and catalog, before writing and again from the output APK |
@@ -53,8 +53,9 @@ within 10 m), `FindFarTarget` (> 20 m) and our `cnr_find_cover` (first 192 point
    world − 0.5 on each axis, y = block top (nav y − 1/12). The game instantiates the prefab at (0.5, 0.5, 0.5).
 
 Connectivity, kept area and off-mesh births are **report-only**: they never fail a patch. They feed the per-mode map
-pools of the loader step (maps whose cop and robber spawns are on separate islands stay out of team modes until
-off-mesh links exist).
+pools of the loader step. The report shows, per birth list, how many births lie off the mesh and how many navmesh
+islands the others span, the islands all lists span together, and "cop/robber on one island" (every cop and robber
+birth on a single island; an overlap of some cop and some robber island is not enough).
 
 ## Delivery
 
@@ -92,16 +93,21 @@ exactly their existing keys.
 - refuses an APK that already holds a `cnrnav_assets_all_*` bundle or catalog entries for one;
 - after writing, re-reads the bundle and catalog from the output APK, compares them with what was generated and
   repeats the structural checks;
-- the report gets one line per map plus the bundle sha256 and the catalog delta.
+- the report gets one line per map plus the bundle sha256 and the catalog delta;
+- a failure of any map (an unexpected exception included) names the map and the exception type, and every nav
+  failure message ends with "(pass --no-nav to patch without the bot navigation assets)".
 
 - writes `assets/cnr/nav_ready.txt` (Stored) for the loader: the maps whose four keys resolve in the patched catalog,
   the bundle entry and size, and the CRC-32 of the patched catalog (see "Loader"); verified on the output like the
   bundle.
 
-Options: `--no-nav` (skip), `--nav-regen-stock` (also replace the stock maps' assets; off until device test i-b),
-`--nav-maps a,b` (device tests: deliver only these maps; all are still generated and checked).
+Options: `--no-nav` (skip), `--nav-pools` (let bot matches pick random maps from the per-mode pools; off by default,
+see "Loader"), `--nav-regen-stock` (also replace the stock maps' assets; off until device test i-b), `--nav-maps a,b`
+(device tests: deliver only these maps; all are still generated and checked).
 
-Cost: about 25 s for 64 maps on 4 cores (password search ~6 s, generation in parallel), ~4.6 MB bundle.
+Cost: about 25 s for 64 maps on 4 cores (password search ~6 s, generation in parallel), ~4.6 MB bundle. Memory: at
+most 4 maps are generated at once whatever the core count (`NavAssetOptions.MaxParallelism`); peak about 1.2 GB
+measured at 4 (navgen report), plus the APK entries cnr-patch holds in memory.
 
 ## Loader: which map a match uses
 
@@ -112,9 +118,9 @@ runs on every hit, before the trace log budget:
 
 | site | what the handler does |
 | --- | --- |
-| `LobbyMatchCtrl::MatchingJoinRoom` 0x3FAB9D8 (clear, `F81C0FFE`) | checks x0 is a LobbyMatchCtrl (klass slot 0x72FA1F8 resolved, class initialised), writes the mode w1 to `mSearchGameModeTag` (+0x10; the AI branch creates the room with it), picks a map and writes it to **both** `AIMapId[0]` and `[1]` (array length ≥ 2) |
-| `LobbyCreateRoomWindow::PressMathingButton` 0x43F8504 (clear, `A9BE57FE`, new trace target) | remembers the create-room selection `mCurCustomIndex + 1`, read from memory; the next Match within 15 s uses it if it is in the mode's pool |
-| `NetworkLogic::LoadNavMeshScenes` 0x330A77C (enc, `D102C3FF`) | guard: a system map without nav assets resumes at a `ret` (bot-less battle, no throw); otherwise records the session map |
+| `LobbyMatchCtrl::MatchingJoinRoom` 0x3FAB9D8 (clear, `F81C0FFE`) | checks x0 is a LobbyMatchCtrl (klass read through the .got slot 0x72FA1F8 and the metadata variable it points at, resolved and class initialised), for modes 2, 3, 5, 14, 20 writes the mode w1 to `mSearchGameModeTag` (+0x10; the AI branch creates the room with it), picks a map and writes it to **both** `AIMapId[0]` and `[1]` (array length ≥ 2) |
+| `LobbyCreateRoomWindow::PressMathingButton` 0x43F8504 (clear, `A9BE57FE`, new trace target) | remembers the create-room selection `mCurCustomIndex + 1`, read from memory (MethodInfo through the .got slot 0x7300818 and its variable); the next Match within 15 s uses it if it is in the mode's pool |
+| `NetworkLogic::LoadNavMeshScenes` 0x330A77C (enc, `D102C3FF`) | guard: a system map without nav assets, or a session map not safe for the mode (below), resumes at a `ret` (bot-less battle, no throw); otherwise records the session map |
 | `NetworkLogic::InitAllAIPlayer` 0x330B204 (enc, `FC1D0FE8`) | skipped for the rest of a bot-less battle (NewRoundInitPlayer tail-calls it) |
 | `LobbyManager::CreateRoom` 0x315E608 | logs the room's mode argument (w4) |
 
@@ -126,13 +132,24 @@ cnrnav-ready 1
 bundle assets/aa/Android/cnrnav_assets_all_<md5>.bundle <size>
 catalog assets/aa/catalog.json <crc32 of the patched catalog>
 maps 1,2,3,...
+pools 1          (only with --nav-pools)
 ```
 
+Both il2cpp addresses the loader reads are `.got` slots: each holds the address of a metadata variable, and that
+variable holds the `Il2CppClass*` / `MethodInfo*` once the runtime has resolved it (an odd token before). The loader
+reads them with two loads, as the game does (MatchingJoinRoom 0x3FABFFC) and as `ai_hooks.c` does for NetworkLogic.
+
 At start (gate thread; retried at the first Match if needed) the loader finds the installed `base.apk` (the mapping
-in `/proc/self/maps`, else next to its own library), reads the ZIP central directory, and trusts the list only if the
+in `/proc/self/maps` whose folder is this package's install folder, since WebView and other packages map their own
+`base.apk` too; else next to its own library), reads the ZIP central directory, and trusts the list only if the
 marker is Stored with a good CRC, the bundle entry exists with that size and the catalog entry has that CRC. A
 player without the generated bundle (`--no-nav`, an older patch, or a catalog replaced later) has no valid marker and
 keeps today's behaviour: every match uses map 33; the guard allows only the stock maps 1 and 33.
+
+**Staged rollout.** A valid marker without `pools 1` (plain `cnr-patch`) makes the listed maps loadable (the guard,
+`cnr_mapsel_force`) but the picker keeps map 33 for every mode, as today. Random per-mode pools need
+`cnr-patch --nav-pools`; that is meant for after device tests 1-4 pass. If Unity refused the generated bundle, a
+plain patch would therefore only affect forced test matches.
 
 **Policy** (v1: stock agent, no off-mesh links, no spawn filter):
 
@@ -140,26 +157,40 @@ keeps today's behaviour: every match uses map 33; the guard allows only the stoc
 | --- | --- | --- |
 | 2 KillingComp | 1, 3, 5, 28, 33, 55 | 33 |
 | 5 Ghost | 33 | 33 |
-| 3 FFA, 14 ArmRace | 9, 11, 12 | 33 |
+| 3 FFA, 14 ArmRace | none (every map offering them fails the rule below) | 33 |
 | 20 PartyWars | 1, 15, 59 | 33 |
 | 1 Stronghold | none yet (no objective AI) | 33, `warn=no-objective-ai` |
-| any other | AIMapId left alone | |
+| any other (KEEP) | no pool: the session map under the lock, else 33; written only if slot 0 differs | |
 
-Pools keep out maps whose cop and robber spawns are on separate islands (team modes), whose kept area is < 350 m², or
-whose spawns the mode uses lie off the mesh (team modes: cop/robber; no-team modes: every list, because bots spawn on
-all_Spawn). That last rule drops the design's FFA candidates 6 (3/39 births off the mesh) and 13 (2/10).
-`NavGenRealGameTests.Loader_pools_match_the_game` checks every pool on the player's copy, including that each map
-offers the mode in its own description. The pools are plain map ids; no geometry or description data is stored.
+One rule for every pool: every birth of the lists the mode uses (team modes: cop/robber; no-team modes: every list,
+because bots spawn on all_Spawn) lies on the mesh **and on one navmesh island**, the kept area is ≥ 350 m², and the
+map's own description offers the mode. Every map offering FFA/ArmRace (6, 9, 11, 12, 13) has its births spread over
+several islands (map 9: 12) or off the mesh, so those modes stay on 33 until off-mesh links or a spawn filter exist.
+`NavGenRealGameTests.Loader_pools_match_the_game` checks every pool on the player's copy, and that no FFA map passes
+the rule unnoticed. The pools are plain map ids; no geometry or description data is stored.
+
+**Session-safe maps** {1, 3, 5, 28, 33, 55, 59}: all birth lists on one island and on the mesh, cop and robber
+births present, kept ≥ 350 m² (checked by the same test). Bots reach each other on them whatever mode is played.
 
 Order of the pick: a device-test force file, then the **session map** (one AI map per app session: the game never
 removes a NavMeshData and all maps share world coordinates, so a second map could leave ghost floors), then the
-pending create-room selection, then a random pool map, then 33.
+pending create-room selection, then a random pool map, then 33. Under the session lock the first map of a session
+comes from the session-safe part of the pool (15 is picked only with `cnr_mapsel_multi`), because every later mode
+plays on it. If the session map is neither session-safe nor in the mode's pool (only after a forced map, or the lock
+toggled), the battle runs bot-less on it (`botless=session-map-unsafe-for-mode`) rather than on a map where bots
+cannot reach each other or on a second navmesh. KEEP modes (no pool) play on the session map (or 33), whatever their
+description offers.
 
-Device switches (files in `/data/data/com.joydo.minestrikenew/files/`): `cnr_no_mapsel` (handlers do nothing),
+`mSearchGameModeTag` is written only for the modes that play on their pick (2, 3, 5, 14, 20): a create-room "Match"
+with mode 3, 5, 14 or 20 makes a room of that mode instead of mode 2. Stronghold (1) and the KEEP modes (4, 10, ...)
+keep the stock tag (a mode-2 room) as before, since map 33 lacks their features (capture points, race blocks).
+
+Device switches (files in `/data/data/com.joydo.minestrikenew/files/`): `cnr_no_mapsel` (handlers and guard do
+nothing from then on; `AIMapId` is a static that keeps the last pick, so full stock behaviour needs an app restart),
 `cnr_mapsel_multi` (no session lock, for device test iii), `cnr_mapsel_force` (a map id; used if its nav assets
-exist, e.g. `1` for the first map-1 test).
+exist, e.g. `1` for the first map-1 test; works without `--nav-pools`).
 
-Breadcrumbs: `mapsel: nav marker ok ... N maps nav-ready` (or the reason it is not trusted),
+Breadcrumbs: `mapsel: nav marker ok ... N maps nav-ready ...; pools on|off` (or the reason it is not trusted),
 `mapsel: mode=%d pool=%s pick=%d src=force|session|pending|pool|fallback|keep tag_was=...`,
 `mapsel: LoadNavMeshScenes map=%d nav=yes|no`, `mapsel: CreateRoom ... mode(w4)=%d`. The `pick` must equal
 `LoadNavMeshScenes map` and `SetMode x0` must equal the mode.
@@ -187,14 +218,15 @@ The CLI refuses an output folder inside a git work tree unless it is under a (gi
 
 ## Device tests (in order)
 
-1. Catalog + bundle (`--nav-maps 3`), map selection unchanged: the game boots and plays the stock map as before,
-   no Addressables errors.
-2. `--nav-regen-stock`, map selection unchanged: regenerated map 33 through the new bundle; bots behave as with the
-   stock asset; no "Loading NavMesh failed" messages.
+1. Catalog + bundle (`--nav-maps 3`, no `--nav-pools`): the game boots and plays map 33 as before, no Addressables
+   errors; the log has `mapsel: nav marker ok ... 3 maps nav-ready {1,3,33}; pools off`.
+2. `--nav-regen-stock` (no `--nav-pools`): regenerated map 33 through the new bundle; bots behave as with the stock
+   asset; no "Loading NavMesh failed" messages.
 3. Map 1 with `cnr_mapsel_force` = `1` (stock assets, never run on a device).
 4. A connected team map: `cnr_mapsel_force` = `3` (or 5, 28, 55): `LoadNavMeshScenes map=3`, no NavMesh /
    AssetBundle / "not close enough" errors, bots cross to the enemy side.
-5. Larger and special maps (a 9-tile map, map 17 world clip, a roof-layer map), then the random pools.
+5. Larger and special maps (a 9-tile map, map 17 world clip, a roof-layer map), then the random pools
+   (`--nav-pools`).
 6. Several maps in one session with `cnr_mapsel_multi` (NavMeshData is never removed by the game; meshes may pile
    up). Until this passes the loader keeps one map per app session.
 
@@ -207,3 +239,9 @@ The CLI refuses an output folder inside a git work tree unless it is under a (gi
   0x43F6E9C / 0x3FAB58C redirects of DESIGN_modes_maps A4b are not installed); bot-less Peace/Parkour on their own
   maps is not offered by the picker (the guard alone supports it); FFA bots stay passive until the FFA fix.
 - The `mCurCustomIndex + 1` = map id rule for the create-room selection is read from code, not seen on a device.
+- The session lock keeps the first AI map (session-safe: bots reach each other in every mode) for every later mode of
+  the app session, also a mode the map does not offer in its description (e.g. Ghost or FFA after a KillingComp match
+  on 55). Today's stock build does the same with map 33 for every mode; expected to play, to be confirmed on a device.
+- A bot-less battle (guard, or an unsafe session map) has not run on a device; the picker avoids both in normal use.
+- Random pools are off unless the APK was patched with `--nav-pools` (staged rollout); turn the default on once device
+  tests 1-4 pass.

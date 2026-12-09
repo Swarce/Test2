@@ -11,6 +11,7 @@ namespace Cnr.Patcher.Steps;
 public static class NavAssets
 {
     public const string BundlePrefix = "cnrnav_assets_all_";
+    private const string NoNavHint = " (pass --no-nav to patch without the bot navigation assets)";
 
     /// <summary>The player's APK entries as generator inputs (read on demand, original bytes).</summary>
     private sealed class ZipGameFiles(ZipReader reader) : IGameFiles
@@ -29,12 +30,12 @@ public static class NavAssets
             throw new PatchFailedException($"nav: the APK already has a {BundlePrefix}* bundle; is this APK already patched?");
         if (baseApk.Find(NavReadyMarker.Path) is not null)
             throw new PatchFailedException($"nav: the APK already has {NavReadyMarker.Path}; is this APK already patched?");
-        var catalogEntry = baseApk.Find(GameAssets.CatalogJson) ?? throw new PatchFailedException($"nav: {GameAssets.CatalogJson} is not in the base APK (pass --no-nav to skip the bot navigation assets)");
+        var catalogEntry = baseApk.Find(GameAssets.CatalogJson) ?? throw new PatchFailedException($"nav: {GameAssets.CatalogJson} is not in the base APK" + NoNavHint);
         var stockCatalog = baseApk.ReadAll(catalogEntry);
         if (stockCatalog.AsSpan().IndexOf(System.Text.Encoding.ASCII.GetBytes(BundlePrefix)) >= 0)
             throw new PatchFailedException("nav: the catalog already lists generated nav assets; is this APK already patched?");
         if (baseApk.Find(GameAssets.MapZip) is null)
-            throw new PatchFailedException($"nav: {GameAssets.MapZip} is not in the base APK (pass --no-nav to skip the bot navigation assets)");
+            throw new PatchFailedException($"nav: {GameAssets.MapZip} is not in the base APK" + NoNavHint);
         var o = new NavAssetOptions { RegenerateStockMaps = options.NavRegenerateStock, DeliverOnly = options.NavMaps };
         note($"nav: generating navmeshes and NavPoints for system maps 1..{NavInputs.SystemMapMaxIndex} (stock maps {(o.RegenerateStockMaps ? "regenerated" : "kept")}" +
              (o.DeliverOnly is null ? ")" : $", delivering only {NavAssetBuilder.Describe(o.DeliverOnly.Order().ToList())})"));
@@ -45,13 +46,23 @@ public static class NavAssets
             var result = NavAssetBuilder.Build(inputs, files.Read(files.Find(GameAssets.GuideBundle())), stockCatalog, o, note);
             if (baseApk.Find(result.BundlePath) is not null) throw new PatchFailedException($"nav: {result.BundlePath} already exists in the APK");
             var marker = NavReadyMarker.Write(new NavReadyMarker.Content(result.BundlePath, result.Bundle.Length, GameAssets.CatalogJson,
-                Crc32.Compute(result.Catalog), result.Ready));
-            note($"nav: loader marker {NavReadyMarker.Path} written ({result.Ready.Count} maps nav-ready)");
+                Crc32.Compute(result.Catalog), result.Ready, options.NavPools));
+            note($"nav: loader marker {NavReadyMarker.Path} written ({result.Ready.Count} maps nav-ready; random map pools " +
+                 (options.NavPools ? "ON (--nav-pools))" : "off: bot matches stay on map 33, pass --nav-pools to enable them)"));
             return new Output(result, stockCatalog, marker);
+        }
+        catch (PatchFailedException e) when (!e.Message.EndsWith(NoNavHint, StringComparison.Ordinal))
+        {
+            throw new PatchFailedException(e.Message + NoNavHint);
         }
         catch (Exception e) when (e is NavGenException or InvalidDataException or FileNotFoundException or NotSupportedException)
         {
-            throw new PatchFailedException(e.Message.StartsWith("nav:", StringComparison.Ordinal) ? e.Message : "nav: " + e.Message);
+            throw new PatchFailedException((e.Message.StartsWith("nav:", StringComparison.Ordinal) ? e.Message : "nav: " + e.Message) + NoNavHint);
+        }
+        catch (Exception e) when (e is not PatchFailedException and not OutOfMemoryException)
+        {
+            // anything else from the generator (a bug): name it, and say how to patch without it
+            throw new PatchFailedException($"nav: unexpected {e.GetType().Name}: {e.Message}" + NoNavHint);
         }
     }
 

@@ -29,24 +29,40 @@ static void test_pools(void) {
     for (int i = 0; i < MS_NMODES; i++) {
         for (int j = i + 1; j < MS_NMODES; j++) CHECK(MS_MODES[i].mode != MS_MODES[j].mode, "mode %d twice", MS_MODES[i].mode);
         // design §6 v1: every pool map is a system map; the stock map is in the KC and Ghost pools
-        CHECK(MS_MODES[i].warn_noobj ? MS_MODES[i].pool == 0 : MS_MODES[i].pool != 0, "pool of mode %d", MS_MODES[i].mode);
+        CHECK(!MS_MODES[i].warn_noobj || MS_MODES[i].pool == 0, "pool of mode %d", MS_MODES[i].mode);
     }
     CHECK(ms_has(ms_mode(2)->pool, 33) && ms_has(ms_mode(5)->pool, 33), "33 in KC/Ghost pools");
     CHECK(ms_mode(2)->pool == (MS_BIT(1) | MS_BIT(3) | MS_BIT(5) | MS_BIT(28) | MS_BIT(33) | MS_BIT(55)), "KC pool");
     CHECK(ms_mode(5)->pool == MS_BIT(33), "Ghost pool");
-    CHECK(ms_mode(3)->pool == ms_mode(14)->pool && ms_mode(3)->pool == (MS_BIT(9) | MS_BIT(11) | MS_BIT(12)), "FFA/ArmRace pools");
+    // FFA/ArmRace: every map offering them has its births on several islands (review R1/R2): empty until a spawn filter
+    CHECK(ms_mode(3)->pool == ms_mode(14)->pool && ms_mode(3)->pool == 0, "FFA/ArmRace pools");
+    CHECK(MS_POOL_SESSION_SAFE == (MS_BIT(1) | MS_BIT(3) | MS_BIT(5) | MS_BIT(28) | MS_BIT(33) | MS_BIT(55) | MS_BIT(59)), "session-safe set");
+    CHECK(ms_has(MS_POOL_SESSION_SAFE, MS_STOCK_MAP), "33 is session-safe");
+    // the tag (+0x10) is written only for modes that play on their pick
+    for (int m = 0; m < 64; m++)
+        CHECK(ms_writes_tag(m) == (m == 2 || m == 3 || m == 5 || m == 14 || m == 20), "tag write for mode %d", m);
+    // .got variable resolution rule
+    CHECK(ms_resolved_ptr(0x7a12345670ULL) && !ms_resolved_ptr(0) && !ms_resolved_ptr(0x20013C8FULL) &&
+          !ms_resolved_ptr(0x7a12345674ULL) && !ms_resolved_ptr(0x8000), "resolved ptr rule");
     CHECK(ms_mode(20)->pool == (MS_BIT(1) | MS_BIT(15) | MS_BIT(59)), "PartyWars pool");
     // excluded until off-mesh links / spawn filter / HnS work (design §6)
     int never_kc[] = { 2, 4, 6, 7, 8, 14 };
     for (int i = 0; i < 6; i++) CHECK(!ms_has(ms_mode(2)->pool, never_kc[i]), "map %d must stay out of KC", never_kc[i]);
     CHECK(!ms_has(ms_mode(5)->pool, 4) && !ms_has(ms_mode(5)->pool, 7) && !ms_has(ms_mode(5)->pool, 8), "Ghost exclusions");
-    // modes this design leaves alone: KEEP
+    // modes without a pool: KEEP = the session map under the lock, else the stock map; never force/pending
     int keep[] = { 0, 4, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 21, 63 };
     for (int i = 0; i < (int)(sizeof keep / sizeof keep[0]); i++) {
         ms_in_t in = in_for(keep[i], ALL);
-        in.force = 3; in.pending = 3; in.session_map = 3;
+        in.force = 5; in.pending = 5; in.session_map = 3;
         ms_out_t o = ms_pick(&in);
-        CHECK(o.map == 0 && o.src == MS_SRC_KEEP, "mode %d must keep AIMapId", keep[i]);
+        CHECK(o.map == 3 && o.src == MS_SRC_KEEP && !o.botless, "mode %d KEEP with session -> %d", keep[i], o.map);
+        in.session_lock = 0;
+        o = ms_pick(&in);
+        CHECK(o.map == 33 && o.src == MS_SRC_KEEP, "mode %d KEEP lock off -> %d", keep[i], o.map);
+        in.session_lock = 1; in.session_map = 0;
+        CHECK(ms_pick(&in).map == 33, "mode %d KEEP without session", keep[i]);
+        in.session_map = 3; in.loadable = MS_STOCK_LOADABLE;
+        CHECK(ms_pick(&in).map == 33, "mode %d KEEP: unloadable session map ignored", keep[i]);
     }
 }
 
@@ -74,19 +90,27 @@ static void test_stock_behaviour(void) {
 }
 
 static void test_pool_pick(void) {
-    // All maps ready: the pick covers the whole pool and nothing outside it.
-    int modes[] = { 2, 5, 3, 14, 20 };
-    for (int i = 0; i < 5; i++) {
-        uint64_t seen = 0, pool = ms_mode(modes[i])->pool;
-        for (uint32_t r = 0; r < 600; r++) {
-            ms_in_t in = in_for(modes[i], ALL);
-            in.rnd = r;
-            ms_out_t o = ms_pick(&in);
-            CHECK(ms_has(pool, o.map) && o.src == MS_SRC_POOL, "mode %d pick %d", modes[i], o.map);
-            CHECK(o.candidates == ms_popcount(pool), "candidates");
-            seen |= MS_BIT(o.map);
+    // All maps ready: the first pick of a session (lock on) covers the session-safe part of the pool and nothing
+    // else; with the lock off (cnr_mapsel_multi) the whole pool.
+    int modes[] = { 2, 5, 20 };
+    for (int i = 0; i < 3; i++)
+        for (int lock = 0; lock < 2; lock++) {
+            uint64_t seen = 0, pool = ms_mode(modes[i])->pool, want = lock ? pool & MS_POOL_SESSION_SAFE : pool;
+            for (uint32_t r = 0; r < 600; r++) {
+                ms_in_t in = in_for(modes[i], ALL);
+                in.rnd = r; in.session_lock = lock;
+                ms_out_t o = ms_pick(&in);
+                CHECK(ms_has(want, o.map) && o.src == MS_SRC_POOL, "mode %d lock %d pick %d", modes[i], lock, o.map);
+                CHECK(o.candidates == ms_popcount(pool), "candidates");
+                seen |= MS_BIT(o.map);
+            }
+            CHECK(seen == want, "mode %d lock %d: not every pool map picked", modes[i], lock);
         }
-        CHECK(seen == pool, "mode %d: not every pool map picked", modes[i]);
+    CHECK(!ms_has(MS_POOL_SESSION_SAFE, 15), "15 only with the lock off");
+    for (int m = 3; m <= 14; m += 11) {
+        ms_in_t in = in_for(m, ALL);
+        ms_out_t o = ms_pick(&in);
+        CHECK(o.map == 33 && o.src == MS_SRC_FALLBACK, "mode %d: empty pool -> 33", m);
     }
     // Partial delivery (--nav-maps 3): KC picks from {1,3,33} only; PartyWars {1}; FFA none -> fallback 33.
     uint64_t r3 = MS_BIT(1) | MS_BIT(3) | MS_BIT(33);
@@ -123,7 +147,26 @@ static void test_pending_session_force(void) {
     // session lock: once a map loaded, every pool mode keeps it (NavMeshData is never removed)
     in = in_for(5, ALL);
     in.session_map = 3;
-    CHECK(ms_pick(&in).map == 3 && ms_pick(&in).src == MS_SRC_SESSION, "session map kept across modes");
+    CHECK(ms_pick(&in).map == 3 && ms_pick(&in).src == MS_SRC_SESSION && !ms_pick(&in).botless, "session map kept across modes");
+    // a session map that is not safe for the mode (only via force or the lock toggled): bot-less, no second navmesh
+    {
+        int modes2[] = { 2, 5, 3, 14, 20, 1 };
+        for (int i = 0; i < 6; i++)
+            for (int sm = 1; sm <= 64; sm++) {
+                ms_in_t s2 = in_for(modes2[i], ALL);
+                s2.session_map = sm;
+                ms_out_t o = ms_pick(&s2);
+                int safe = ms_has(MS_POOL_SESSION_SAFE | ms_mode(modes2[i])->pool, sm);
+                CHECK(o.map == sm && o.src == MS_SRC_SESSION && o.botless == !safe, "mode %d session %d botless %d", modes2[i], sm, o.botless);
+            }
+        ms_in_t s3 = in_for(20, ALL);
+        s3.session_map = 15;
+        CHECK(!ms_pick(&s3).botless, "15 is fine for PartyWars (its own pool)");
+        s3.mode = 2;
+        CHECK(ms_pick(&s3).botless, "15 is not safe for KC");
+        s3.mode = 3; s3.session_map = 12;
+        CHECK(ms_pick(&s3).botless, "12 not safe for FFA");
+    }
     in.pending = 33;
     CHECK(ms_pick(&in).map == 3, "session lock beats pending");
     in.session_lock = 0;
@@ -140,7 +183,12 @@ static void test_pending_session_force(void) {
     CHECK(ms_pick(&in).map == 33, "force of a map without nav ignored");
     in = in_for(2, ALL);
     in.force = 9;                                    // loadable, outside the KC pool: device tests may do that
-    CHECK(ms_pick(&in).map == 9, "force outside the pool");
+    CHECK(ms_pick(&in).map == 9 && !ms_pick(&in).botless, "force outside the pool");
+    in.pending = 15; in.force = 0; in.session_lock = 1;
+    in.mode = 20;                                    // pending 15: in the PartyWars pool, not session-safe
+    CHECK(ms_pick(&in).map != 15, "lock on: pending outside the session-safe set ignored");
+    in.session_lock = 0;
+    CHECK(ms_pick(&in).map == 15 && ms_pick(&in).src == MS_SRC_PENDING, "lock off: pending 15");
 }
 
 static void test_guard(void) {
@@ -166,6 +214,27 @@ static void test_guard(void) {
     CHECK(strlen(b) < 20, "mask str truncation");
 }
 
+static void test_base_apk_line(void) {
+    struct { const char *line; const char *want; } t[] = {
+        { "7a000-7b000 r--p 00000000 fd:05 123  /data/app/~~Ab12==/com.joydo.minestrikenew-Xy9==/base.apk\n",
+          "/data/app/~~Ab12==/com.joydo.minestrikenew-Xy9==/base.apk" },
+        { "7a000-7b000 r--p 00000000 fd:05 123  /data/app/com.joydo.minestrikenew-1/base.apk\n", "/data/app/com.joydo.minestrikenew-1/base.apk" },
+        { "7a000-7b000 r--p 00000000 fd:05 123  /data/app/~~Q==/com.google.android.webview-Z==/base.apk\n", 0 },
+        { "7a000-7b000 r--p 00000000 fd:05 123  /data/app/~~Q==/com.joydo.minestrikenewer-Z==/base.apk\n", 0 },
+        { "7a000-7b000 r--p 00000000 fd:05 123  /data/app/~~Q==/com.joydo.minestrikenew-Z==/split_config.arm64_v8a.apk\n", 0 },
+        { "7a000-7b000 r--p 00000000 fd:05 123  /data/app/~~Q==/com.joydo.minestrikenew/base.apk\n", 0 },
+        { "7a000-7b000 r--p 00000000 fd:05 123  /data/app/~~Q==/com.joydo.minestrikenew-Z==/base.apk.bak\n", 0 },
+        { "7a000-7b000 rw-p 00000000 00:00 0 \n", 0 },
+        { "7a000-7b000 r--p 00000000 fd:05 123  /base.apk\n", 0 },
+    };
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+        char line[256];
+        snprintf(line, sizeof line, "%s", t[i].line);
+        const char *got = ms_maps_line_base_apk(line);
+        CHECK(t[i].want ? got && strcmp(got, t[i].want) == 0 : got == 0, "maps line %u -> %s", i, got ? got : "(none)");
+    }
+}
+
 static const char GOOD[] =
     "cnrnav-ready 1\n"
     "bundle assets/aa/Android/cnrnav_assets_all_0123456789abcdef0123456789abcdef.bundle 12\n"
@@ -179,10 +248,18 @@ static void test_marker(void) {
     CHECK(m.bundle_size == 12 && m.catalog_crc == 0x1A2B3C4Du && strcmp(m.catalog, "assets/aa/catalog.json") == 0, "fields");
     const char *crlf = "cnrnav-ready 1\r\nbundle assets/b 5\r\ncatalog assets/c 00000000\r\nfuture x y\r\nmaps 7\r\n";
     CHECK(ms_marker_parse(crlf, (int)strlen(crlf), &m) == 0 && m.maps == MS_BIT(7), "CRLF + unknown key");
+    CHECK(ms_marker_parse(GOOD, (int)strlen(GOOD), &m) == 0 && m.pools == 0, "no pools line: pools off");
+    const char *pools1 = "cnrnav-ready 1\nbundle assets/b 5\ncatalog assets/c 00000000\nmaps 7\npools 1\n";
+    CHECK(ms_marker_parse(pools1, (int)strlen(pools1), &m) == 0 && m.pools == 1, "pools 1");
+    const char *pools0 = "cnrnav-ready 1\npools 0\nbundle assets/b 5\ncatalog assets/c 00000000\nmaps 7\n";
+    CHECK(ms_marker_parse(pools0, (int)strlen(pools0), &m) == 0 && m.pools == 0, "pools 0");
     const char *bad[] = {
         "bundle assets/b 5\ncatalog assets/c 00000000\nmaps 7\n",                                   // no header
         "cnrnav-ready 2\nbundle assets/b 5\ncatalog assets/c 00000000\nmaps 7\n",                   // version
         "cnrnav-ready 1\ncatalog assets/c 00000000\nmaps 7\n",                                      // no bundle
+        "cnrnav-ready 1\nbundle assets/b 5\ncatalog assets/c 00000000\nmaps 7\npools 2\n",          // pools value
+        "cnrnav-ready 1\nbundle assets/b 5\ncatalog assets/c 00000000\nmaps 7\npools 1\npools 1\n", // pools twice
+        "cnrnav-ready 1\nbundle assets/b 5\ncatalog assets/c 00000000\nmaps 7\npools\n",            // pools empty
         "cnrnav-ready 1\nbundle assets/b 5\nmaps 7\n",                                              // no catalog
         "cnrnav-ready 1\nbundle assets/b 5\ncatalog assets/c 00000000\n",                           // no maps
         "cnrnav-ready 1\nbundle assets/b 5\ncatalog assets/c 00000000\nmaps \n",                    // empty maps
@@ -311,6 +388,7 @@ int main(int argc, char **argv) {
     test_pool_pick();
     test_pending_session_force();
     test_guard();
+    test_base_apk_line();
     test_marker();
     test_apk(argc > 1 ? argv[1] : ".");
     for (int i = 2; i < argc; i++) {   // report only

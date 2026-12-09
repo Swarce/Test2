@@ -1,5 +1,6 @@
 // Host test of the device handlers in mapsel.c (navmesh loader step, design A9 "handler guards"): mapsel.c is compiled
-// unchanged on the build host against a fake libil2cpp image (an anonymous mapping holding the class slots) and fake
+// unchanged on the build host against a fake libil2cpp image (an anonymous mapping holding the .got slots, each pointing
+// at a metadata variable that holds the klass / MethodInfo, as in the real library) and fake
 // il2cpp objects, and its handlers are called the way cnr_trace_log calls them. Reads and writes go through the same
 // process_vm_readv/writev path as on the device. Run by build-boot.sh; no NDK, no game.
 #define _GNU_SOURCE
@@ -31,13 +32,15 @@ static int g_bad;
 // fake il2cpp world
 static uint8_t klass[0x200], statics[0x40], arr[0x30], inst[0x40], other_klass[0x200];
 static uint8_t mi[0x40], gen[0x100], rgc[0x40], cr_klass[0x200], cr_statics[0x10], cr_inst[0x40];
+static uintptr_t klass_var, mi_var;   // the il2cpp metadata variables the two .got slots point at
 static void p64(void *at, const void *v) { uintptr_t x = (uintptr_t)v; memcpy(at, &x, 8); }
 static void i32(void *at, int32_t v) { memcpy(at, &v, 4); }
 static int32_t g32(const void *at) { int32_t v; memcpy(&v, at, 4); return v; }
 
 static void reset(void) {
     memset(klass, 0, sizeof klass); memset(statics, 0, sizeof statics); memset(arr, 0, sizeof arr); memset(inst, 0, sizeof inst);
-    p64((void *)(g_il2cpp_base + MS_LOBBYMATCHCTRL_KLASS_RVA), klass);
+    p64((void *)(g_il2cpp_base + MS_LOBBYMATCHCTRL_KLASS_RVA), &klass_var);   // .got slot -> variable
+    klass_var = (uintptr_t)klass;                                            // variable -> klass (resolved)
     i32(klass + 0xE0, 1);               // cctor done
     p64(klass + 0xB8, statics);         // static fields
     p64(statics + 8, arr);              // AIMapId
@@ -45,7 +48,7 @@ static void reset(void) {
     p64(inst, klass);                   // LobbyMatchCtrl instance
     i32(inst + 0x10, 2);                // mSearchGameModeTag
     g_ms_ready = MS_STOCK_READY; g_ms_loadable = MS_STOCK_LOADABLE; g_ms_marker_state = 1;
-    g_ms_session_map = 0; g_ms_botless = 0; g_ms_pending = 0; g_ms_pending_ms = 0;
+    g_ms_session_map = 0; g_ms_botless = 0; g_ms_botless_next = 0; g_ms_off_seen = 0; g_ms_pending = 0; g_ms_pending_ms = 0;
 }
 static void join(int mode) { ms_h_join((uintptr_t)inst, (uintptr_t)(uint32_t)mode, 0, 0, 0); }
 #define AIM(a, b) (g32(arr + 0x20) == (a) && g32(arr + 0x24) == (b))
@@ -63,15 +66,25 @@ int main(void) {
     reset(); join(20);
     CHECK(AIM(33, 33) && g32(inst + 0x10) == 20, "mode 20 stock");
     reset(); join(4);
-    CHECK(AIM(33, 1) && g32(inst + 0x10) == 4, "KEEP mode leaves AIMapId alone");
+    CHECK(AIM(33, 1) && g32(inst + 0x10) == 2, "KEEP mode: AIMapId already stock, untouched; tag not written");
+    reset(); join(1);
+    CHECK(AIM(33, 33) && g32(inst + 0x10) == 2, "Stronghold: map 33, but no mode-1 room on a map without capture points");
+    reset(); join(10);
+    CHECK(g32(inst + 0x10) == 2, "mode 10 tag not written");
 
     printf("guards: nothing is written on a wrong class, an uninitialised class, an unresolved slot or a short array\n");
     reset(); p64(inst, other_klass); join(2);
     CHECK(AIM(33, 1) && g32(inst + 0x10) == 2, "wrong klass");
     reset(); i32(klass + 0xE0, 0); join(2);
     CHECK(AIM(33, 1) && g32(inst + 0x10) == 2, "cctor not done");
-    reset(); p64((void *)(g_il2cpp_base + MS_LOBBYMATCHCTRL_KLASS_RVA), (void *)((uintptr_t)klass | 1)); join(2);
-    CHECK(AIM(33, 1) && g32(inst + 0x10) == 2, "unresolved slot");
+    reset(); klass_var = 0x20013C8FULL; join(2);                    // variable still an odd metadata token
+    CHECK(AIM(33, 1) && g32(inst + 0x10) == 2, "unresolved metadata variable");
+    reset(); klass_var = (uintptr_t)klass | 4; join(2);
+    CHECK(AIM(33, 1), "misaligned variable");
+    reset(); p64((void *)(g_il2cpp_base + MS_LOBBYMATCHCTRL_KLASS_RVA), (void *)0); join(2);
+    CHECK(AIM(33, 1), "null .got slot");
+    reset(); p64((void *)(g_il2cpp_base + MS_LOBBYMATCHCTRL_KLASS_RVA), klass); join(2);   // the old one-load model
+    CHECK(AIM(33, 1), "slot read as the klass itself must not match");
     reset(); i32(arr + 0x18, 1); join(2);
     CHECK(AIM(33, 1), "len < 2");
     reset(); p64(statics + 8, (void *)0); join(2);
@@ -81,15 +94,24 @@ int main(void) {
     reset(); ms_h_join(0x20, 2, 0, 0, 0);   // unreadable x0
     CHECK(AIM(33, 1), "bad x0");
 
-    printf("all maps nav-ready (marker): pool picks; the pending create-room selection; session lock\n");
+    printf("marker without pools: maps loadable, picker stays on 33\n");
+    reset(); g_ms_loadable = ~0ULL;
+    for (int i = 0; i < 20; i++) { join(2); CHECK(AIM(33, 33), "pools off: KC on 33"); }
+
+    printf("all maps nav-ready (marker with pools): pool picks; the pending create-room selection; session lock\n");
     reset(); g_ms_ready = ~0ULL; g_ms_loadable = ~0ULL;
     uint64_t seen = 0;
     for (int i = 0; i < 200; i++) { join(2); CHECK(g32(arr + 0x20) == g32(arr + 0x24), "slots differ"); seen |= MS_BIT(g32(arr + 0x20)); }
-    CHECK(seen == ms_mode(2)->pool, "KC picks %llx", (unsigned long long)seen);
+    CHECK(seen == (ms_mode(2)->pool & MS_POOL_SESSION_SAFE), "KC picks %llx", (unsigned long long)seen);
     join(5);
     CHECK(AIM(33, 33), "Ghost -> 33");
     // create-room: PressMathingButton remembers mCurCustomIndex + 1, the next Match uses it once
-    p64((void *)(g_il2cpp_base + MS_CREATEROOM_INST_MI_RVA), mi);
+    p64((void *)(g_il2cpp_base + MS_CREATEROOM_INST_MI_RVA), &mi_var);   // .got slot -> variable -> MethodInfo
+    mi_var = 0x20021A13ULL;                                               // unresolved token first
+    i32(cr_inst + 0x28, 27);
+    ms_h_press(0, 0, 0, 0, 0);
+    CHECK(g_ms_pending == 0, "unresolved MethodInfo variable: no pending");
+    mi_var = (uintptr_t)mi;
     p64(mi + 0x20, gen); p64(gen + 0xC0, rgc); p64(rgc + 0x10, cr_klass);
     cr_klass[0x135] = 1; i32(cr_klass + 0xE0, 1); p64(cr_klass + 0xB8, cr_statics); p64(cr_statics, cr_inst);
     i32(cr_inst + 0x28, 27);
@@ -110,7 +132,23 @@ int main(void) {
     join(5);
     CHECK(AIM(55, 55), "session map kept for another mode");
     join(4);
-    CHECK(AIM(55, 55) && g32(inst + 0x10) == 4, "KEEP mode after session");
+    CHECK(AIM(55, 55) && g32(inst + 0x10) == 5, "KEEP mode after session: session map, tag untouched");
+    join(3);
+    CHECK(AIM(55, 55) && g_ms_botless_next == 0, "FFA on session-safe 55: bots");
+    CHECK(ms_h_navload(0, 55, 0, 0, 0) == 0 && g_ms_botless == 0, "55 loads with bots");
+
+    printf("session map not safe for the mode (forced 9 earlier): bot-less battle, no second navmesh\n");
+    reset(); g_ms_ready = ~0ULL; g_ms_loadable = ~0ULL; g_ms_session_map = 9;
+    join(2);
+    CHECK(AIM(9, 9) && g_ms_botless_next == 1, "KC on unsafe session map 9 -> bot-less flag");
+    CHECK(ms_h_navload(0, 9, 0, 0, 0) == (uintptr_t)cnr_ret_stub && g_ms_botless == 1 && g_ms_botless_next == 0, "bot-less path taken once");
+    CHECK(ms_h_initai(0, 0, 0, 0, 0) == (uintptr_t)cnr_ret_stub, "no bots");
+    mapsel_battle_start();
+    join(4);                                   // a later KEEP match clears the request
+    CHECK(g_ms_botless_next == 0 && ms_h_navload(0, 9, 0, 0, 0) == 0, "KEEP match: navmesh loads");
+    reset(); klass_var = 1; g_ms_botless_next = 1; join(2);   // a skipped Match also clears a stale request
+    CHECK(g_ms_botless_next == 0, "stale bot-less request cleared");
+    for (int i = 0; i < 50; i++) { reset(); g_ms_ready = ~0ULL; g_ms_loadable = ~0ULL; join(3); CHECK(AIM(33, 33), "FFA: empty pool -> 33"); }
 
     printf("guard: a system map without nav assets -> bot-less battle; a new battle clears it\n");
     reset();

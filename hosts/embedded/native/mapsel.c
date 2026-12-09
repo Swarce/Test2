@@ -4,10 +4,11 @@
 // host-tested by mapsel_selftest.c.
 //
 // Four per-site handlers on entry-trace stubs (TRACE_TARGETS; each runs on every hit, before the TRACE_MAX budget):
-//   H   LobbyMatchCtrl::MatchingJoinRoom 0x3FAB9D8 (clear): x0 = LobbyMatchCtrl, w1 = GameMode. Writes the mode to
-//       mSearchGameModeTag (+0x10, which the AI branch of OnConnectedToMaster passes to CreateRoom), picks a map for
-//       the mode and writes it to BOTH LobbyMatchCtrl.AIMapId[0] and [1] (room map 0x315E45C and nav map 0x3309908
-//       read the same record-10 split, so equal slots keep them consistent).
+//   H   LobbyMatchCtrl::MatchingJoinRoom 0x3FAB9D8 (clear): x0 = LobbyMatchCtrl, w1 = GameMode. For the modes that
+//       play on the picked map (ms_writes_tag) writes the mode to mSearchGameModeTag (+0x10, which the AI branch of
+//       OnConnectedToMaster passes to CreateRoom), picks a map for the mode and writes it to BOTH
+//       LobbyMatchCtrl.AIMapId[0] and [1] (room map 0x315E45C and nav map 0x3309908 read the same record-10 split, so
+//       equal slots keep them consistent).
 //   P   LobbyCreateRoomWindow::PressMathingButton 0x43F8504 (clear): remembers the create-room map selection
 //       (mCurCustomIndex + 1, read from memory), consumed by the next H within MS_PENDING_TTL_MS.
 //   G   NetworkLogic::LoadNavMeshScenes 0x330A77C (enc): a system map without nav assets takes the bot-less path (the
@@ -18,18 +19,24 @@
 // Which maps are nav-ready is read from the installed base.apk: cnr-patch writes assets/cnr/nav_ready.txt with the
 // nav bundle (format in mapsel_pure.h). Without a valid marker (APK patched with --no-nav, an older patch, or a
 // catalog replaced afterwards) the picker keeps today's map 33 and the guard allows only the stock maps 1 and 33.
+// With a valid marker the listed maps are loadable (guard, cnr_mapsel_force), but the picker uses them only if the
+// marker says "pools 1" (cnr-patch --nav-pools): random pools stay off by default until the device tests pass.
 //
 // Device switches (files in the app's files dir, checked at each Match press):
-//   cnr_no_mapsel        H, P and the guard do nothing (stock behaviour, AIMapId untouched);
+//   cnr_no_mapsel        H, P and the guard do nothing from then on (AIMapId is no longer written). AIMapId is a
+//                        static that keeps the last pick, so full stock behaviour ({33, 1}) needs an app restart;
 //   cnr_mapsel_multi     no session lock: a new map may be picked for every match (device test iii);
 //   cnr_mapsel_force     text file with a map id: use it for every pool mode if its nav assets exist (device tests).
 // Nothing here calls managed code; every game read goes through safe_read and every write through safe_write32.
 #include <time.h>
 #include "mapsel_apk.h"
 
-#define MS_LOBBYMATCHCTRL_KLASS_RVA 0x72FA1F8ULL   // LobbyMatchCtrl klass slot (static AIMapId at static_fields+8)
-#define MS_CREATEROOM_INST_MI_RVA   0x7300818ULL   // MethodInfo slot of the Singleton get_Instance PressMathingButton uses
-#define MS_FILES "/data/data/com.joydo.minestrikenew/files/"
+// Both RVAs are .got slots (R_AARCH64_RELATIVE): each holds the ADDRESS of an il2cpp metadata variable, and that
+// variable holds the Il2CppClass* / MethodInfo* once resolved (an odd token before). The game reads them with two
+// loads (MatchingJoinRoom 0x3FABFFC: ldr x20,[slot]; ldr x0,[x20]); so does ms_got_var.
+#define MS_LOBBYMATCHCTRL_KLASS_RVA 0x72FA1F8ULL   // .got -> variable -> LobbyMatchCtrl klass (static AIMapId at static_fields+8)
+#define MS_CREATEROOM_INST_MI_RVA   0x7300818ULL   // .got -> variable -> MethodInfo of the Singleton get_Instance PressMathingButton uses
+#define MS_FILES "/data/data/" MS_PKG "/files/"
 #define MS_MARKER_OFF   MS_FILES "cnr_no_mapsel"
 #define MS_MARKER_MULTI MS_FILES "cnr_mapsel_multi"
 #define MS_FORCE_FILE   MS_FILES "cnr_mapsel_force"
@@ -39,6 +46,8 @@ static uint64_t g_ms_loadable = MS_STOCK_LOADABLE;    // maps whose nav assets e
 static int g_ms_marker_state;                         // 0 not read, 1 read (valid or not), 2 base.apk not found yet
 static int g_ms_session_map;                          // last map LoadNavMeshScenes loaded in this app session
 static int g_ms_botless;                              // this battle runs without nav/bots (guard fired)
+static int g_ms_botless_next;                         // H: the next LoadNavMeshScenes must take the bot-less path
+static int g_ms_off_seen;                             // cnr_no_mapsel already logged
 static int g_ms_pending;                              // create-room selection
 static int64_t g_ms_pending_ms;
 static uint32_t g_ms_rng;
@@ -68,17 +77,16 @@ static int safe_write32(uintptr_t addr, int32_t v) {
 }
 static int safe_ptr(uintptr_t addr, uintptr_t *out) { *out = 0; return safe_read(addr, out, 8) || *out < 0x10000 ? -1 : 0; }
 
-// base.apk of this install: the mapping the framework keeps open, else next to our own library.
+// base.apk of this install: the mapping the framework keeps open (this package's folder only: WebView and other
+// packages' base.apk files are mapped too), else next to our own library.
 static int ms_find_base_apk(char *out, size_t cap) {
     FILE *f = fopen("/proc/self/maps", "re");
     if (f) {
         char line[512];
         while (fgets(line, sizeof line, f)) {
-            char *p = strchr(line, '/');
-            if (!p) continue;
-            size_t n = strcspn(p, "\n");
-            p[n] = 0;
-            if (n >= 9 && strcmp(p + n - 9, "/base.apk") == 0 && n < cap) { memcpy(out, p, n + 1); fclose(f); return 0; }
+            char *p = ms_maps_line_base_apk(line);
+            size_t n = p ? strlen(p) : 0;
+            if (p && n < cap) { memcpy(out, p, n + 1); fclose(f); return 0; }
         }
         fclose(f);
     }
@@ -105,11 +113,13 @@ static void mapsel_load_marker(void) {
     ms_marker_t m;
     int detail = 0, rc = ms_apk_read_marker(apk, &m, &detail);
     if (rc == MS_APK_OK) {
-        __atomic_store_n(&g_ms_ready, m.maps, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_ms_ready, m.pools ? m.maps : MS_STOCK_READY, __ATOMIC_RELAXED);
         __atomic_store_n(&g_ms_loadable, m.maps | MS_STOCK_LOADABLE, __ATOMIC_RELAXED);
         char s[256];
-        LOGI("mapsel: nav marker ok in %s: %d maps nav-ready %s; bundle %s (%llu B); catalog crc %08x", apk,
-             ms_popcount(m.maps), ms_mask_str("", m.maps, s, sizeof s), m.bundle, (unsigned long long)m.bundle_size, m.catalog_crc);
+        LOGI("mapsel: nav marker ok in %s: %d maps nav-ready %s; pools %s; bundle %s (%llu B); catalog crc %08x", apk,
+             ms_popcount(m.maps), ms_mask_str("", m.maps, s, sizeof s),
+             m.pools ? "on" : "off (stock map 33; cnr_mapsel_force can load the others)", m.bundle,
+             (unsigned long long)m.bundle_size, m.catalog_crc);
     } else {
         LOGW("mapsel: %s: %s%s%s -> stock map selection {33}", apk, MS_APK_WHY[rc], rc == MS_APK_MISMATCH ? ": " : "",
              rc == MS_APK_MISMATCH ? MS_MK_WHY[detail] : "");
@@ -128,27 +138,39 @@ static int ms_read_force(void) {
     return v >= 1 && v <= MS_MAX_MAP ? v : 0;
 }
 
-// LobbyMatchCtrl klass, if its slot is resolved and the class initialised.
+// The metadata variable a .got slot points at (Il2CppClass* or MethodInfo*), or 0 while unresolved.
+static uintptr_t ms_got_var(uint64_t rva) {
+    uintptr_t slotp = 0, v = 0;
+    if (safe_ptr(g_il2cpp_base + rva, &slotp) || safe_read(slotp, &v, 8) || !ms_resolved_ptr(v)) return 0;
+    return v;
+}
+// LobbyMatchCtrl klass, if its metadata variable is resolved and the class initialised.
 static uintptr_t ms_lobbymatchctrl_klass(void) {
-    uintptr_t k = 0; uint32_t cctor = 0;
-    if (safe_read(g_il2cpp_base + MS_LOBBYMATCHCTRL_KLASS_RVA, &k, 8) || !k || (k & 1)) return 0;
-    if (safe_read(k + 0xE0, &cctor, 4) || !cctor) return 0;
+    uintptr_t k = ms_got_var(MS_LOBBYMATCHCTRL_KLASS_RVA); uint32_t cctor = 0;
+    if (!k || safe_read(k + 0xE0, &cctor, 4) || !cctor) return 0;
     return k;
 }
 
 // H: MatchingJoinRoom(LobbyMatchCtrl* x0, GameMode w1, bool w2, MethodInfo* x3).
 static uintptr_t ms_h_join(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
     (void)a2; (void)a3; (void)a4;
-    if (access(MS_MARKER_OFF, F_OK) == 0) { LOGW("mapsel: off by marker %s; AIMapId and mode left alone", MS_MARKER_OFF); return 0; }
+    if (access(MS_MARKER_OFF, F_OK) == 0) {
+        __atomic_store_n(&g_ms_botless_next, 0, __ATOMIC_RELAXED);
+        if (!__atomic_exchange_n(&g_ms_off_seen, 1, __ATOMIC_RELAXED))
+            LOGW("mapsel: off by marker %s; AIMapId and mode no longer written (AIMapId keeps its last value until the app restarts)", MS_MARKER_OFF);
+        return 0;
+    }
+    __atomic_store_n(&g_ms_off_seen, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_ms_botless_next, 0, __ATOMIC_RELAXED);   // set again below only by a pick that needs it
     if (__atomic_load_n(&g_ms_marker_state, __ATOMIC_ACQUIRE) != 1) mapsel_load_marker();   // boot read missed base.apk
     int mode = (int)(uint32_t)a1;
     uintptr_t k = ms_lobbymatchctrl_klass(), ok = 0;
-    if (!k) { LOGW("mapsel: mode=%d skipped: LobbyMatchCtrl class not initialised", mode); return 0; }
+    if (!k) { LOGW("mapsel: mode=%d skipped: LobbyMatchCtrl class not resolved or not initialised", mode); return 0; }
     if (safe_read(a0, &ok, 8) || ok != k) { LOGW("mapsel: mode=%d skipped: x0 %p is not a LobbyMatchCtrl", mode, (void *)a0); return 0; }
     if (mode < 0 || mode > 63) { LOGW("mapsel: mode=%d out of range; skipped", mode); return 0; }
     int32_t tag_was = -1;
     safe_read(a0 + 0x10, &tag_was, 4);
-    if (tag_was != mode && safe_write32(a0 + 0x10, mode) != 0) LOGW("mapsel: mode=%d: mSearchGameModeTag write failed", mode);
+    if (ms_writes_tag(mode) && tag_was != mode && safe_write32(a0 + 0x10, mode) != 0) LOGW("mapsel: mode=%d: mSearchGameModeTag write failed", mode);
 
     int64_t now = ms_now_ms();
     int pending = __atomic_exchange_n(&g_ms_pending, 0, __ATOMIC_ACQ_REL);   // consumed by this Match, used or not
@@ -160,27 +182,31 @@ static uintptr_t ms_h_join(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a
         .session_lock = access(MS_MARKER_MULTI, F_OK) != 0, .force = ms_read_force(), .rnd = ms_rand(),
     };
     ms_out_t o = ms_pick(&in);
+    __atomic_store_n(&g_ms_botless_next, o.botless, __ATOMIC_RELAXED);   // every Match decides afresh
     const ms_mode_t *md = ms_mode(mode);
     char ps[200];
     ms_mask_str(md ? md->name : "none", md ? md->pool & in.ready : 0, ps, sizeof ps);
-    if (!o.map) {
-        LOGI("mapsel: mode=%d pool=%s pick=%d src=keep tag_was=%d (mode not handled; AIMapId left alone)", mode, ps, 0, tag_was);
-        return 0;
-    }
     uintptr_t st = 0, arr = 0; uint32_t len = 0;
     if (safe_ptr(k + 0xB8, &st) || safe_ptr(st + 8, &arr) || safe_read(arr + 0x18, &len, 4) || len < 2) {
+        __atomic_store_n(&g_ms_botless_next, 0, __ATOMIC_RELAXED);
         LOGW("mapsel: mode=%d pick=%d NOT written: AIMapId not readable (len %u)", mode, o.map, len);
         return 0;
     }
     int32_t was0 = -1, was1 = -1;
     safe_read(arr + 0x20, &was0, 4); safe_read(arr + 0x24, &was1, 4);
+    if (o.src == MS_SRC_KEEP && was0 == o.map) {   // KEEP: slot 0 (the one read offline) already right: untouched
+        LOGI("mapsel: mode=%d pool=- pick=%d src=keep tag_was=%d aimap={%d,%d} unchanged (no pool for this mode)", mode, o.map, tag_was, was0, was1);
+        return 0;
+    }
     if (safe_write32(arr + 0x20, o.map) || safe_write32(arr + 0x24, o.map)) {
+        __atomic_store_n(&g_ms_botless_next, 0, __ATOMIC_RELAXED);
         LOGW("mapsel: mode=%d pick=%d NOT written: AIMapId write failed", mode, o.map);
         return 0;
     }
-    LOGI("mapsel: mode=%d pool=%s pick=%d src=%s tag_was=%d cand=%d aimap_was={%d,%d} session=%d pending=%d force=%d%s%s",
-         mode, ps, o.map, MS_SRC_NAME[o.src], tag_was, o.candidates, was0, was1, in.session_map, pending, in.force,
-         in.session_lock ? "" : " lock=off", o.warn_noobj ? " warn=no-objective-ai" : "");
+    LOGI("mapsel: mode=%d pool=%s pick=%d src=%s tag_was=%d cand=%d aimap_was={%d,%d} session=%d pending=%d force=%d%s%s%s",
+         mode, md ? ps : "-", o.map, MS_SRC_NAME[o.src], tag_was, o.candidates, was0, was1, in.session_map, pending, in.force,
+         in.session_lock ? "" : " lock=off", o.warn_noobj ? " warn=no-objective-ai" : "",
+         o.botless ? " botless=session-map-unsafe-for-mode" : "");
     return 0;
 }
 
@@ -191,7 +217,7 @@ static uintptr_t ms_h_press(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t 
     if (access(MS_MARKER_OFF, F_OK) == 0) return 0;
     uintptr_t mi = 0, g = 0, rg = 0, k = 0, st = 0, inst = 0;
     uint8_t flags = 0; uint32_t cctor = 0; int32_t index = -1;
-    if (safe_read(g_il2cpp_base + MS_CREATEROOM_INST_MI_RVA, &mi, 8) || !mi || (mi & 1) || safe_ptr(mi + 0x20, &g) ||
+    if (!(mi = ms_got_var(MS_CREATEROOM_INST_MI_RVA)) || safe_ptr(mi + 0x20, &g) ||
         safe_ptr(g + 0xC0, &rg) || safe_ptr(rg + 0x10, &k) || safe_read(k + 0x135, &flags, 1) || !(flags & 1) ||
         safe_read(k + 0xE0, &cctor, 4) || !cctor || safe_ptr(k + 0xB8, &st) || safe_ptr(st, &inst) ||
         safe_read(inst + 0x28, &index, 4)) {
@@ -212,6 +238,12 @@ static uintptr_t ms_h_navload(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_
     if (access(MS_MARKER_OFF, F_OK) == 0) return 0;
     int map = (int)(uint32_t)a1;
     uint64_t loadable = __atomic_load_n(&g_ms_loadable, __ATOMIC_RELAXED);
+    if (__atomic_exchange_n(&g_ms_botless_next, 0, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&g_ms_botless, 1, __ATOMIC_RELAXED);
+        LOGW("mapsel: LoadNavMeshScenes map=%d -> bot-less battle: this session's map is not safe for the mode and a second "
+             "navmesh is not loaded (cnr_mapsel_multi allows one)", map);
+        return (uintptr_t)cnr_ret_stub;
+    }
     if (ms_guard_allows(map, loadable)) {
         __atomic_store_n(&g_ms_botless, 0, __ATOMIC_RELAXED);
         if (map >= 1 && map <= MS_MAX_MAP) {
