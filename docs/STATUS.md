@@ -1200,3 +1200,16 @@ preview — per-mode running counters so record totals keep counting past the 20
 replaces the client's entry), duplicate user-flag rows collapse, the flag cap ignores stale daily/weekly rows,
 comment and doc corrections. Tests 293 / 287 pass / 6 skip. These fixes are NOT in the preview APK; they ship in the
 next build.
+
+**embMATCH7 PREVIEW DEVICE RESULT (2026-12-09):** the player reports everything works except the store's armor
+shelf, which was empty. Device log 09_12-09-03-46: `NullReferenceException at WarehouseCtrl.CheckWarehouseNewTips
+<- EventCenter.Broadcast <- StoreArmorSelector.OnChange_ArmorType <- InitSelector`. Cause (stock bug, exposed by
+opening the Warehouse before the store): the Warehouse window's listener for event 0x99B throws on a null tip
+object, and the store broadcasts 0x99B (CheckStoreArmorNewTips, 0x3764768) before DisplayArmors (0x37647A0), so the
+throw aborts the shelf. Not caused by the new server data (traced: no new field is read on the armor path).
+
+**embMATCH7 (2026-12-09): final — expected; to be confirmed on a device.** Preview + the five deferred-item review
+fixes (6027d58) + seven expect-checked `cbz` retargets in WarehouseCtrl::CheckWarehouseNewTips (0x3F98800..0x3F988C0)
+so a null tip is skipped instead of throwing (7aba0a9). libcnrboot.so 6185377e…, libcnrsrv.so 5f2f1ca8…; split
+`cnr-b01embMATCH7-config.arm64_v8a.apk` signed bfa12fc0…. Breadcrumb: `showall: WarehouseCtrl::CheckWarehouseNewTips
+null-safe tip 1..7` and `showall: applied 13/13`.
