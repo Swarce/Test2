@@ -78,6 +78,7 @@ static struct {
     int cookie_present, plain_conn, nvms, preattached;
     const char *throw_at, *throw_cls;  // method name, exception class
     int status; long long length;
+    int utf_oom;                       // GetStringUTFChars returns NULL with an OutOfMemoryError pending
     const char *ctype, *cenc, *loc;
     const uint8_t *body; int body_len; const uint8_t *err_body; int err_body_len; int err_null; int read_max;
     // record
@@ -147,7 +148,11 @@ static void f_DeleteLocalRef(JNIEnv *e, jobject o) {
 }
 static jboolean f_IsInstanceOf(JNIEnv *e, jobject o, jclass k) { (void)e; NOPEND("IsInstanceOf"); return (jboolean)instance_of(O(o), class_of(k)); }
 static jstring f_NewStringUTF(JNIEnv *e, const char *s) { (void)e; NOPEND("NewStringUTF"); fobj *o = newobj(K_STRING, "java/lang/String"); o->s = strdup(s); return (jstring)o; }
-static const char *f_GetStringUTFChars(JNIEnv *e, jstring s, jboolean *c) { (void)e; NOPEND("GetStringUTFChars"); if (c) *c = 0; return O(s)->s; }
+static const char *f_GetStringUTFChars(JNIEnv *e, jstring s, jboolean *c) {
+    (void)e; NOPEND("GetStringUTFChars"); if (c) *c = 0;
+    if (S.utf_oom) { throw_new("java/lang/OutOfMemoryError"); return 0; }
+    return O(s)->s;
+}
 static void f_ReleaseStringUTFChars(JNIEnv *e, jstring s, const char *u) { (void)e; (void)s; (void)u; S.jni_calls++; }
 static jbyteArray f_NewByteArray(JNIEnv *e, jsize n) { (void)e; NOPEND("NewByteArray"); fobj *o = newobj(K_BYTES, "[B"); o->b = calloc((size_t)n + 1, 1); o->n = n; return (jbyteArray)o; }
 static void f_SetByteArrayRegion(JNIEnv *e, jbyteArray a, jsize off, jsize n, const jbyte *src) {
@@ -516,6 +521,24 @@ static void test_loopback_echo_cleartext(void) {
     common_after("plain conn");
 }
 
+static void test_utf_oom(void) {
+    // GetStringUTFChars returning NULL means an OutOfMemoryError is pending: jx() (the class-name lookup of a thrown
+    // exception) and the echo dump must clear it before the next JNI call (finish: disconnect / close).
+    reset();
+    S.utf_oom = 1; S.throw_at = "getResponseCode"; S.throw_cls = "java/net/SocketTimeoutException";
+    cnr_https_req r = req_get(SYNTH_URL);
+    cnr_https_resp resp;
+    CHECK(cnrboot_https_request(&r, &resp) == CNR_HTTPS_E_TIMEOUT && S.disconnected == 1, "utf oom in jx: still E_TIMEOUT (%d)", resp.error);
+    common_after("utf oom in jx");
+    CHECK(strstr(g_log, "getResponseCode threw ? -> ") != 0, "utf oom in jx: unknown class name logged");
+    reset();
+    S.utf_oom = 1; S.plain_conn = 1; S.throw_at = "getResponseCode"; S.throw_cls = "java/net/UnknownServiceException";
+    cnr_https_req e = req_get("http://127.0.0.1:15030/cnr/bridge-echo");
+    CHECK(cnrboot_https_request(&e, &resp) == CNR_HTTPS_E_IO, "utf oom in the echo dump: still E_IO (%d)", resp.error);
+    common_after("utf oom in the echo dump");
+    CHECK(strstr(g_log, "bridge-echo request properties") == 0, "utf oom in the echo dump: nothing dumped");
+}
+
 static void test_unavailable(void) {
     // a CookieHandler is installed: refuse to run (never touch a process-wide setting), for the whole process
     reset();
@@ -590,6 +613,7 @@ int main(int argc, char **argv) {
     test_error_streams();
     test_exception_paths();
     test_loopback_echo_cleartext();
+    test_utf_oom();
     test_unavailable();
     test_preattached_and_caps_and_marker();
     test_table();

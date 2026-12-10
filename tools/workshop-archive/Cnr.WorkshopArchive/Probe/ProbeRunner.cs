@@ -30,7 +30,7 @@ public sealed class ProbeOutcome
 /// Step 1 of the archive (design §6, decision D1): exactly two requests, ONE router check and ONE Weapon/Hot
 /// GetShareFileRank page with an empty (absent) APIRequest token, then a decision with an exit code and
 /// probe-decision.json. Nothing else is sent (no S3 GET: the design allows two requests). On any rejection it stops:
-/// the probe never logs in (the D4 guest path is the separate guest-check command, which this class never calls).
+/// the probe never logs in (the tool has no login of any kind; the one guest belongs to the phone's embedded server).
 /// </summary>
 public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<DateTimeOffset> clock, TextWriter output,
     Func<TimeSpan, CancellationToken, Task>? delay = null)

@@ -125,6 +125,19 @@ public sealed class LiveGalleryTests : IDisposable
         Assert.False(File.Exists(GuestIdentity.PathIn(e.LiveDir)));
     }
 
+    [Fact]
+    public async Task An_unreadable_guest_file_is_never_replaced_live_goes_off_and_nothing_is_sent()
+    {
+        var e = Env();
+        Directory.CreateDirectory(e.LiveDir);
+        File.WriteAllText(GuestIdentity.PathIn(e.LiveDir), "{ not json");
+        Assert.Empty(await e.Rank(1, 1, 0, 12));
+        Assert.Empty(e.Http.Requests);
+        Assert.Empty(e.Kbe.Logins);
+        Assert.Contains("GUEST_FILE_INVALID", e.Live.Status().State);
+        Assert.Equal("{ not json", File.ReadAllText(GuestIdentity.PathIn(e.LiveDir)));   // one guest per install, never a second
+    }
+
     // ------------------------------------------------------------------ merge, cursors, page sizes
 
     [Fact]
@@ -162,6 +175,28 @@ public sealed class LiveGalleryTests : IDisposable
         Assert.Empty(far.Files);
         var next = await e.RankPage(1, 1, cursor: 36, count: 12);         // the following request continues the list
         Assert.Equal(4, next.Files.Count);
+    }
+
+    [Fact]
+    public async Task The_list_TTL_never_cuts_a_deeper_page_short_while_the_player_scrolls()
+    {
+        // F1: the 10-minute TTL ends a list only when the client starts it again (offset 0); a deeper page after the TTL
+        // continues the list the player is on, so it comes back full instead of empty (which the client reads as the end)
+        var e = Env();
+        Assert.Equal(12, (await e.RankPage(1, 1, cursor: 0, count: 12)).Files.Count);
+        Assert.Equal(12, (await e.RankPage(1, 1, cursor: 12, count: 12)).Files.Count);
+        e.Clock.Advance(TimeSpan.FromMinutes(11));
+        e.Http.Clear();
+        var deep = await e.RankPage(1, 1, cursor: 24, count: 12);
+        Assert.Equal(12, deep.Files.Count);
+        Assert.Equal(Enumerable.Range(25, 12).Select(i => B + FakeCatalogue.ShareId(1, i)), deep.Files.Select(f => f.Id));
+        Assert.Equal(1, e.Http.Count("/GetShareFileRank"));                // one more official page, from the same list
+        // page 1 again starts a fresh list
+        e.Http.Clear();
+        Assert.Equal(12, (await e.RankPage(1, 1, cursor: 0, count: 12)).Files.Count);
+        Assert.Equal(1, e.Http.Count("/GetShareFileRank"));
+        Assert.Equal(12, (await e.RankPage(1, 1, cursor: 12, count: 12)).Files.Count);
+        Assert.Equal(2, e.Http.Count("/GetShareFileRank"));
     }
 
     [Fact]
@@ -301,6 +336,34 @@ public sealed class LiveGalleryTests : IDisposable
     }
 
     [Fact]
+    public async Task A_temporary_blob_failure_is_not_negative_cached()
+    {
+        // F2: only a real absence (403/404) is remembered for two minutes; a 5xx, a transport error or a timeout is
+        // retried on the very next request once the network is back
+        var e = Env();
+        await e.Rank(1, 1, 0, 12);
+        string path = $"/Share/Preview/UserFileWeapon/{B + 10003}";
+        e.Http.Override = q => q.Verb == "GET" ? new RawHttpResponse(503, []) : null;
+        Assert.Equal(404, (await e.Get(path))!.Status);
+        e.Http.Override = q => q.Verb == "GET" ? throw new TransportFailure(FailureKind.Timeout, "synthetic: read timed out") : null;
+        Assert.Equal(404, (await e.Get(path))!.Status);
+        Assert.Equal(2, e.Http.Count("Share/Preview"));
+        e.Http.Override = null;
+        var ok = await e.Get(path);
+        Assert.Equal(200, ok!.Status);
+        Assert.Equal(e.Http.Preview(10003), ok.Body);
+        Assert.Equal(3, e.Http.Count("Share/Preview"));
+        // a copy whose Data GET failed once works on the retry, without waiting for the negative TTL
+        ulong id = B + FakeCatalogue.ShareId(1, 8);
+        e.Http.Override = q => q.Verb == "GET" ? new RawHttpResponse(502, []) : null;
+        var failed = await e.Dispatch("CopyShareFile", w => w.VarintField(1, id));
+        Assert.Equal((ulong)UgcApi.CopyTargetInvalid, CommonCodec.Varints(failed)[1]);
+        e.Http.Override = null;
+        var copied = await e.Dispatch("CopyShareFile", w => w.VarintField(1, id));
+        Assert.False(CommonCodec.Varints(copied).ContainsKey(1));
+    }
+
+    [Fact]
     public async Task Failures_are_404_with_a_short_negative_cache()
     {
         var e = Env();
@@ -386,6 +449,43 @@ public sealed class LiveGalleryTests : IDisposable
         var suit = await e.Dispatch("BuySuit", w => w.LenField(4, Packed(B + FakeCatalogue.ShareId(1, 5), B + FakeCatalogue.ShareId(1, 6), 12345)));
         Assert.Equal(2, LiveEnv.Items(suit, 2).Count);
         Assert.Equal(0, e.Http.Count("Copy") + e.Http.Count("BuySuit"));
+    }
+
+    [Fact]
+    public async Task Batch_downloads_and_suits_of_official_items_keep_one_overall_deadline()
+    {
+        // F3: one request that fetches several official items has ONE deadline (not 25 s per item); items fetched in
+        // parallel within the bridge's limit; what has not arrived is left out, and no copy is written after it
+        var e = Env(budgets: new LiveBudgets
+        {
+            FirstSessionWait = TimeSpan.FromSeconds(10), List = TimeSpan.FromSeconds(10), ApiRead = TimeSpan.FromSeconds(5),
+            Data = TimeSpan.FromSeconds(3), Copy = TimeSpan.FromSeconds(3),
+        });
+        await e.Rank(1, 1, 0, 12);
+        await e.Rank(1, 1, 12, 12);                                         // items 13-24 known, their Data not fetched yet
+        // the happy path: every item arrives (in parallel) and comes back
+        var all = Enumerable.Range(1, 12).Select(i => B + FakeCatalogue.ShareId(1, i)).ToArray();
+        var batch = await e.Dispatch("BatchDownloadShareFiles", w => w.LenField(1, Packed(all)));
+        Assert.Equal(12, LiveEnv.Items(batch, 1).Count);
+        // a slow official side: every Data GET hangs until its own 3 s budget; 12 items one after another would take 36 s
+        e.Ugc.OfficialBatchBudget = TimeSpan.FromMilliseconds(800);
+        e.Http.Hang = true;
+        var fresh = Enumerable.Range(13, 12).Select(i => B + FakeCatalogue.ShareId(1, i)).ToArray();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var slow = await e.Dispatch("BatchDownloadShareFiles", w => w.LenField(1, Packed(fresh)));
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(3), $"batch took {sw.Elapsed}");
+        Assert.Empty(LiveEnv.Items(slow, 1));
+        sw.Restart();
+        int filesBefore = e.K.Acc.Online.Ugc.Files.Count;
+        var suit = await e.Dispatch("BuySuit", w => w.LenField(4, Packed(all.Take(6).ToArray())));
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(3), $"suit took {sw.Elapsed}");
+        // items 1-6 have cached Data from the batch above, so they are copied; nothing hung past the deadline
+        Assert.Equal(6, LiveEnv.Items(suit, 2).Count);
+        Assert.Equal(filesBefore + 6, e.K.Acc.Online.Ugc.Files.Count);
+        var none = await e.Dispatch("BuySuit", w => w.LenField(4, Packed(fresh.Take(6).ToArray())));
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"second suit took {sw.Elapsed}");
+        Assert.Equal((ulong)UgcApi.BuySuitTargetInvalid, CommonCodec.Varints(none)[1]);
+        Assert.Equal(filesBefore + 6, e.K.Acc.Online.Ugc.Files.Count);
     }
 
     [Fact]

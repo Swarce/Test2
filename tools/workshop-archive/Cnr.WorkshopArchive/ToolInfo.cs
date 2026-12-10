@@ -4,5 +4,5 @@ namespace Cnr.WorkshopArchive;
 public static class ToolInfo
 {
     public const string Name = "cnr-workshop-archive";
-    public const string Version = "0.2.0-guest";
+    public const string Version = "0.3.0";
 }

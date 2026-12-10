@@ -1,10 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- PC-only, read-only probe tool for the official workshop (docs/workshop-archive.md): `probe` (D1, no login) and
-       `login` / `guest-check` (the one throwaway guest, D4). The gate, the builders, the router handling and the guest
-       login live in the shared library server/Official (Cnr.Official), the same code the phone will use; this project
-       adds only the command line, the decision files and the PC transport (Net/HttpClientSender.cs, the only
-       HttpClient user in the repository) plus a CSPRNG random source. No server project may reference it (a test
-       checks that). Its outputs (decision files, the work dir) are the player's files and are never committed. -->
+  <!-- PC-only, read-only probe tool for the official workshop (docs/workshop-archive.md): one command, `probe` (D1,
+       no login, no token). The tool has NO login of any kind: the one throwaway guest is the phone's (user decisions
+       (1) and (2): one guest per install, its random id made and stored by the embedded server; live on the phone
+       only). The gate, the builders and the router handling live in the shared library server/Official
+       (Cnr.Official); this project adds only the command line, the decision file and the PC transport
+       (Net/HttpClientSender.cs, the only HttpClient user in the repository). It never uses the library's guest login,
+       game-session gate or connector (a test checks that). No server project may reference it (a test checks that).
+       Its outputs (decision file, the work dir) are the player's files and are never committed. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <AssemblyName>cnr-workshop-archive</AssemblyName>

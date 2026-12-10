@@ -25,7 +25,7 @@ public sealed class KbeChannel : IDisposable
 {
     private readonly Stream _stream;
     private readonly KbeFrameReader _reader = new();
-    private readonly byte[] _rbuf = new byte[16384];
+    private readonly byte[] _rbuf = new byte[KbeFrameReader.ReadChunk];
 
     public KbeRole Role { get; }
     public KbeEndpoint Target { get; }

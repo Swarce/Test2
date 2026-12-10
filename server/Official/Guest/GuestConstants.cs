@@ -37,8 +37,8 @@ public static class GuestConstants
     /// SHA-256 (lowercase hex) of the stock Greetings channel value, the app's public 32-character anti-fraud
     /// business id that every stock login puts in LoginReq.extraData (V, guest_account §2.4). The value itself is a
     /// constant of the game binary, so it is not in the repository (design §6A.11 GB4 / §21 O1b is an open user
-    /// decision); the player supplies it once (<c>--business-id</c>) or the tool finds it in the player's own game
-    /// file (<c>--game-file</c>, <see cref="BusinessIdSource"/>). This hash only proves that the supplied value is
+    /// decision); the embedded server finds it in the player's own installed game files
+    /// (<see cref="BusinessIdSource"/>). This hash only proves that the supplied value is
     /// exactly the stock one, so the login stays byte-identical to a fresh install.
     /// </summary>
     public static readonly string BusinessIdSha256 = "6b79374835bedfff2d1ee9999809374a2b9ecdaa5c644be5c2847fa8c8948308";

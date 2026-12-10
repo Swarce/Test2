@@ -8,7 +8,7 @@ public enum Decision
     /// <summary>Accepted, but the page held no usable item: ambiguous for an anonymous caller; stop and report.</summary>
     ACCEPTED_EMPTY,
     /// <summary>HTTP 401/403, APIResponse PermissionDenied (4) or a ugc TOKEN_INVALID (5): listing needs a session.
-    /// The probe stops; it never logs in (the guest path is the separate <c>guest-check</c> command, decision D4).</summary>
+    /// The probe stops; it never logs in (the tool has no login at all: the one guest lives on the phone).</summary>
     REJECTED_AUTH,
     /// <summary>Any other refusal or an unexpected answer.</summary>
     REJECTED_OTHER,
@@ -50,7 +50,7 @@ public static class ExitCodes
         Decision.ACCEPTED_EMPTY =>
             "The official workshop accepted the request without a token but returned no usable item. That is ambiguous; the tool stops here. Please send probe-decision.json to the project.",
         Decision.REJECTED_AUTH =>
-            "The official server wants a login session for listing. The probe will not log in (it never does). Nothing else was sent. Please send probe-decision.json to the project; the guest path (guest-check) is a separate command.",
+            "The official server wants a login session for listing. The probe will not log in (it never does). Nothing else was sent. Please send probe-decision.json to the project. The official workshop is shown live on the phone instead (the tool has no login).",
         Decision.REJECTED_OTHER =>
             "The official server refused the request or answered something unexpected. The tool stops here. Please send probe-decision.json to the project.",
         Decision.ROUTER_FAILED =>

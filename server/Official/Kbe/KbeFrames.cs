@@ -64,22 +64,34 @@ public static class KbeFrames
 /// Incremental server-to-client frame reader (V, MessageReader::process): partial reads and several frames in one
 /// read are both fine. u16 id; then by the table: 0 -> done; n -> n bytes; -1 -> u16 length, where 0xFFFF means a u32
 /// extended length follows. A frame over <paramref name="cap"/> bytes or an unknown id throws
-/// <see cref="KbeProtocolError"/>.
+/// <see cref="KbeProtocolError"/>. Only a single frame is capped: one read that completes a legal frame of up to
+/// <paramref name="cap"/> bytes may also carry the first bytes of the next frames (the caller drains
+/// <see cref="TryRead"/> after every <see cref="Append"/> of at most <see cref="ReadChunk"/> bytes).
 /// </summary>
 public sealed class KbeFrameReader(int cap = Guest.GuestConstants.KbeFrameCap)
 {
+    /// <summary>The most bytes one <see cref="Append"/> may add (the connection's read buffer size).</summary>
+    public const int ReadChunk = 16384;
+
+    /// <summary>The longest frame header: u16 id, u16 0xFFFF, u32 extended length.</summary>
+    private const int MaxHeader = 8;
+
     private byte[] _buf = new byte[4096];
     private int _len;
 
     public int Buffered => _len;
 
+    /// <summary>The most bytes ever buffered: one unfinished frame at the cap (header included) plus one read.</summary>
+    private long Limit => (long)cap + MaxHeader + ReadChunk;
+
     public void Append(ReadOnlySpan<byte> data)
     {
+        if (data.Length > ReadChunk) throw new ArgumentOutOfRangeException(nameof(data), $"at most {ReadChunk} bytes per append");
         if (_len + data.Length > _buf.Length)
         {
             long need = (long)_len + data.Length;
-            if (need > cap + 16L) throw new KbeProtocolError($"more than {cap} bytes buffered without a complete frame");
-            Array.Resize(ref _buf, (int)Math.Max(need, Math.Min((long)_buf.Length * 2, cap + 16L)));
+            if (need > Limit) throw new KbeProtocolError($"more than {cap} bytes buffered without a complete frame");
+            Array.Resize(ref _buf, (int)Math.Max(need, Math.Min((long)_buf.Length * 2, Limit)));
         }
         data.CopyTo(_buf.AsSpan(_len));
         _len += data.Length;

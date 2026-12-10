@@ -6,8 +6,8 @@ namespace Cnr.Official.Guest;
 /// session.json in the guest folder: the /api token of the guest, when it was obtained and the FRONTEND origin it was obtained for
 /// (design §6A.4, §6A.6, §8, §L.3.7). A stored token is valid only until (a) an /api read rejects it or (b) it is older than
 /// 24 hours; and it is presented only to the FRONTEND origin it was obtained for. A rejected, expired or
-/// foreign-origin token is deleted at once. The file lives in the guest folder (the PC tool's git-ignored work dir, or
-/// the phone's internal app storage), and its value is never printed (logs say <c>token: present (n chars)</c>).
+/// foreign-origin token is deleted at once. The file lives in the guest folder (the phone's internal app storage; the PC
+/// tool has no login and no guest folder), and its value is never printed (logs say <c>token: present (n chars)</c>).
 /// </summary>
 public sealed class SessionStore
 {

@@ -3,7 +3,7 @@ namespace Cnr.Official.Platform;
 /// <summary>
 /// Where random bytes come from (design §L.1.1). The library never touches System.Security.Cryptography: inside the
 /// game process the OpenSSL shim aborts (V, docs/design/embedded-server.md "Device run 1"). The phone uses
-/// <see cref="UrandomSource"/>; the PC tool passes its own CSPRNG source; tests pass a fixed one.
+/// <see cref="UrandomSource"/>; tests pass a fixed one. (The PC tool has no login and draws no guest id.)
 /// </summary>
 public interface IRandomSource
 {

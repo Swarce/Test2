@@ -23,10 +23,9 @@ usage: scripts/build.sh <command>
   navgen      dev CLI of the bot navmesh generator: navgen report|assets|tiles [options] (needs CNR_XAPK;
               writes only under build/nav; see docs/design/navmesh.md)
   content     copy build/research/endpoints.json next to the server
-  workshop-archive probe|login|guest-check [--dry-run] [options]
-              the read-only official workshop probe tool (docs/workshop-archive.md): probe = one router check
-              and one list page with no login and no token; login / guest-check = the one throwaway guest login
-              (same code as the phone), guest-check then one list page with its token
+  workshop-archive probe [--dry-run] [options]
+              the read-only official workshop probe tool (docs/workshop-archive.md): one router check and one
+              list page with no login and no token (the tool has no login; the guest is the phone's)
   publish     self-contained cnr-server and cnr-patch for linux-x64, win-x64, osx-arm64 and cnr-workshop-archive for linux-x64, win-x64 in build/publish
   publish-workshop-archive
               only cnr-workshop-archive, one single-file program per system in build/publish/workshop-archive/<rid>,

@@ -9,6 +9,17 @@ namespace Cnr.WorkshopLive;
 /// <summary>An accepted /api answer: the gated response and its decoded APIResponse.</summary>
 public sealed record LiveRead(OfficialResponse Response, ApiAnswer Answer);
 
+/// <summary>What one S3 GET came to: the object (<see cref="Ok"/>), a real absence (403/404: <see cref="Absent"/>),
+/// or a failure that a later try may not have (<see cref="Failed"/>).</summary>
+public enum BlobOutcome { Ok, Absent, Failed }
+
+/// <summary>One S3 GET's result; <see cref="Body"/> only with <see cref="BlobOutcome.Ok"/>.</summary>
+public readonly record struct BlobRead(BlobOutcome Outcome, byte[]? Body)
+{
+    public static BlobRead Absent => new(BlobOutcome.Absent, null);
+    public static BlobRead Failed => new(BlobOutcome.Failed, null);
+}
+
 /// <summary>
 /// The session of the live gallery (design §L.3.7): nothing at game start; on the first live-capable request, in the
 /// background and single-flight: the one guest (guest.json; created once from a random R, never the phone's id), the
@@ -288,22 +299,25 @@ public sealed class LiveSession
     /// <summary>ugc.client WebResponse.ErrorCode RequestDuplicated (design §L.3.7, I).</summary>
     private const int RequestDuplicated = 15;
 
-    /// <summary>One S3 GET (no token): the body for 200, null otherwise (403/404: absent, no breaker failure).</summary>
-    public async Task<byte[]?> BlobAsync(Func<ServerTarget, OutboundRequest> build, TimeSpan timeout, CancellationToken ct)
+    /// <summary>One S3 GET (no token): <see cref="BlobOutcome.Ok"/> with the body for 200, <see cref="BlobOutcome.Absent"/>
+    /// for 403/404 (the object is not there; no breaker failure), <see cref="BlobOutcome.Failed"/> for everything that
+    /// may work on a later try (live off, no session yet, a transport failure, the budget, 5xx, 429, any other status).</summary>
+    public async Task<BlobRead> BlobAsync(Func<ServerTarget, OutboundRequest> build, TimeSpan timeout, CancellationToken ct)
     {
-        if (!_state.Allowed(out _)) return null;
-        if (!RouterFresh && !await EnsureAsync(_o.Budgets.FirstSessionWait, ct).ConfigureAwait(false)) return null;
+        if (!_state.Allowed(out _)) return BlobRead.Failed;
+        if (!RouterFresh && !await EnsureAsync(_o.Budgets.FirstSessionWait, ct).ConfigureAwait(false)) return BlobRead.Failed;
         var req = build(_router!.Targets!.S3);
         OfficialResponse resp;
         try { resp = await _transport!.SendAsync(req, timeout, ct).ConfigureAwait(false); }
-        catch (TransportFailure tf) { OnTransportFailure(tf, req.Label); return null; }
-        catch (GateRefused g) { Log.Info("live", $"{req.Label} not sent: {g.Reason}"); return null; }
-        catch (OperationCanceledException) { return null; }
+        catch (TransportFailure tf) { OnTransportFailure(tf, req.Label); return BlobRead.Failed; }
+        catch (GateRefused g) { Log.Info("live", $"{req.Label} not sent: {g.Reason}"); return BlobRead.Failed; }
+        catch (OperationCanceledException) { return BlobRead.Failed; }
         int st = resp.Http.Status;
-        if (st == 200) { _state.RecordSuccess(req.Label); return resp.Http.Body; }
+        if (st == 200) { _state.RecordSuccess(req.Label); return new BlobRead(BlobOutcome.Ok, resp.Http.Body); }
+        if (st is 403 or 404) return BlobRead.Absent;
         if (st == 429) _state.Pause(LiveState.RateLimitPause, $"{req.Label}: HTTP 429");
         else if (st >= 500) _state.RecordFailure($"{req.Label}: HTTP {st}", unreachable: false);
-        return null;
+        return BlobRead.Failed;
     }
 
     private void OnTransportFailure(TransportFailure tf, string what)

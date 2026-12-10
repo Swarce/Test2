@@ -1455,3 +1455,19 @@ with the checker's changes LD-C3/C4/C7/C8/C13; LD2 answered from the manifest). 
 PC probe tool (`probe`, and the optional `login` / `guest-check` with their exit codes) with a pointer to live mode;
 the archive crawl / pack / import is dropped. PLAYER-SETUP step 0 now points to the live workshop; MODULES links the
 page. Docs only; no code changed. Expected; to be confirmed on a device.
+
+**Live official workshop: review fixes (2026-12-10).** (1) The PC tool's `login` / `guest-check` commands are removed
+(with GuestCheckRunner, GuestDecision and the tool's CSPRNG source): they made a second, PC-side guest per output
+folder, against binding decisions (1) one guest per install, its random id made and stored by the embedded server, and
+(2) live on the phone only, the PC side kept to the probe. `cnr-workshop-archive` has one command, `probe` (no login,
+no token); an IL test pins that the tool references no guest / session / game-session / random-source type and never
+attaches a session to a gate. The unused PC session gate policies and guest outcomes are gone; the shared guest login
+stays covered by synthetic tests driven the way the phone drives it (GuestLoginTests, plus an unreadable-guest-file
+test of the live session). (2) libcnrboot's HTTPS bridge clears the OutOfMemoryError that a NULL GetStringUTFChars
+leaves pending (jx's class-name lookup, the loopback echo dump); the JNI host test covers both. (3) The game-session
+frame reader caps one frame, not the buffer: a legal frame at the 4 MiB cap may arrive in one read with the start of
+the next frames. (4) The 10-minute list TTL refreshes a list only on a first-page request, so a deeper page after the
+TTL is never cut short. (5) Only 403 / 404 S3 answers are negative-cached; timeouts, transport errors, 5xx and 429 are
+retried. (6) BatchDownloadShareFiles and BuySuit fetch official items in parallel (at most 4) under one 25 s deadline
+and return what arrived; BuySuit writes no copy after the deadline plus a 2 s grace. Synthetic tests only; no live
+call. Expected; to be confirmed on a device.

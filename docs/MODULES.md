@@ -14,7 +14,7 @@
 | `tools/navgen` | `Cnr.NavGen`, `cnr-navgen` | bot navmesh generator used by the patcher (patch time, from the player's copy; outputs never committed) and its dev CLI |
 | `server/Official` | `Cnr.Official` | read-only official-workshop client code shared by the PC tool and the embedded server's live gallery ([design/workshop-live.md](design/workshop-live.md)): the HTTP send gate and typed builders (A0-A9, G1-G3), the router reply, the one throwaway guest login (account L1 + game-session handshake, gated), a random source and a managed SHA-256. No crypto library, no HttpClient, no P/Invoke; references only the wire primitives of `Cnr.Services` |
 | `server/WorkshopLive` | `Cnr.WorkshopLive` | the live, read-only official workshop inside the embedded server (design §L.3): implements `Cnr.Services`' network-free `IOfficialGallery` on top of `Cnr.Official` (lazy guest session, live lists with merged offsets, item cache, bounded disk cache of S3 objects, copy sources, settings / kill switch / end of life, circuit breaker). It never holds a raw sender: the host's factory wraps its sender in a `GatedTransport` around the gate it builds. Wired only by `hosts/embedded`, only with the loader's HTTPS bridge |
-| `tools/workshop-archive` | `cnr-workshop-archive` | PC-only, read-only probe tool for the official workshop ([workshop-archive.md](workshop-archive.md)): `probe` (no login) and the guest pre-flight `login` / `guest-check`, on top of `Cnr.Official`; the PC archive crawl is dropped (live on the phone instead) |
+| `tools/workshop-archive` | `cnr-workshop-archive` | PC-only, read-only probe tool for the official workshop ([workshop-archive.md](workshop-archive.md)): one command, `probe` (no login, no token), on top of `Cnr.Official`. It has no login path of any kind: the one guest is the phone's (made and stored by the embedded server, one per install); the PC archive crawl is dropped (live on the phone instead) |
 | `scripts/build.sh` | | single entry point |
 
 ## Rules
@@ -32,7 +32,8 @@
 - **Deterministic and offline.** No network calls from the server or the patcher. The only outbound code in the
   repository is `server/Official` (`Cnr.Official`) and the PC tool on top of it: every HTTP request goes through
   the one `SendGate` (allow list: router-given hosts, `/api/ugc` reads A1-A9 by policy, S3 GETs, the guest's account
-  login L1 only with an attached session and its run budget, the token absent or exactly the guest's, ids only from
+  login L1 only with an attached session and its run budget (only the phone's live gallery attaches one; the PC tool
+  never does), the token absent or exactly the guest's, ids only from
   official answers), and every game-session byte through `KbeGate` (six handshake ids, then sealed). `Socket.Connect`
   appears only in `Kbe/TcpKbeConnector`, `HttpClient` only in the tool's `Net/HttpClientSender` (the .NET transport for
   the PC and the tests). On the phone HTTPS goes through libcnrboot's JNI bridge (`hosts/embedded/native/https_bridge.c`,

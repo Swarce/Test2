@@ -657,11 +657,11 @@ public sealed class UgcApi
     /// the rest the served property (capped). Bookkeeping: a local downloads delta and a copiedFrom record. Nothing
     /// official is called for the copy itself.
     /// </summary>
-    private async Task<CopyPlan> PlanOfficialCopy(ulong id, bool shadow, int copyOption)
+    private async Task<CopyPlan> PlanOfficialCopy(ulong id, bool shadow, int copyOption, CancellationToken ct = default)
     {
         string what = $"official {(shadow ? "shadow" : "share")} {id}";
         if (Gallery == null) return new(0, [], [], "", 0, CopyTargetInvalid, $"{what}: no live workshop in this build");
-        var src = await Gallery.CopySourceAsync(shadow, OfficialIds.ToOfficial(id), CancellationToken.None).ConfigureAwait(false);
+        var src = await Gallery.CopySourceAsync(shadow, OfficialIds.ToOfficial(id), ct).ConfigureAwait(false);
         if (src == null) return new(0, [], [], "", 0, CopyTargetInvalid, $"{what}: item or Data not available (offline, or the official side did not answer)");
         var (_, itemType, name) = shadow ? OfficialRewrite.ShadowKey(src.Item) : OfficialRewrite.ShareKey(src.Item);
         if (!IsUgcMessage(src.Data)) return new(0, [], [], "", 0, CopyTargetInvalid, $"{what}: Data is not a gzip'd creation");
@@ -763,11 +763,19 @@ public sealed class UgcApi
         var w = new ProtoWriter();
         int n = 0;
         if (acc != null)
-            foreach (var id in ids.Distinct().Take(MaxPage))
+        {
+            var wanted = ids.Distinct().Take(MaxPage).ToList();
+            // the official Data: fetched in parallel (bounded) under ONE deadline for the whole request; what has not
+            // arrived by then is left out (the client gets the rest; nothing hangs longer than the budget)
+            var gallery = Gallery;
+            var official = gallery == null ? new Dictionary<ulong, byte[]>()
+                : await FetchOfficialAsync(wanted.Where(OfficialIds.IsOfficial).ToList(),
+                    async (id, ct) => (await gallery.CopySourceAsync(false, OfficialIds.ToOfficial(id), ct).ConfigureAwait(false))?.Data,
+                    OfficialBatchBudget).ConfigureAwait(false);
+            foreach (var id in wanted)
             {
                 byte[]? b;
-                if (OfficialIds.IsOfficial(id))
-                    b = Gallery == null ? null : (await Gallery.CopySourceAsync(false, OfficialIds.ToOfficial(id), CancellationToken.None).ConfigureAwait(false))?.Data;
+                if (OfficialIds.IsOfficial(id)) b = official.GetValueOrDefault(id);
                 else b = acc.Online.Ugc.Shares.All(s => s.ShareId != id) ? null : _blobs.Read(UgcStore.SharePath(acc.AvatarId, id));
                 if (b == null) continue;
                 var e = new ProtoWriter();
@@ -776,7 +784,49 @@ public sealed class UgcApi
                 w.LenField(1, e.ToArray());
                 n++;
             }
+        }
         return Reply(c, "BatchDownloadShareFilesResponse", w, $"{n} of {ids.Count} snapshot(s)");
+    }
+
+    /// <summary>The overall deadline of one request that fetches several official items (BatchDownloadShareFiles,
+    /// BuySuit): the same 25 s as one "use" (design §L.3.5); settable for tests.</summary>
+    public TimeSpan OfficialBatchBudget { get; set; } = TimeSpan.FromSeconds(25);
+
+    /// <summary>Most official fetches of one request in flight at once (the phone's HTTPS bridge runs at most 4).</summary>
+    public const int MaxParallelOfficial = 4;
+
+    /// <summary>The local part of BuySuit after the fetch deadline: the copies are written only within this grace, so
+    /// none is made long after the client may have given up on the reply.</summary>
+    private static readonly TimeSpan CopyGrace = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Fetch <paramref name="ids"/> with at most <see cref="MaxParallelOfficial"/> in flight, all under one deadline of
+    /// <paramref name="budget"/>; returns what arrived by then (missing or failed ids are absent). Fetches still running
+    /// at the deadline see their token cancelled and their results are dropped.
+    /// </summary>
+    private static async Task<Dictionary<ulong, T>> FetchOfficialAsync<T>(IReadOnlyList<ulong> ids,
+        Func<ulong, CancellationToken, Task<T?>> fetch, TimeSpan budget) where T : class
+    {
+        var got = new System.Collections.Concurrent.ConcurrentDictionary<ulong, T>();
+        if (ids.Count == 0) return new();
+        using var deadline = new CancellationTokenSource(budget);
+        var ct = deadline.Token;
+        var slots = new SemaphoreSlim(MaxParallelOfficial);      // not disposed: late fetches may still release it
+        var tasks = ids.Select(async id =>
+        {
+            try { await slots.WaitAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
+            try
+            {
+                var r = await fetch(id, ct).ConfigureAwait(false);
+                if (r != null && !ct.IsCancellationRequested) got[id] = r;
+            }
+            catch (OperationCanceledException) { }
+            finally { slots.Release(); }
+        }).ToList();
+        try { await Task.WhenAll(tasks).WaitAsync(ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { Log.Info("api", $"ugc: {got.Count} of {ids.Count} official item(s) arrived within {budget.TotalSeconds:0.#} s; the rest is left out"); }
+        return new Dictionary<ulong, T>(got);
     }
 
     /// <summary>RateShareFileRequest{1 shareId, 2 score} -&gt; isSuccess; the player's one rating per share.</summary>
@@ -1175,9 +1225,15 @@ public sealed class UgcApi
             return Code(c, "BuySuitResponse", BuySuitTargetInvalid, "TARGET_FILE_INVALID (no official items in the suit)");
         var w = new ProtoWriter();
         int n = 0;
+        // fetch every item in parallel (bounded) under one deadline, then make the local copies in the request's order,
+        // never after the deadline plus a short grace (the client may have given up on the reply by then)
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var plans = await FetchOfficialAsync(items, async (id, ct) => (CopyPlan?)await PlanOfficialCopy(id, shadow: false, copyOption, ct).ConfigureAwait(false), OfficialBatchBudget)
+            .ConfigureAwait(false);
         foreach (var id in items)
         {
-            var plan = await PlanOfficialCopy(id, shadow: false, copyOption).ConfigureAwait(false);
+            if (started.Elapsed > OfficialBatchBudget + CopyGrace) { Log.Info("api", "ugc/BuySuit: past the deadline; no further copies"); break; }
+            if (!plans.TryGetValue(id, out var plan)) { Log.Info("api", $"ugc/BuySuit: official share {id} did not arrive in time; skipped"); continue; }
             if (plan.Error != 0) { Log.Info("api", $"ugc/BuySuit: {plan.Note} skipped (error {plan.Error})"); continue; }
             var made = MakeCopy(acc, plan.Type, plan.Property, plan.Content, plan.Name, a =>
             {

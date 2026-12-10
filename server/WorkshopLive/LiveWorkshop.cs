@@ -62,7 +62,9 @@ public sealed class LiveWorkshop : IOfficialGallery
         try
         {
             var now = _o.Now();
-            if (list.FetchedUtc != DateTimeOffset.MinValue && (now - list.FetchedUtc > LiveList.Ttl || now < list.FetchedUtc)) list.Reset();
+            // the TTL ends a list only when the client starts it again (offset 0): a player still scrolling keeps the
+            // list they are on, so a deeper page is never cut short by a refill under the per-request call cap
+            if (offset == 0 && list.FetchedUtc != DateTimeOffset.MinValue && (now - list.FetchedUtc > LiveList.Ttl || now < list.FetchedUtc)) list.Reset();
             int n = q.OfficialCount, calls = 0, cap = (count + n - 1) / n + 1;
             while (list.Items.Count < offset + count && !list.Exhausted && calls < cap && list.Items.Count < LiveList.MaxItems)
             {
@@ -320,7 +322,7 @@ public sealed class LiveWorkshop : IOfficialGallery
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(data ? _o.Budgets.Copy : _o.Budgets.Preview);
         var t = (UserFileType)Math.Max(1u, type);
-        var body = await _session.BlobAsync(s3 => blob.Family switch
+        var read = await _session.BlobAsync(s3 => blob.Family switch
         {
             OfficialBlobFamily.ShareData => OfficialRequests.ShareBlob(s3, BlobKind.Data, t, blob.OfficialId),
             OfficialBlobFamily.SharePreview => OfficialRequests.ShareBlob(s3, BlobKind.Preview, t, blob.OfficialId),
@@ -328,7 +330,12 @@ public sealed class LiveWorkshop : IOfficialGallery
             OfficialBlobFamily.ShadowPreview => OfficialRequests.ShadowBlob(s3, BlobKind.Preview, t, blob.OfficialId),
             _ => OfficialRequests.CreatorIcon(s3, blob.OfficialId),
         }, timeout, budget.Token).ConfigureAwait(false);
-        if (body == null || body.Length == 0 || body.Length > (data ? LiveBlobCache.MaxDataBytes : LiveBlobCache.MaxImageBytes))
+        // only a real absence is remembered (403/404, or a body that can never be used); a timeout, a cancelled
+        // budget, a busy bridge, a transport error, 5xx or 429 is retried on the next request
+        if (read.Outcome == BlobOutcome.Failed) return null;
+        var body = read.Body;
+        if (read.Outcome == BlobOutcome.Absent || body == null || body.Length == 0
+            || body.Length > (data ? LiveBlobCache.MaxDataBytes : LiveBlobCache.MaxImageBytes))
         {
             _negative.Set(key, _o.Now() + NegativeTtl);
             return null;

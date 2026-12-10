@@ -110,7 +110,7 @@ public sealed class GuestGateTests : IDisposable
         Assert.Contains("L1 is not enabled", why);
         Assert.Throws<InvalidOperationException>(() => probe.UseSession(() => null, new GuestLoginRule(g, b)));
 
-        var gate = new SendGate(GatePolicy.SessionLogin(null), Front);
+        var gate = new SendGate(GatePolicy.Live(), Front);
         gate.UseSession(() => s.Current, new GuestLoginRule(g, b));
         Assert.False(gate.Allows(l1, out why)); // no router answer yet
         gate.AcceptRouter(DefaultRouter());
@@ -128,7 +128,7 @@ public sealed class GuestGateTests : IDisposable
     public void Reads_carry_exactly_the_session_token_under_a_session_policy_and_none_under_the_probe()
     {
         var (g, s, b) = Guest();
-        var gate = new SendGate(GatePolicy.SessionCheck(null), Front);
+        var gate = new SendGate(GatePolicy.Live(), Front);
         gate.UseSession(() => s.Current, new GuestLoginRule(g, b));
         gate.AcceptRouter(DefaultRouter());
         var fe = gate.Targets!.Frontend;
@@ -273,6 +273,40 @@ public sealed class GuestGateTests : IDisposable
         var capped = new KbeFrameReader(cap: 1000);
         capped.Append(FakeKbe.Var(506, new byte[2000]).AsSpan(0, 8));
         Assert.Throws<KbeProtocolError>(() => capped.TryRead(out _));
+    }
+
+    [Fact]
+    public void A_frame_at_the_cap_may_arrive_in_one_read_with_the_start_of_the_next_frames()
+    {
+        // F2: only a single frame over the cap is refused; the read that completes a legal frame at the cap can also
+        // carry the next frames' first bytes (KbeChannel appends up to ReadChunk bytes at once).
+        var reader = new KbeFrameReader(cap: 1000);
+        var bytes = FakeKbe.Var(506, new byte[1000]).ToList();
+        for (int i = 0; i < 1500; i++) bytes.AddRange(FakeKbe.Bare(47));
+        bytes.AddRange(FakeKbe.Var(506, new byte[10]).Take(3));        // a partial next frame at the end of the read
+        Assert.True(bytes.Count <= KbeFrameReader.ReadChunk);
+        reader.Append(bytes.ToArray());
+        var frames = new List<KbeFrame>();
+        while (reader.TryRead(out var f)) frames.Add(f!);
+        Assert.Equal(1501, frames.Count);
+        Assert.Equal(1000, frames[0].Body.Length);
+        Assert.Equal(3, reader.Buffered);
+        // a full read on top of an unfinished frame at the cap is still accepted ...
+        var near = new KbeFrameReader(cap: 1000);
+        near.Append(FakeKbe.Var(506, new byte[1000]).AsSpan(0, 1003));
+        Assert.False(near.TryRead(out _));
+        var tail = new byte[KbeFrameReader.ReadChunk];
+        tail[0] = 0;                                                 // the last body byte of the frame, then id 47 frames
+        for (int i = 1; i + 1 < tail.Length; i += 2) { tail[i] = 47; tail[i + 1] = 0; }
+        near.Append(tail);
+        int n = 0;
+        while (near.TryRead(out _)) n++;
+        Assert.Equal(1 + (KbeFrameReader.ReadChunk - 1) / 2, n);
+        // ... while one frame over the cap is refused, and an over-long append is a caller error
+        var over = new KbeFrameReader(cap: 1000);
+        over.Append(FakeKbe.Var(506, new byte[1001]).AsSpan(0, 600));
+        Assert.Throws<KbeProtocolError>(() => over.TryRead(out _));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new KbeFrameReader().Append(new byte[KbeFrameReader.ReadChunk + 1]));
     }
 
     [Fact]

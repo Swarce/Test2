@@ -102,7 +102,6 @@ public sealed class NoWriteBuildableTests
         // the PC policies never enable A9; only the live policy does
         Assert.DoesNotContain(ApiMethod.SearchShareFile, GatePolicy.Probe(null).Methods);
         Assert.DoesNotContain(ApiMethod.SearchShareFile, GatePolicy.Crawl(null, true, true).Methods);
-        Assert.DoesNotContain(ApiMethod.SearchShareFile, GatePolicy.SessionCheck(null).Methods);
         Assert.Contains(ApiMethod.SearchShareFile, GatePolicy.Live().Methods);
         // the game-session gate knows exactly the six handshake ids
         Assert.Equal(new ushort[] { 3, 4, 10, 200, 202, 206 }, KbeGate.AllowedIds.Order().ToArray());
@@ -191,6 +190,39 @@ public sealed class NoWriteBuildableTests
         // the tool: HttpClient and its connect socket in HttpClientSender only
         Assert.Equal(["HttpClientSender"], NewObjSites(Tool.Location, "HttpClient").Distinct().ToArray());
         Assert.Equal(["HttpClientSender"], NewObjSites(Tool.Location, "Socket").Distinct().ToArray());
+    }
+
+    [Fact]
+    public void The_PC_tool_has_no_login_path_of_any_kind()
+    {
+        // User decisions (1) and (2): one guest per install, its random id made and stored by the embedded server; live
+        // on the phone only, the PC side kept to the probe. The tool therefore references no guest, session, login,
+        // game-session or random-source type of the library, declares no guest type of its own and names no account
+        // path or game-session literal.
+        var refs = TypeRefNames(Tool.Location);
+        // (SessionToken appears only as the type of the builders' optional token parameter, which the probe leaves null)
+        Assert.DoesNotContain(refs, r => r.StartsWith("Cnr.Official.Guest.", StringComparison.Ordinal) && r != "Cnr.Official.Guest.SessionToken");
+        Assert.DoesNotContain(refs, r => r.StartsWith("Cnr.Official.Kbe.", StringComparison.Ordinal));
+        Assert.DoesNotContain(refs, r => r.StartsWith("Cnr.Official.Platform.", StringComparison.Ordinal));
+        Assert.DoesNotContain("System.Security.Cryptography.RandomNumberGenerator", refs);
+        foreach (var t in Tool.GetTypes())
+        {
+            Assert.DoesNotContain("Guest", t.FullName ?? t.Name, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Login", t.FullName ?? t.Name, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Kbe", t.FullName ?? t.Name, StringComparison.OrdinalIgnoreCase);
+        }
+        foreach (var s in UserStrings(Tool.Location))
+        {
+            Assert.DoesNotContain("/api/account", s, StringComparison.Ordinal);
+            Assert.DoesNotContain("guest.json", s, StringComparison.Ordinal);
+            Assert.DoesNotContain("session.json", s, StringComparison.Ordinal);
+        }
+        Assert.Equal(["ProbeRunner"], NewObjSites(Tool.Location, "SendGate").Distinct().ToArray());
+        // no session is ever attached to a gate (the L1 rule cannot even be enabled)
+        using var fs = File.OpenRead(Tool.Location);
+        using var pe = new PEReader(fs);
+        var md = pe.GetMetadataReader();
+        Assert.DoesNotContain(md.MemberReferences.Select(h => md.GetString(md.GetMemberReference(h).Name)), n => n == "UseSession");
     }
 
     private static string[] ProjectRefs(string csproj) =>

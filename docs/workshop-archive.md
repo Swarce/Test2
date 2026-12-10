@@ -1,7 +1,7 @@
 # Workshop probe tool (PC)
 
-`cnr-workshop-archive` is a small, read-only PC tool for the official Cops N Robbers workshop. It has three commands:
-`probe` (no login at all), and the optional guest pre-flight `login` / `guest-check`.
+`cnr-workshop-archive` is a small, read-only PC tool for the official Cops N Robbers workshop. It has one command,
+`probe`, and it never logs in: the tool has no login of any kind.
 
 > **The official workshop is now shown live on the phone.** The probe answered REJECTED_AUTH (listing needs a login),
 > and you decided: one throwaway **guest** login like a fresh install's guest start (never your Google account, never
@@ -11,8 +11,9 @@
 > behaves, what it sends and stores, and how to switch it off: [design/workshop-live.md](design/workshop-live.md).
 > Expected; to be confirmed on a device.
 
-You do not need this tool for the live workshop. It stays for the record (`probe`) and as an optional way to try the
-very same guest-login code on a PC first (`login`, `guest-check`).
+You do not need this tool for the live workshop. It stays for the record (`probe`). The one throwaway guest exists
+only on the phone: the patched game's own server makes its random id, stores it and reuses it (one guest per install).
+The PC tool never makes a guest, never logs in and has no option for an account, a token or a device id.
 
 Nobody on the project can run it for you: the official ports are blocked from our build machines.
 
@@ -122,29 +123,6 @@ If your PC uses a proxy (the system proxy setting), the tool uses it too. It sti
 names itself first and refuses to send if a name points into a private network; if your PC cannot look up names
 without the proxy, the result is UNREACHABLE.
 
-## The guest commands (optional pre-flight)
-
-`login` and `guest-check` use the same shared code as the phone's live workshop (`server/Official` in the repository):
-
-- `login`: the router check and, only when no valid reading pass is stored, **one** guest login: the account login
-  (`POST {FRONTEND}/api/account/ReqLogin`, byte for byte the shape a fresh install sends, with a random 32-character id
-  made by the tool as account name, password and device id) and the game-session handshake (TCP to the router's
-  game-session server and the second server it names: hello, login, hello, loginBaseapp, at most one keep-alive tick
-  each, nothing else), which hands out the reading pass. Both connections are closed at once.
-- `guest-check`: the same, then **one** Weapon / Hot list page with the reading pass. It writes
-  `guest-decision.json` (no personal data, no guest id, no token).
-
-Rules enforced by the send gates (tests check every one): at most one login per run and at most **3 per 24 hours** per
-folder; a stored reading pass is reused for up to 24 hours instead of logging in again; a lock or ban answer marks the
-guest unusable and nothing is ever sent for it again; no other account method, no game-session call beyond the
-handshake, and no write of any kind. The first run needs the game's public Greetings constant once (your own game file
-with `--game-file`, or `CNR_XAPK`, or `--business-id`); `--dry-run` shows every byte with placeholders.
-
-The guest lives in `<out>/guest/` (`guest.json`: the random id and generic device strings; `session.json`: the
-reading pass). Neither is your data, but **do not post that folder**, and do not start a new folder to get a second
-guest. Outgoing ports 15030, 15443 and 20013 (and the second game-session port) must be open. Expected; to be confirmed
-by your run.
-
 ## The results
 
 | result | exit code | meaning | what to do |
@@ -157,10 +135,6 @@ by your run.
 | MAINTENANCE | 13 | the servers report maintenance | try again later |
 | UNREACHABLE | 12 | no answer at all (port 15030 blocked, DNS, TLS, timeout) | try a home network or a phone hotspot |
 
-`login` / `guest-check` add: 0 OK, 16 GUEST_REFUSED or ACCOUNT_NAME_MISMATCH, 17 the game-session login failed
-(KBE_*), 18 NO_TOKEN, 19 TOKEN_REJECTED, 20 GUEST_UNUSABLE, 21 LOGIN_BUDGET (the 3-per-24-hours rule), 22
-SETUP_NEEDED (the Greetings constant is missing); 11-13 as above.
-
 Other exit codes: 2 a mistyped option, 3 refused before sending anything (the 24-hour rule, or the date guard
 below), 4 an internal error caught by the send gate (nothing was sent; please report it), 30 cancelled with Ctrl-C.
 
@@ -170,9 +144,9 @@ anything: the official certificate expires then, and the address could later bel
 ## What to send back
 
 If the project asks for a result, send **only the decision file** (attach it to an issue or a message):
-`workshop-work/probe-decision.json` from `probe`, `workshop-work/guest-decision.json` from `guest-check`.
+`workshop-work/probe-decision.json`.
 
-Neither holds **personal data** (and `guest-decision.json` holds no guest id and no token): no IP address, no PC or user name, no account and no token. `probe-decision.json` contains the tool
+It holds no **personal data**: no IP address, no PC or user name, no account and no token. `probe-decision.json` contains the tool
 version, the time, the router's answer code, the server group names and the official FRONTEND and S3 addresses,
 for each request its URL, size, a hash of the tool's own constant body and the HTTP status, the decision, how many
 items the list held and which fields the items carried. If a request failed, only the kind of failure is written
@@ -180,7 +154,7 @@ items the list held and which fields the items carried. If a request failed, onl
 shown on the screen only.
 
 **Keep the other files to yourself**: `router_reply.bin` and `probe_reply.bin` are raw answers of the official
-server, and `guest/` holds the throwaway guest and its reading pass. They are only for you; the project does not want
+server. They are only for you; the project does not want
 or host them, and they must not be committed anywhere.
 
 ## Timeline

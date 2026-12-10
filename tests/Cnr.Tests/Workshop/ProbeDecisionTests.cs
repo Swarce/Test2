@@ -359,22 +359,21 @@ public sealed class ProbeDecisionTests : IDisposable
         var sw = new StringWriter();
         Assert.True(Cli.TryParse(["probe", "--out", "x", "--router-language", "1", "--reprobe", "--dry-run"], sw, out var c, out _));
         var o = c!.Probe;
-        Assert.Null(c.Guest);
         Assert.Equal("x", o!.OutDir);
         Assert.Equal(1, o.RouterLanguage);
         Assert.True(o.Reprobe && o.DryRun);
         Assert.DoesNotContain("--front", Cli.Usage);
-        // D4 (user decision of 2026-12-10): login and guest-check exist; the probe still has no login option at all
-        Assert.True(Cli.TryParse(["login", "--dry-run"], sw, out var l, out _));
-        Assert.Equal(Cnr.WorkshopArchive.Guest.GuestCommand.Login, l!.Guest!.Command);
-        Assert.True(Cli.TryParse(["guest-check", "--out", "y"], sw, out var g, out _));
-        Assert.Equal(Cnr.WorkshopArchive.Guest.GuestCommand.Check, g!.Guest!.Command);
+        // user decisions (1) and (2): the one guest is the phone's; the tool has no login command and no login option
+        Assert.DoesNotContain("guest-check", Cli.Usage);
+        Assert.DoesNotContain("--game-file", Cli.Usage);
+        Assert.DoesNotContain("--business-id", Cli.Usage);
         foreach (var bad in new[] { new[] { "probe", "--router-language", "0" }, ["probe", "--router-language", "14"],
                      ["probe", "--front", "http://x.example"], ["probe", "--front", "https://10.0.0.1"], ["probe", "--token", "x"],
                      ["probe", "--front", "https://cnrfps-ga.jdgames.us:15030"], ["probe", "--front", "https://public.example:443"],
                      ["probe", "--game-file", "x"], ["probe", "--business-id", "0123456789abcdef0123456789abcdef"],
-                     ["login", "--reprobe"], ["login", "--token", "x"], ["guest-check", "--account", "x"], ["login", "--device-id", "x"],
-                     ["guest-check", "--business-id", "ffffffffffffffffffffffffffffffff"], ["run"], ["probe", "--insecure"], ["login", "--insecure"] })
+                     ["login"], ["login", "--dry-run"], ["guest-check"], ["guest-check", "--out", "y"], ["login", "--token", "x"],
+                     ["guest-check", "--business-id", "ffffffffffffffffffffffffffffffff"], ["probe", "--device-id", "x"], ["probe", "--account", "x"],
+                     ["run"], ["crawl"], ["probe", "--insecure"] })
         {
             Assert.False(Cli.TryParse(bad, sw, out _, out int code), string.Join(' ', bad));
             Assert.Equal(ExitCodes.Usage, code);

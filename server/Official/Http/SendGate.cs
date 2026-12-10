@@ -47,21 +47,6 @@ public sealed record GatePolicy(
         new(new HashSet<ApiMethod> { ApiMethod.GetShareFileRank }, SharePreview: false, ShareData: false,
             ShadowBlobs: false, CreatorIcons: false, routerLanguage);
 
-    /// <summary>D4 <c>login</c>: the router check and L1 only (no read, no GET).</summary>
-    public static GatePolicy SessionLogin(int? routerLanguage) =>
-        new(new HashSet<ApiMethod>(), SharePreview: false, ShareData: false, ShadowBlobs: false, CreatorIcons: false,
-            routerLanguage, TokenRequired: true);
-
-    /// <summary>D4 <c>guest-check</c> (design §6A.9): the router check, L1 when needed, and GetShareFileRank with the
-    /// token; no GET.</summary>
-    public static GatePolicy SessionCheck(int? routerLanguage) =>
-        new(new HashSet<ApiMethod> { ApiMethod.GetShareFileRank }, SharePreview: false, ShareData: false,
-            ShadowBlobs: false, CreatorIcons: false, routerLanguage, TokenRequired: true);
-
-    /// <summary>D4 <c>run</c> (later slice): <see cref="Crawl"/> with the token rule.</summary>
-    public static GatePolicy SessionCrawl(int? routerLanguage, bool withHistory, bool withCreatorIcons) =>
-        Crawl(routerLanguage, withHistory, withCreatorIcons) with { TokenRequired = true };
-
     /// <summary>The full crawl's policy (later slice): A1-A7, A8 with --with-history, G3 with --with-creator-icons.</summary>
     public static GatePolicy Crawl(int? routerLanguage, bool withHistory, bool withCreatorIcons)
     {

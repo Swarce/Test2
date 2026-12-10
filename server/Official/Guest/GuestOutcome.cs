@@ -1,14 +1,10 @@
 namespace Cnr.Official.Guest;
 
-/// <summary>The outcomes of a guest login and of the PC tool's <c>login</c> / <c>guest-check</c> commands (design §6A.9).
-/// The phone maps them to its live-feature states (part c).</summary>
+/// <summary>The failure outcomes of one guest login (<see cref="GuestLogin"/>, design §6A.3); success is a null
+/// outcome. Only the phone's embedded server logs in (LiveSession maps these to its live-feature states); the PC tool
+/// has no login path (user decisions (1) and (2)).</summary>
 public enum GuestOutcome
 {
-    /// <summary><c>login</c>: a valid /api token is stored (from this run's login or an earlier one).</summary>
-    OK,
-    /// <summary><c>guest-check</c>: the Weapon / Hot page with the token has at least one weapon with an id.</summary>
-    ACCEPTED,
-    ACCEPTED_EMPTY,
     /// <summary>L1 not Success (HTTP error, APIResponse error, LoginRes.code != 1, no token).</summary>
     GUEST_REFUSED,
     /// <summary>The account name in the L1 answer is not the stored id (no value recorded).</summary>
@@ -16,13 +12,9 @@ public enum GuestOutcome
     KBE_LOGIN_FAILED, KBE_BASEAPP_FAILED, KBE_KICKED, KBE_VERSION, KBE_PROTOCOL, KBE_TIMEOUT,
     /// <summary>alias 23 came without LoginExtraData field 3.</summary>
     NO_TOKEN,
-    /// <summary>This run's new token was refused on its first read: stop; the next step needs the user's decision.</summary>
-    TOKEN_REJECTED,
-    /// <summary>The stored guest is marked unusable (a lock or ban code): nothing was sent.</summary>
-    GUEST_UNUSABLE,
-    /// <summary>A login is needed but this run's slot or the daily cap (3 per 24 h) is used.</summary>
+    /// <summary>A login is needed but this process's slots, the daily cap (3 per 24 h) or an unusable guest stop it;
+    /// nothing was sent.</summary>
     LOGIN_BUDGET,
-    /// <summary>No guest exists yet and the stock Greetings channel was not supplied: nothing was sent.</summary>
-    SETUP_NEEDED,
-    UNREACHABLE, ROUTER_FAILED, MAINTENANCE, REJECTED_OTHER,
+    /// <summary>The account login got no answer.</summary>
+    UNREACHABLE,
 }

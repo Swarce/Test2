@@ -7,8 +7,7 @@ namespace Cnr.Official.Guest;
 /// <summary>
 /// Where the stock Greetings channel (the app's public 32-character business id, guest_account §2.4) comes from.
 /// The value is a constant of the game binary and is NOT in the repository (design §21 O1b is an open user
-/// decision). It is read at run time from the player's own copy: on the PC the player types it (<c>--business-id</c>)
-/// or points the tool at their own game file; on the phone (design §L.1.2) the embedded server passes its candidate
+/// decision). It is read at run time from the player's own installed copy: on the phone (design §L.1.2) the embedded server passes its candidate
 /// files (Unity's extracted <c>files/il2cpp/Metadata/global-metadata.dat</c>, then the installed base.apk). A file is
 /// scanned for a 32-character lowercase hex run whose SHA-256 (managed, <see cref="Sha256"/>) is
 /// <see cref="GuestConstants.BusinessIdSha256"/>. Only the exact stock value is accepted, never a guess. It is needed

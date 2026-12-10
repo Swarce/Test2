@@ -101,6 +101,7 @@ static int32_t jx(cnr_jctx *c, const char *step) {
         if (s) {
             const char *u = (*env)->GetStringUTFChars(env, s, 0);
             if (u) { cnr_https_copy_header(name, sizeof name, u); (*env)->ReleaseStringUTFChars(env, s, u); }
+            else if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);   // OutOfMemoryError: never left pending
             (*env)->DeleteLocalRef(env, s);
         }
         if (k) (*env)->DeleteLocalRef(env, k);
@@ -353,6 +354,8 @@ static void j_debug_dump(void *p) {
         cnr_https_copy_header(line, sizeof line, u);
         LOGI("https: bridge-echo request properties %s", line);
         (*env)->ReleaseStringUTFChars(env, s, u);
+    } else if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);                     // OutOfMemoryError: never left pending (the dump is optional)
     }
     (*env)->DeleteLocalRef(env, s);
     (*env)->DeleteLocalRef(env, map);

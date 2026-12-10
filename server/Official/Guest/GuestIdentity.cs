@@ -12,11 +12,11 @@ public sealed class GuestFileInvalid(string message) : Exception(message);
 public sealed record GuestUnusable(string StateCode, DateTimeOffset Utc);
 
 /// <summary>
-/// The ONE throwaway guest of a guest folder (design §6A.1, §6A.4, §L.3.9; user decisions D4 / D5.1 of 2026-12-10),
-/// stored in <c>guest.json</c> inside that folder (the PC tool: <c>&lt;out&gt;/guest/</c>; the phone:
-/// <c>&lt;files&gt;/cnr-data/workshop-live/</c>):
+/// The ONE throwaway guest of the install (design §6A.1, §6A.4, §L.3.9; user decisions D4 / D5.1 of 2026-12-10),
+/// stored in <c>guest.json</c> in the embedded server's folder (<c>&lt;files&gt;/cnr-data/workshop-live/</c>; the PC
+/// tool has no guest, user decisions (1) and (2)):
 /// <list type="bullet">
-/// <item>R: 16 random bytes from an <see cref="IRandomSource"/> (the phone: /dev/urandom; the PC: a CSPRNG), as 32
+/// <item>R: 16 random bytes from an <see cref="IRandomSource"/> (the phone: /dev/urandom), as 32
 /// lowercase hex characters, never derived from the PC, the player, the phone or the time.
 /// R is the visitor account name, its password and the device id, the stock invariant (V);</item>
 /// <item>the generic device strings and the Greetings channel, copied in at creation so every rerun sends the same

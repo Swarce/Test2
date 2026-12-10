@@ -21,7 +21,8 @@ or the game-session server, and the tests use only synthetic fakes.
    Play sign-in, never the player's account, never the phone's real device id: the embedded server generates a
    **random** device id once, stores it, and reuses it. One guest per install, ever.
 2. **Live on the phone only.** The embedded server asks the official workshop live while the player browses. The PC
-   archive (crawl, pack, import) is dropped; the PC probe tool keeps working.
+   archive (crawl, pack, import) is dropped; the PC probe tool keeps working (`probe` only: it has no login, and the
+   one guest exists only on the phone).
 3. **Strictly read-only** beyond that guest login: no uploads, no official CopyShareFile / CopyShadowFile, no views,
    ratings, follows, reports, purchases, mail, chat or reward claims, and no game-session call beyond the login
    handshake (the connection is closed as soon as the token arrives).
@@ -60,11 +61,18 @@ The rookie-rewards tip (the "top five skins" request, count 5) stays local: it i
   the session in the background: the router check, then either the stored guest token or one guest login. That request
   waits at most 6 s and is otherwise answered from local data; the next request (tab switch, scroll) uses the session.
 - **Budgets** (expected values; the client's own timeouts are unknown until a device run): a list request 8 s in total,
-  an official read 6 s, the router 8 s, a preview or icon 8 s, a file download 20 s, a whole copy 25 s.
+  an official read 6 s, the router 8 s, a preview or icon 8 s, a file download 20 s, a whole copy 25 s. A request that
+  needs several official items at once (a batch download of up to 50 items, a suit of up to 12) has one 25 s deadline
+  for all of them together: the items are fetched in parallel (at most 4 at a time, the bridge's limit), what has not
+  arrived by then is left out, and a suit writes no copy after that deadline (plus a 2 s grace for the local writes).
+- **Missing files:** only a real "not there" answer of the file server (403 / 404) is remembered for 2 minutes; a
+  timeout, a busy bridge, a network error, a server error or a rate-limit answer is simply retried on the next request.
 - **End of a list:** the client stops paging at the first short page. The server fills each page from the official list
   (at most ceil(count / page) + 1 official calls per client request, items deduplicated) and never answers "cursor 0"
   with a full page. If a budget runs out mid-list, the short page ends that list for the visit; reopening the tab
-  continues. (The same "never cursor 0 with a full page" rule now also fixes a local board of exactly 12, 24, ... own
+  continues. A list is kept for 10 minutes, counted from its first page, but it is only refreshed when the client asks
+  for its first page again: a player still scrolling after 10 minutes keeps the list they are on, so a deeper page is
+  never cut short. (The same "never cursor 0 with a full page" rule now also fixes a local board of exactly 12, 24, ... own
   shares that used to repeat.)
 
 ## The guest and its token
