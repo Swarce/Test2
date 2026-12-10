@@ -21,6 +21,20 @@ public sealed class RouterService(ServerSettings settings)
     public static readonly string[] HttpServiceKeys = ["FRONTEND", "GATEWAY", "UGC", "PAY", "MSG", "PUSH", "RESOURCE", "S3", "STORAGE"];
     public static readonly string[] TcpServiceKeys = ["KBE", "KBE_PROXY"];
 
+    /// <summary>
+    /// HTTP keys whose consumers build the base URL from <c>ServerUrl.address</c> alone and never read <c>port</c>:
+    /// <c>UgcService::Init</c> 0x3E0210C (<c>"{0}://{1}/"</c> and the mod base <c>"{0}://{1}"</c> for S3) and
+    /// <c>BytesStorageService.&lt;Initialize&gt;d__35::MoveNext</c> 0x3DB97E8 (<c>protocol + "://" + address</c> for STORAGE).
+    /// With a bare address their GETs went to port 80 (device log: <c>download [http://127.0.0.1/palette/summary/…]
+    /// error: Cannot connect to destination host</c>), so for these keys the address carries <c>host:port</c>; the port
+    /// field is still sent. FRONTEND, GATEWAY, KBE and KBE_PROXY append the port themselves (<c>"{0}://{1}:{2}"</c>,
+    /// <c>"{0}:{1}"</c>), so a <c>host:port</c> address would break them. RESOURCE also ignores the port, but its only
+    /// traced consumer (<c>CodeUpdate::DefineServerUri</c> 0x3E6AF9C) hard-codes <c>https://</c>, which this plain-HTTP
+    /// server cannot answer; it keeps the bare address (connection refused at once instead of a TLS hello on our port).
+    /// Expected; to be confirmed on a device.
+    /// </summary>
+    public static readonly string[] AddressOnlyKeys = ["S3", "STORAGE"];
+
     public int HttpPort { get; set; } = settings.HttpPort;
 
     public HttpResponse ServerCheck(HttpRequest req)
@@ -34,6 +48,11 @@ public sealed class RouterService(ServerSettings settings)
         return HttpResponse.Bytes(BuildResponse(lastAgreement));
     }
 
+    /// <summary>The <c>address</c> advertised for an HTTP service key: <c>host:port</c> for <see cref="AddressOnlyKeys"/>
+    /// (the server's real port, after a fallback-port bind too), the bare host otherwise.</summary>
+    public string HttpAddress(string key) =>
+        Array.IndexOf(AddressOnlyKeys, key) >= 0 ? $"{settings.AdvertisedAddress}:{HttpPort}" : settings.AdvertisedAddress;
+
     public byte[] BuildResponse(string agreementVersion)
     {
         var w = new WireWriter()
@@ -42,7 +61,7 @@ public sealed class RouterService(ServerSettings settings)
             {
                 g.Enum(1, ServerGroupStateNormal).String(2, "1").String(3, "product");
                 foreach (var key in HttpServiceKeys)
-                    g.MapEntry(4, key, u => u.Enum(1, ProtocolHttp).String(2, settings.AdvertisedAddress).Varint(3, (ulong)HttpPort));
+                    g.MapEntry(4, key, u => u.Enum(1, ProtocolHttp).String(2, HttpAddress(key)).Varint(3, (ulong)HttpPort));
                 foreach (var key in TcpServiceKeys)
                     g.MapEntry(4, key, u => u.Enum(1, ProtocolTcp).String(2, settings.AdvertisedAddress).Varint(3, (ulong)settings.KbePort));
             })

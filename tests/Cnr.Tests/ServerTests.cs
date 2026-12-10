@@ -4,6 +4,7 @@ using Cnr.Core;
 using Cnr.Core.Http;
 using Cnr.Core.Wire;
 using Cnr.Services;
+using Cnr.Services.Router;
 
 namespace Cnr.Tests;
 
@@ -131,12 +132,74 @@ public class GameServerTests
         foreach (var key in new[] { "FRONTEND", "GATEWAY", "UGC", "PAY", "MSG", "PUSH", "RESOURCE", "S3", "STORAGE" })
         {
             Assert.Equal(1UL, servers[key].Varint(1)); // Http
-            Assert.Equal("127.0.0.1", servers[key].String(2));
+            // S3 / STORAGE consumers read only the address, so it carries the port; the others append the port field.
+            Assert.Equal(key is "S3" or "STORAGE" ? "127.0.0.1:15030" : "127.0.0.1", servers[key].String(2));
             Assert.Equal(15030UL, servers[key].Varint(3));
         }
         Assert.Equal(3UL, servers["KBE"].Varint(1)); // Tcp
         Assert.Equal(20013UL, servers["KBE"].Varint(3));
         Assert.Equal("v1.2.3", WireMessage.Parse(m.Bytes(4)).String(5));
+    }
+
+    /// <summary>The base URL each client consumer builds from a ServerUrl (the formats of the traced call sites).</summary>
+    private static string ClientBase(string key, WireMessage url)
+    {
+        var scheme = url.Varint(1) == 1 ? "http" : "https";
+        return key switch
+        {
+            "S3" => $"{scheme}://{url.String(2)}/",                       // UgcService::Init "{0}://{1}/"
+            "STORAGE" => $"{scheme}://{url.String(2)}",                   // BytesStorageService.Initialize: protocol + "://" + address
+            _ => $"{scheme}://{url.String(2)}:{url.Varint(3)}",           // ServiceKit / NetworkV2 "{0}://{1}:{2}"
+        };
+    }
+
+    [Theory]
+    [InlineData(15030)]
+    [InlineData(15031)]
+    public void Every_http_service_url_the_client_builds_carries_the_servers_port(int port)
+    {
+        var router = new RouterService(new ServerSettings()) { HttpPort = port };
+        var group = WireMessage.Parse(WireMessage.Parse(router.BuildResponse("v0.0.0")).Bytes(2));
+        var servers = group.All(4).Select(e => WireMessage.Parse(e.Bytes!)).ToDictionary(e => e.String(1), e => WireMessage.Parse(e.Bytes(2)));
+        foreach (var key in new[] { "FRONTEND", "GATEWAY", "S3", "STORAGE" })
+            Assert.StartsWith($"http://127.0.0.1:{port}", ClientBase(key, servers[key]));
+        Assert.Equal($"http://127.0.0.1:{port}/palette/summary/10000001",
+            string.Format("{0}/{{0}}/summary/{1}", ClientBase("STORAGE", servers["STORAGE"]), 10000001UL).Replace("{0}", "palette"));
+        Assert.Equal($"http://127.0.0.1:{port}/User//1/UserFile_Weapon/3", ClientBase("S3", servers["S3"]) + "User//1/UserFile_Weapon/3");
+        // Port-appending consumers must not see host:port (that would give "127.0.0.1:15030:15030").
+        foreach (var key in new[] { "FRONTEND", "GATEWAY", "UGC", "PAY", "MSG", "PUSH", "RESOURCE" })
+            Assert.DoesNotContain(":", servers[key].String(2));
+        Assert.Equal("127.0.0.1", servers["KBE"].String(2));
+        Assert.Equal("127.0.0.1", servers["KBE_PROXY"].String(2));
+    }
+
+    [Fact]
+    public async Task Router_advertises_the_fallback_port_when_the_primary_port_is_taken()
+    {
+        using var blocker = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        blocker.Start();
+        var taken = ((System.Net.IPEndPoint)blocker.LocalEndpoint).Port;
+        Log.Console = false;
+        await using var g = new GameServer(new ServerSettings { DataDir = TestData.TempDir(), HttpPort = taken, HttpFallbackPorts = [0], KbePort = 0 });
+        g.Start();
+        Assert.NotEqual(taken, g.Router.HttpPort);
+        Assert.Equal($"127.0.0.1:{g.Router.HttpPort}", g.Router.HttpAddress("STORAGE"));
+        Assert.Equal($"127.0.0.1:{g.Router.HttpPort}", g.Router.HttpAddress("S3"));
+        Assert.Equal("127.0.0.1", g.Router.HttpAddress("FRONTEND"));
+    }
+
+    [Fact]
+    public async Task Palette_summary_GET_is_404_when_empty_and_never_500()
+    {
+        await using var f = new ServerFixture();
+        var acc = f.Server.Accounts.ForWorld("tester");
+        // The exact path shape of the device log (the query is stripped by the HTTP layer).
+        Assert.Equal(404, f.Get($"/palette/summary/{acc.AvatarId}").Status);
+        Assert.Equal(404, f.Get("/palette/summary/10000001").Status);      // no such avatar
+        Assert.Equal(404, f.Get("/palette/summary/not-a-number").Status);
+        Assert.Equal(404, f.Get("/palette/summary/").Status);
+        Assert.Equal(404, f.Get($"/palette/content/palette_{new string('0', 40)}").Status);
+        Assert.Equal(404, f.Get($"/summary/{acc.AvatarId}").Status);
     }
 
     [Fact]
