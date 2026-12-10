@@ -140,6 +140,7 @@ public static partial class ConfigTables
 
     // AllHomelandFishAttribute{1 map<u32, HomelandFishAttribute>}: 1 id, 5 quality, 6 minDistance u32, 7 maxDistance u32,
     // 8 minWeight float, 9 maxWeight float, 10 homelandCoins, 11 homelandCrystals, 12 isOnlyInFriendHomeland.
+    // Weights are fixed32 floats in kg; rows without a weight range (the junk catches) omit 8 / 9 (proto3 default 0).
     public static IReadOnlyDictionary<uint, FishRow>? HomelandFish(byte[] b) =>
         Map(b, (id, p) => new FishRow(id, p.U32(6), p.U32(7), p.F32(8), p.F32(9), p.U32(5), p.Bool(12), p.U32(10), p.U32(11)));
 

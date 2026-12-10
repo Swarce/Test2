@@ -152,22 +152,31 @@ public sealed class HomelandHandlers : ICommonHandler
     }
 
     /// <summary>HomelandCommitFishRequest{1 fishId} -&gt; {1 isSuccess, 2 weight float}: only the fish the last TryFish drew;
-    /// weight uniform in the fish's range (2 decimals). Pushes OnFishingRecordChanged After.</summary>
+    /// weight uniform in the fish's [minWeight, maxWeight] (HomelandFishAttribute 8 / 9, floats in kg, 2 decimals). Pushes
+    /// OnFishingRecordChanged After. Weight 0 (field omitted) is the intended result for the junk rows of the table (fish
+    /// bone, old shoes, pearl), which carry no weight range: the client stores the reply's weight in
+    /// HomeLandFishCtrl.curWeight (HomeLandFishWindow.&lt;Update&gt;b__21_0 0x43B1714) and its catch popup
+    /// (HomeLandWindow.PopHomelandFishingSuccessNode MoveNext 0x43EC44C) prints "Common_Weight" only when curWeight &gt; 0,
+    /// else a blank label and no "new record" mark.</summary>
     private static CommonReply CommitFish(CommonCtx ctx, string kind, uint fishId)
     {
         bool ok = false; float weight = 0; HomelandFishRecord? rec = null;
+        string why = "";
         ctx.Mutate(a =>
         {
             var h = a.Online.Homeland;
             if (fishId == 0 || h.PendingFish != fishId) return false;
             h.PendingFish = 0;
             var row = ctx.Config.HomelandFish.GetValueOrDefault(fishId);
-            if (row != null && row.MaxWeight > 0)
+            float lo = row == null ? 0 : Math.Max(0, Math.Min(row.MinWeight, row.MaxWeight));
+            float hi = row == null ? 0 : Math.Max(row.MinWeight, row.MaxWeight);
+            if (hi > 0)
             {
-                float lo = Math.Min(row.MinWeight, row.MaxWeight), hi = Math.Max(row.MinWeight, row.MaxWeight);
                 weight = MathF.Round(lo + (hi - lo) * AccountRng.Below(a.Online, 10_001) / 10_000f, 2);
+                weight = Math.Clamp(weight, lo, hi);      // rounding never leaves the configured range
                 if (!float.IsFinite(weight)) weight = 0;   // PERSIST-1: a NaN/Inf config row never reaches the save
             }
+            else why = row == null ? " (fish not in the fish table)" : " (no weight range in the fish table)";
             h.Fishes[fishId] = h.Fishes.GetValueOrDefault(fishId) + 1;
             rec = h.FishingRecords.GetValueOrDefault(fishId) ?? new HomelandFishRecord();
             rec.Count++;
@@ -179,7 +188,7 @@ public sealed class HomelandHandlers : ICommonHandler
         if (!ok) return Grants.Refuse(kind, $"fish {fishId} is not the pending catch");
         var w = CommonCodec.Ok();
         w.OptFloat(2, weight);
-        var reply = new CommonReply(CommonCodec.ResponseFor(kind), w.ToArray(), $"fish {fishId} weight {weight}");
+        var reply = new CommonReply(CommonCodec.ResponseFor(kind), w.ToArray(), $"fish {fishId} weight {weight}{why}");
         reply.After.AddRange(new ServerNotifyBuilder().Common(HomelandCodec.RecordChangedName,
             CommonCodec.Homeland(HomelandCodec.RecordChangedName), HomelandCodec.RecordChanged(fishId, rec!)).Pushes());
         return reply;

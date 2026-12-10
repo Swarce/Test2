@@ -1292,6 +1292,13 @@ catalog, nav bundle and nav marker unchanged. Expected; to be confirmed on a dev
 custom-weapon upgrade/reset mirrored), homeland/fishing/Colee shop, card chest, cosmetic equips and newbie rewards answered. Open:
 fish weight 0 on commit; ArmorReforgeWindow.OnLockBtnClick index error (reforge refused, empty property list); AILogic.RandomJump
 NRE (in progress). Next: read-only official workshop bridge (research running) and removal of Lantern Wishing / Pumpkin Party.
+Fish weight 0 (same log): not a decoding bug. The committed fish was id 2, one of the three junk rows of
+AllHomelandFishAttribute (ids 1-3) that carry no minWeight / maxWeight (fields 8 / 9 absent); the decoder reads both as
+fixed32 floats, as all.fds declares, and the weighted rows decode to their kg ranges. The client prints the weight only
+when it is > 0 (HomeLandWindow.PopHomelandFishingSuccessNode 0x43EC44C), so weight 0 is the intended path for junk.
+The two earlier throws of that log (fish 6, fish 3) sent no CommitFish (client side). CommitFish now logs why a weight
+is 0, keeps the weight inside the configured range after rounding, and has end-to-end tests from synthetic config bytes
+(stored, returned, pushed). Expected; to be confirmed on a device.
 Coupon products (same log): `PurchaseWithCouponRequest` refused `battlecreditsmiddle` (developerInfo empty), the only
 refused product in it. The client's battle credit packs are exactly `battlecreditssmall` / `battlecreditsmiddle` /
 `battlecreditsbig` (PurchaseWindow's battle coin tab and QuickIAPWindow, both with an empty developerInfo); battle

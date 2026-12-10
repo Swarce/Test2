@@ -23,13 +23,15 @@ internal sealed class OnlineKit
 
     public readonly AccountStore Store;
     public readonly ulong Id;
-    public readonly GameConfig Config = new(null);
+    public readonly GameConfig Config;
     public OnlineSettings Settings = new();
     public readonly Clock Time = new(T0);
     public readonly string Dir;
 
-    public OnlineKit()
+    /// <param name="config">The config the handlers see; a source-less one (filled with Preload) by default.</param>
+    public OnlineKit(GameConfig? config = null)
     {
+        Config = config ?? new GameConfig(null);
         Dir = TestData.TempDir();
         Store = new AccountStore(Dir, Time);
         Id = Store.ForWorld("tester").AccountId;
