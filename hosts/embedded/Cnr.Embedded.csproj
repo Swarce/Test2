@@ -13,10 +13,14 @@
     <NativeBinaryName>cnrsrv</NativeBinaryName>
     <InvariantGlobalization>true</InvariantGlobalization>
     <StackTraceSupport>false</StackTraceSupport>
+    <!-- Live/NativeHttpsSender calls libcnrboot's HTTPS bridge through the function table the loader hands over
+         (blittable structs, delegate* unmanaged; no marshaller, no DllImport of libcnrboot: checker C1). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../server/Core/Cnr.Core.csproj" />
     <ProjectReference Include="../../server/Services/Cnr.Services.csproj" />
+    <ProjectReference Include="../../server/Official/Cnr.Official.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Cnr.Tests" />

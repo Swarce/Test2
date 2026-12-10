@@ -161,6 +161,40 @@ confirmed on a device.** The in-memory edit of `libil2cpp.so` intersects the ope
 (research/06): if a checksum pass notices it, the device log/behaviour will show it and we neutralise that
 check next. The patch table is one array, so any gate the device run shows still hidden is a one-line add.
 
+### HTTPS bridge for the live read-only workshop (2026-12-10; expected; to be confirmed on a device)
+
+.NET HTTPS cannot run in the game process (`SslStream` on linux-bionic goes through the OpenSSL shim that aborted in
+device run 1), so libcnrboot carries a small HTTPS pipe over JNI (`https_bridge.h` ABI 1, `https_pure.h` rules and
+request driver, `https_bridge.c` JNI glue):
+
+* **JavaVM:** libcnrboot is a DT_NEEDED dependency of libmain, so its own `JNI_OnLoad` never runs. On the first
+  request (never in the constructor) it does `dlopen("libnativehelper.so")` + `JNI_GetCreatedJavaVMs` (an NDK system
+  library from API 31; not a link dependency, so API 24 loading is unchanged), exactly one VM, else the bridge is
+  unavailable for the process and the gallery stays local.
+* **Per request:** attach (`cnr-https`) and detach per call, `PushLocalFrame`/`PopLocalFrame`, `ExceptionCheck` after
+  every JNI call (only the exception class is logged, never its message), `HttpsURLConnection` only (plain http only for
+  the loopback self-check URL), no redirects followed, no caches, `CookieHandler.getDefault()` must be null, exactly
+  the fixed header set (User-Agent overrides Android's Dalvik/model string) plus `Accept-Encoding: identity` (Data stays
+  gzip), POST with fixed-length streaming, timeouts clamped to 0.5-20 s, response cap (at most 32 MiB, cap + 1 fails),
+  at most 4 in flight (the fifth gets E_BUSY at once), and the kill-switch marker `files/cnr_no_live_workshop` (or
+  `Android/data/<pkg>/files/cnr_no_live_workshop`) checked before anything else.
+* **Hand-over (checker C1):** `server_thread` calls `cnr_set_native_transport(table)` in libcnrsrv before `cnr_start`.
+  libcnrsrv never DllImports libcnrboot (no soname before; now linked with `-soname libcnrboot.so`, but a second dlopen
+  could still load a second copy whose constructor would start every thread again). An older libcnrsrv without the
+  export simply has no live feature.
+* **Managed side:** `hosts/embedded/Live/NativeHttpsSender` (an `IHttpSender` over blittable structs and
+  `delegate* unmanaged`, on the dedicated `LiveIo` threads; the worker frees every answer exactly once, also when its
+  caller already gave up) exists only inside a `GatedTransport`, so the `SendGate` stays the authority.
+* **Self-check (checker C2):** targetSdk 36 and no network-security config mean cleartext is refused, so the status-page
+  check (`BridgeEchoCheckAsync`, wired in part c) is expected to come back `E_IO` with `java.net.UnknownServiceException`
+  in logcat: that proves VM discovery, attach/detach, the JNI sequence and the exception mapping without any network.
+* **Tests:** `build-boot.sh` runs `https_selftest.c` (rules, buffer, error table, the driver over a scripted fake
+  transport) always, and with `CNR_NDK` set `https_jni_hosttest.c` (the JNI glue against a fake `JNIEnv`, the NDK's
+  `jni.h` copied into the output dir only), then checks the three exports and that libnativehelper is not linked.
+  `NativeHttpsSenderTests` drive the managed sender through a fake table of `[UnmanagedCallersOnly]` functions.
+* **Delivery:** the DT_NEEDED injection into libmain and the split packaging are not in the repo's patcher; a new
+  libcnrboot reaches the player by the same out-of-repo swap into the arm64 split as before.
+
 ### Device run (emb7, 2026-12-05): store patch crashed on W^X; fixed in emb8
 
 emb7 reached login-complete with no re-login loop and all four store patches logged as applied (CNRBOOT

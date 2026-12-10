@@ -5,6 +5,8 @@
     <IsTestProject>true</IsTestProject>
     <RootNamespace>Cnr.Tests</RootNamespace>
     <NoWarn>$(NoWarn);xUnit1051</NoWarn>
+    <!-- NativeHttpsSenderTests: a fake native transport table of [UnmanagedCallersOnly] functions. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <Using Include="Xunit" />

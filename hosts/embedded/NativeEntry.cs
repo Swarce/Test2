@@ -54,6 +54,9 @@ public static class NativeEntry
                 Log.Info("embedded", mirror is null
                     ? "no external log mirror (sandboxed); logs in logcat tag CNR and app files dir"
                     : $"log mirror for the player: {mirror}");
+                Log.Info("embedded", Live.NativeTransport.Current is { } t
+                    ? $"https bridge: table from the loader (state {t.BridgeState()}: 0 = not tried yet)"
+                    : "https bridge: none handed over (no live workshop)");
 
                 var server = new GameServer(settings);
                 server.Start();
@@ -67,6 +70,23 @@ public static class NativeEntry
             try { Log.Error("embedded", $"start failed: {e.Message}"); } catch { /* logging must never crash the host */ }
             return 1;
         }
+    }
+
+    /// <summary>
+    /// The HTTPS bridge hand-over (design §L.2.4, checker C1). libcnrboot's server thread calls this export with its
+    /// <c>cnr_native_transport_v1</c> table after <c>dlopen("libcnrsrv.so")</c> and BEFORE <c>cnr_start</c>, so the
+    /// server never needs a DllImport of libcnrboot. Only the three function pointers are copied; nothing is called
+    /// here (the JavaVM is looked up by the bridge on its first request, when the player opens the workshop). Returns
+    /// 0 when accepted, a negative code when refused (wrong ABI, short table, a null function). Never throws across
+    /// the native boundary.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "cnr_set_native_transport")]
+    public static int SetNativeTransport(nint table) => SetNativeTransportCore(table);
+
+    internal static int SetNativeTransportCore(nint table)
+    {
+        try { return Live.NativeTransport.Install(table); }
+        catch { return -5; }
     }
 
     /// <summary>Stop the server if it is running. Returns 0 always. Mainly for tests and clean shutdown.</summary>

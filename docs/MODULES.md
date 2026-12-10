@@ -7,7 +7,7 @@
 | `server/Core` | `Cnr.Core` | logging, clock, settings, counters, HTTP/1.1 server, protobuf wire helpers |
 | `server/Services` | `Cnr.Services` | game services: router, frontend API, account, KBE, storage, `GameServer` |
 | `hosts/standalone` | `cnr-server` | the server as a computer process (dev loop) |
-| `hosts/embedded` | (M2) | the server as a native library inside the APK |
+| `hosts/embedded` | (M2) | the server as a native library inside the APK; `Live/` binds libcnrboot's HTTPS bridge (`NativeHttpsSender`, only ever inside a `GatedTransport` of `Cnr.Official`) |
 | `patcher` | `cnr-patch` | APK patcher: zip I/O, metadata rewrite, asset pack merge, signing |
 | `tests/Cnr.Tests` | xunit v3 | unit tests on synthetic data, plus real-game tests behind `CNR_*` |
 | `tools/research` | Python + `rvamap` | facts derived from the player's copy; output in `build/research` |
@@ -33,7 +33,10 @@
   the one `SendGate` (allow list: router-given hosts, `/api/ugc` reads A1-A9 by policy, S3 GETs, the guest's account
   login L1 only with an attached session and its run budget, the token absent or exactly the guest's, ids only from
   official answers), and every game-session byte through `KbeGate` (six handshake ids, then sealed). `Socket.Connect`
-  appears only in `Kbe/TcpKbeConnector`, `HttpClient` only in the tool's `Net/HttpClientSender`. `Cnr.Core` and
+  appears only in `Kbe/TcpKbeConnector`, `HttpClient` only in the tool's `Net/HttpClientSender` (the .NET transport for
+  the PC and the tests). On the phone HTTPS goes through libcnrboot's JNI bridge (`hosts/embedded/native/https_bridge.c`,
+  Java `HttpsURLConnection`), whose function table the loader hands to `cnr_set_native_transport`; there is no
+  DllImport of libcnrboot, and the native function pointers are called only in `Live/NativeHttpsSender`. `Cnr.Core` and
   `Cnr.Services` reference neither; IL scans in the tests pin all of this, and the tests use fakes only (never a live
   call). Time comes from `IClock`
   so tests (and later the events calendar) can move it.

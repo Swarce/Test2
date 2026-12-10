@@ -58,6 +58,9 @@ build() {
     # offline-match map selection: pools, picker, guard, nav-ready marker (mapsel_pure.h / mapsel_apk.h), and on
     # Linux the device handlers of mapsel.c against fake il2cpp objects (process_vm_readv is Linux-only)
     cc -O2 -Wall -Wextra -Werror hosts/embedded/native/mapsel_selftest.c -o "$t/mapsel_selftest" && "$t/mapsel_selftest" "$t"
+    # the libcnrboot HTTPS bridge rules and request driver over a fake transport (https_pure.h; the JNI glue test
+    # needs the NDK's jni.h and runs in build-boot.sh)
+    cc -O2 -Wall -Wextra -Werror hosts/embedded/native/https_selftest.c -o "$t/https_selftest" && "$t/https_selftest"
     if [[ "$(uname -s)" == Linux ]]; then
       cc -O2 -Wall -Wextra -Werror hosts/embedded/native/mapsel_hosttest.c -o "$t/mapsel_hosttest" &&
         { "$t/mapsel_hosttest" >"$t/mapsel_hosttest.log" || { cat "$t/mapsel_hosttest.log"; exit 1; }; } && tail -n 1 "$t/mapsel_hosttest.log"

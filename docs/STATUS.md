@@ -1393,3 +1393,19 @@ HttpClient, no P/Invoke in the library; literals pinned to `GuestConstants` / `R
 this container cannot reach the official FRONTEND or KBE. Not yet wired into the embedded server (parts b and c).
 Expected; to be confirmed on a device.
 
+**Live official workshop, part (b): the libcnrboot HTTPS bridge (2026-12-10).** libcnrboot gains a JNI HTTPS pipe
+(Java `HttpsURLConnection`, platform TLS; ABI in `hosts/embedded/native/https_bridge.h`, frozen layouts pinned on both
+sides): JavaVM found lazily through `libnativehelper.so` (dlopen, API 31+), attach/detach per call, local frames,
+every exception cleared and mapped by class, https only, no redirects, no caches, no cookie handler, the fixed headers
+plus `Accept-Encoding: identity`, caps, timeouts clamped, at most 4 in flight, the kill-switch marker checked first.
+`boot.c` hands the function table to libcnrsrv's new export `cnr_set_native_transport` before `cnr_start` (no DllImport
+of libcnrboot; libcnrboot now has the soname `libcnrboot.so`). Managed side: `hosts/embedded/Live/NativeHttpsSender`
+(only inside a `GatedTransport`; dedicated `LiveIo` threads; each answer freed exactly once, also for abandoned calls)
+and the loopback self-check for the status page (expected `E_IO` / `UnknownServiceException` on the device, checker C2).
+The PC tool's `HttpClientSender` stays the .NET transport for the PC and the tests. Host self-tests (rules, driver over a
+fake transport; the JNI glue on a fake `JNIEnv` with the NDK's `jni.h`) run in `build-boot.sh`; the managed tests use a
+fake table of `[UnmanagedCallersOnly]` functions; IL scans pin no libcnrboot import and the native calls to the transport
+types. Build here: `libcnrboot.so` (arm64) with the three exports, `libcnrsrv.so` NativeAOT with `cnr_set_native_transport`
+and no trim/AOT warnings. Nothing is sent by this part on its own (the live gallery is part c). No live call anywhere.
+Expected; to be confirmed on a device.
+

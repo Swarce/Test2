@@ -230,7 +230,7 @@ public sealed class NoWriteBuildableTests
         return res;
     }
 
-    private static HashSet<string> TypeRefNames(string path)
+    internal static HashSet<string> TypeRefNames(string path)
     {
         using var fs = File.OpenRead(path);
         using var pe = new PEReader(fs);
@@ -240,7 +240,7 @@ public sealed class NoWriteBuildableTests
 
     /// <summary>Declaring types (outermost) of every method body containing 'newobj' of a ctor of a type named
     /// <paramref name="typeName"/>.</summary>
-    private static List<string> NewObjSites(string path, string typeName)
+    internal static List<string> NewObjSites(string path, string typeName)
     {
         var res = new List<string>();
         WalkIl(path, (md, owner, op, tok) => { if (op == 0x73 && MemberParentName(md, MetadataTokens.EntityHandle(tok)) == typeName) res.Add(owner); });
@@ -248,7 +248,7 @@ public sealed class NoWriteBuildableTests
     }
 
     /// <summary>Declaring types of every 'call' / 'callvirt' of a method of a type named <paramref name="typeName"/>.</summary>
-    private static List<string> CallSites(string path, string typeName)
+    internal static List<string> CallSites(string path, string typeName)
     {
         var res = new List<string>();
         WalkIl(path, (md, owner, op, tok) => { if (op is 0x28 or 0x6F && MemberParentName(md, MetadataTokens.EntityHandle(tok)) == typeName) res.Add(owner); });
@@ -266,8 +266,8 @@ public sealed class NoWriteBuildableTests
         return res;
     }
 
-    /// <summary>Visit every opcode with a 4-byte token operand (newobj, call, callvirt, ldstr) of every method body.</summary>
-    private static void WalkIl(string path, Action<MetadataReader, string, int, int> visit)
+    /// <summary>Visit every opcode with a 4-byte token operand (newobj, call, callvirt, calli, ldstr) of every method body.</summary>
+    internal static void WalkIl(string path, Action<MetadataReader, string, int, int> visit)
     {
         using var fs = File.OpenRead(path);
         using var pe = new PEReader(fs);
@@ -286,7 +286,7 @@ public sealed class NoWriteBuildableTests
                 while (il.RemainingBytes > 0)
                 {
                     var op = ReadOp(ref il);
-                    if (op is 0x73 or 0x28 or 0x6F or 0x72) visit(md, owner, op, il.ReadInt32());
+                    if (op is 0x73 or 0x28 or 0x6F or 0x72 or 0x29) visit(md, owner, op, il.ReadInt32());
                     else SkipOperand(ref il, op);
                 }
             }
