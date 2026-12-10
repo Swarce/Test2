@@ -436,11 +436,13 @@ public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint gra
         };
         if (per == 0 || num <= 0) return Fail($"component grade {grade} -> type {targetType} grade {targetGrade}", a[0], a[1], a[2], a[3], N(0));
         uint result = (uint)Math.Min((ulong)per * (uint)num, int.MaxValue);
-        bool done = c.Store.MutateIf(c.AccountId, acc =>
+        bool done = false;
+        c.Store.MutateIf(c.AccountId, acc =>
         {
             var comps = acc.Online.Props.WeaponComponents;
             uint have = comps.GetValueOrDefault(grade);
             if (have < (uint)num) return false;
+            done = true;
             if (have == (uint)num) comps.Remove(grade); else comps[grade] = have - (uint)num;
             if (targetType == Online.Rewards.RewardEngine.WeaponGradeStone)
                 acc.WeaponGradeStones = (uint)Math.Min((ulong)acc.WeaponGradeStones + result, uint.MaxValue);
