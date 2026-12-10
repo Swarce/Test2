@@ -374,7 +374,7 @@ public sealed class ProfileApiTests
         var (_, _, h, _, _) = Setup();
         var res = h.GetAvatarsAllData(Call("social", "GetAvatarsAllData", Msg(w => w.LenField(1, [0x81, 0xad, 0xe2, 0x04]))));
         Assert.Equal("riovox.protocol.social.client.GetAvatarsAllDataResponse", res.ResponseType);
-        Assert.Equal("0a490881ade20412420a10" + Info + "122e1a003206080812001a00" + TestData.UgcSeed, Hex(res.Response));
+        Assert.Equal("0a4e0881ade20412470a10" + Info + "1233" + TestData.MigratedProps + "3206080812001a00" + TestData.UgcSeed, Hex(res.Response));
         // A bot / other id: no entry (the profile window then does not open — safe).
         Assert.Empty(h.GetAvatarsAllData(Call("social", "GetAvatarsAllData", Msg(w => w.VarintField(1, 42)))).Response);
     }
@@ -467,7 +467,7 @@ public sealed class ProfileApiTests
     public void AvatarData_achievements_field_5_per_mode()
     {
         var (store, acc, _, _, _) = Setup();
-        Assert.Equal("1a003206080812001a00" + TestData.UgcSeed, Hex(AvatarDataBuilder.Build(store.Get(acc.AccountId)!, _ => (1, 1)))); // no field 5 yet
+        Assert.Equal(TestData.MigratedProps + "3206080812001a00" + TestData.UgcSeed, Hex(AvatarDataBuilder.Build(store.Get(acc.AccountId)!, _ => (1, 1)))); // no field 5 yet
         TwoMatches(store, acc);
         var w = new ProtoWriter();
         AvatarProfileCodec.WriteAchievements(w, MatchHistory.ByMode(store.Get(acc.AccountId)!.MatchHistory));
@@ -475,7 +475,7 @@ public sealed class ProfileApiTests
         Assert.Equal("2a220a110802120d080110011805280230ac0238010a0d0808120908011802280230f001", Hex(w.ToArray()));
         // In the login blob it sits between records (4) and equippeds (6).
         var data = Hex(AvatarDataBuilder.Build(store.Get(acc.AccountId)!, _ => (1, 1)));
-        Assert.Equal("1a002a220a110802120d080110011805280230ac0238010a0d0808120908011802280230f0013206080812001a00" + TestData.UgcSeed, data);
+        Assert.Equal(TestData.MigratedProps + "2a220a110802120d080110011805280230ac0238010a0d0808120908011802280230f0013206080812001a00" + TestData.UgcSeed, data);
     }
 
     [Fact]

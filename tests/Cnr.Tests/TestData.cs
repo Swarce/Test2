@@ -57,6 +57,9 @@ public static class TestData
 
     /// <summary>AvatarData field 8 (ugcItems) as every login seeds it for a fresh account: {1,2,3,7,9,12} each with
     /// limit 0 (`12 00` value), ascending (vector R1a; cross-parsed against the client's descriptors).</summary>
+    /// <summary>AvatarData.props (field 3) of a migrated account that never earned anything: only the starting coupon
+    /// balance (AvatarPropsData 34 = 1,000,000), the field the online wave adds to every login.</summary>
+    public const string MigratedProps = "1a059002c0843d";
     public const string UgcSeed = "4204080112004204080212004204080312004204080712004204080912004204080c1200";
 
     public const string GameMetadataPath = "assets/bin/Data/Managed/Metadata/global-metadata.dat";

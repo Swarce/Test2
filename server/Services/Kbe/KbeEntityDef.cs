@@ -67,8 +67,8 @@ public static class AvatarDef
 
     /// <summary>The four UNICODE string properties, in the order the login 511 appends them after the INT32 props.
     /// name is what the lobby label, chat, result screens and the Photon nickname read (GetNickName = Avatar.name);
-    /// introduction is the signature; icon and secret are sent empty (secret is read only by the Photon UGC-download
-    /// path, unused offline).</summary>
+    /// introduction is the signature; icon is sent empty; secret is a stable per-account 16-hex token
+    /// (AccountRng.Secret): the Photon UGC-download path (DownloadUserFiles) aborts on an empty one.</summary>
     public static readonly (byte Alias, string Name)[] StringProps =
     {
         (Prop_name, "name"),
@@ -99,9 +99,10 @@ public static class AvatarDef
     public const byte Method_onReqReceivePlayerLoginsRewards = 70;
     /// <summary>onSendMessageResult(INT32, INT32 type, UINT64 target, UNICODE msg, UINT64 msgId) — avatar_table.txt:183 (78 128).</summary>
     public const byte Method_onSendMessageResult = 78;
-    /// <summary>onServerNotifyList(BLOB ServerNotifyList) — avatar_table.txt:184 (79 184). Sent only as
-    /// RemoveConfig{"BattleSeason"} (ServerNotifyCodec): at the end of the delayed login task and after every newly
-    /// recorded CompetitionResultRequest (research R-6). Never a ServerSwitches or a real BattleSeason config.</summary>
+    /// <summary>onServerNotifyList(BLOB ServerNotifyList) — avatar_table.txt:184 (79 184). RemoveConfig{"BattleSeason"}
+    /// (ServerNotifyCodec) at the end of the delayed login task and after every newly recorded CompetitionResultRequest
+    /// (research R-6); the online wave adds the ServerSwitches push and the CommonNotify / props / task notifies
+    /// (Online/Notify/ServerNotifyBuilder). Never a real BattleSeason config.</summary>
     public const byte Method_onServerNotifyList = 79;
     /// <summary>onSyncPlayerLogins(UINT32 lastReceivedDate, UINT32 count, UINT32 year, UINT32 month) —
     /// avatar_table.txt:192 (87 216). Sent once per login in the delayed task, after onEnterGuildResult and the weapon
@@ -111,6 +112,46 @@ public static class AvatarDef
     public const byte Method_onUnlockWeaponSlotsResult = 92;
     /// <summary>onWeaponEquippedSlotLimitChanged(UINT32) — avatar_table.txt:203 (98 160). Not sent in this build.</summary>
     public const byte Method_onWeaponEquippedSlotLimitChanged = 98;
+
+    // ---- Client-method aliases of the online wave (table "## client methods": alias utype name args; line numbers cited) ----
+    /// <summary>notifyReceiveReward(BLOB RewardList) — avatar_table.txt:106 (1 183). The client applies the list itself
+    /// (TryAddRewardsToUserData); used only for grants that have no reply of their own (mail claims, emote packs).</summary>
+    public const byte Method_notifyReceiveReward = 1;
+    /// <summary>onAddGuildFundsResult(INT32, INT32, INT32) — avatar_table.txt:111 (6 142).</summary>
+    public const byte Method_onAddGuildFundsResult = 6;
+    /// <summary>onAppointGuildAvatarResult(INT32) — avatar_table.txt:112 (7 139).</summary>
+    public const byte Method_onAppointGuildAvatarResult = 7;
+    /// <summary>onCancelMatchResult(INT32) — avatar_table.txt:125 (20 191).</summary>
+    public const byte Method_onCancelMatchResult = 20;
+    /// <summary>onCompetitionResult(INT32, INT32, INT32, INT32, UINT8) — avatar_table.txt:127 (22 164).</summary>
+    public const byte Method_onCompetitionResult = 22;
+    /// <summary>onCreateGuildResult(INT32) — avatar_table.txt:129 (24 134).</summary>
+    public const byte Method_onCreateGuildResult = 24;
+    /// <summary>onDailyContent(BLOB DailyContent{1 createTime, 3 adsReward, 4 dailyLimit map&lt;u32,i32&gt;}) —
+    /// avatar_table.txt:131 (26 157). -> NewUserDataPrefs::SetDailyLimit; without it AddDailyLimitNum is a no-op.</summary>
+    public const byte Method_onDailyContent = 26;
+    /// <summary>onDisbandGuildResult(INT32, UINT8) — avatar_table.txt:132 (27 140).</summary>
+    public const byte Method_onDisbandGuildResult = 27;
+    /// <summary>onEquippedTexturePkgResult(INT32, UINT32) — avatar_table.txt:136 (31 162).</summary>
+    public const byte Method_onEquippedTexturePkgResult = 31;
+    /// <summary>onGuildAvatarList(GUILD_AVATAR_INFOS_LIST) — avatar_table.txt:140 (35 136).</summary>
+    public const byte Method_onGuildAvatarList = 35;
+    /// <summary>onGuildSignInResult(INT32) — avatar_table.txt:142 (37 144).</summary>
+    public const byte Method_onGuildSignInResult = 37;
+    /// <summary>onKickGuildResult(INT32, UINT64) — avatar_table.txt:143 (38 138).</summary>
+    public const byte Method_onKickGuildResult = 38;
+    /// <summary>onPropsChanged(INT32 propsType, INT32 newAbsolute) — avatar_table.txt:151 (46 182). Same id as
+    /// <see cref="Res.PropsChanged"/>; the only in-session refresh of debris types 17..19.</summary>
+    public const byte Method_onPropsChanged = 46;
+    /// <summary>onQuitGuildResult(INT32, INT32) — avatar_table.txt:152 (47 137).</summary>
+    public const byte Method_onQuitGuildResult = 47;
+    /// <summary>onSyncNewbieGiftPacks(BLOB NewbieGiftPacks{4 version, 5 hasReceived map&lt;u32,bool&gt;}) —
+    /// avatar_table.txt:191 (86 213).</summary>
+    public const byte Method_onSyncNewbieGiftPacks = 86;
+    /// <summary>onUpgradeGuildResult(INT32, INT32) — avatar_table.txt:201 (96 141).</summary>
+    public const byte Method_onUpgradeGuildResult = 96;
+    /// <summary>onWeaponTryCardExpired(UINT32 weaponId, UINT32 level, FLOAT discount) — avatar_table.txt:204 (99 166).</summary>
+    public const byte Method_onWeaponTryCardExpired = 99;
 
     /// <summary>
     /// Every buy-result handler in the client branches on <c>result == 200</c> (confirmed by disassembling the
@@ -202,9 +243,9 @@ public static class AvatarDef
         public const ushort BuySpecialStoreItem = 124; // (uint32 id, uint8)
         public const ushort ReqCommonRequest   = 126; // (blob CommonRequest) — generic request RPC (equip/unequip)
         // Recovered from the runtime EntityDef extraction (kbe-extract/cnr-entitydef.json): base-method utypes.
-        public const ushort ReqLoadSingleGame  = 80;  // (uint8 useRecord, int32 level) — single/story mode entry; HANDLED
+        public const ushort ReqLoadSingleGame  = 80;  // (uint8 useRecord, int32 difficulty) — single/story mode entry; HANDLED
         public const ushort ReqMatch           = 91;  // (int32 region, uint32 mode, int32, unicode version) — online matchmaking
-        public const ushort ReqCancelMatch     = 95;  // () — no reply callback
+        public const ushort ReqCancelMatch     = 95;  // () — reply alias 20 onCancelMatchResult (onl_kbe_misc)
         public const ushort NotifyLeaveMatchBattle = 96; // () — no reply callback
         public const ushort NotifySingleModeAction = 81; // (int32, int32) — single-mode progress ping; reply alias 80. Seen on
                                                          // device (×5 per story match) and dropped harmlessly: NOT handled.
@@ -225,6 +266,27 @@ public static class AvatarDef
         public const ushort ReceivePlayerLoginsRewards = 117; // avatar_table.txt:95 ()                       -> alias 70 (R-4)
         public const ushort GetSlotBroadcastMessages = 119;   // avatar_table.txt:96 ()                        -> alias 63
         public const ushort UpdateAvatarRecord = 125;   // avatar_table.txt:102 (UINT32 key, UINT32 value)     -> alias 93
+
+        // Online wave base methods (table "## base methods"; line numbers cited).
+        public const ushort CreateGuild = 10;           // avatar_table.txt:26  (UNICODE name, UNICODE declaration) -> alias 29, 35, 24
+        public const ushort QuitGuild = 15;             // avatar_table.txt:27  ()                             -> alias 47
+        public const ushort KickGuild = 17;             // avatar_table.txt:28  (UINT64 avatarId)              -> alias 38
+        public const ushort AppointGuildAvatar = 19;    // avatar_table.txt:29  (UINT64 avatarId, INT32 type)  -> alias 7
+        public const ushort DisbandGuild = 21;          // avatar_table.txt:30  (UINT8 flag)                   -> alias 27, 47
+        public const ushort UpdateGuildDeclaration = 23; // avatar_table.txt:31 (UNICODE)                      -> no reply
+        public const ushort UpdateGuildBulletin = 24;   // avatar_table.txt:32  (UNICODE)                      -> no reply
+        public const ushort UpgradeGuild = 25;          // avatar_table.txt:33  ()                             -> alias 96
+        public const ushort AddGuildFunds = 27;         // avatar_table.txt:34  (INT32 coins, INT32 gems)      -> alias 6
+        public const ushort GuildDonate = 29;           // avatar_table.txt:35  (INT32, INT32)                 -> alias 36
+        public const ushort GuildSignIn = 31;           // avatar_table.txt:36  ()                             -> alias 37
+        public const ushort EquippedSkin = 48;          // avatar_table.txt:50  (UINT32 skinId, UINT8 isCustom) -> alias 30
+        public const ushort EquippedTexturePkg = 50;    // avatar_table.txt:52  (UINT32 id)                    -> alias 31
+        public const ushort CompetitionResult = 51;     // avatar_table.txt:53  (BLOB)                         -> alias 22
+        public const ushort ActiveCustomArmorNew = 70;  // avatar_table.txt:62  (UINT32 id, INT32 type)        -> alias 2
+        public const ushort ActiveSystemMould = 74;     // avatar_table.txt:66  (UINT32 mouldId)               -> alias 5
+        public const ushort ExchangeWeaponInlayDebrisForCards = 99; // avatar_table.txt:78 ()                 -> alias 62
+        public const ushort SlotWeaponInlayCardOrDebris = 101;      // avatar_table.txt:80 (INT32, UINT32, UINT8) -> alias 74
+        public const ushort ExchangeSystemWeaponComponent = 108;    // avatar_table.txt:87 (UINT32, INT32, UINT32, UINT32) -> alias 61
     }
 
     /// <summary>

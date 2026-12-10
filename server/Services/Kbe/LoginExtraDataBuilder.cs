@@ -1,4 +1,5 @@
 using Cnr.Services.Account;
+using Cnr.Services.Online.Common;
 
 namespace Cnr.Services.Kbe;
 
@@ -32,11 +33,11 @@ public static class LoginExtraDataBuilder
 
     /// <summary>The client's GetStartServerTime(0) on a non-CN build (IsCNVersion is false): 00:00 UTC of
     /// <paramref name="now"/>'s day, in unix seconds. Unsigned arithmetic, as in the client.</summary>
-    public static ulong DayStart(ulong now) => now / 86400 * 86400;
+    public static ulong DayStart(ulong now) => Periods.DayStart(now);
 
     /// <summary>The client's GetStartWeekTime(0) on a non-CN build: Monday 00:00 UTC of <paramref name="now"/>'s week
     /// (offset 259200 = 3 days, because unix day 0 is a Thursday).</summary>
-    public static ulong WeekStart(ulong now) => (now + 259200) / 604800 * 604800 - 259200;
+    public static ulong WeekStart(ulong now) => Periods.WeekStart(now);
 
     /// <summary>The period stamp the client compares a bucket with: <see cref="DayStart"/> for daily,
     /// <see cref="WeekStart"/> for weekly.</summary>
@@ -49,7 +50,19 @@ public static class LoginExtraDataBuilder
     /// anyway). Entries ascending by key, both key and value written. Nothing to emit gives an empty array, so the wire
     /// stays byte-identical to the old empty blob.
     /// </summary>
-    public static byte[] Build(LocalAccount a, ulong now)
+    public static byte[] Build(LocalAccount a, ulong now) => Build(a, LoginContext.Default(now));
+
+    /// <summary>The clientRecord below plus every online feature's LoginExtraData fields
+    /// (<see cref="OnlineContributors.LoginExtra"/>, ascending; nothing added for an untouched account).</summary>
+    public static byte[] Build(LocalAccount a, LoginContext ctx)
+    {
+        var extra = new FieldChunks();
+        foreach (var c in OnlineContributors.LoginExtra) c.Contribute(a, ctx, extra);
+        return AvatarDataMerge.MergeFields(BuildClientRecord(a, ctx.Now), extra);
+    }
+
+    /// <summary>LoginExtraData{5 clientRecord} alone.</summary>
+    public static byte[] BuildClientRecord(LocalAccount a, ulong now)
     {
         // Last row wins for a duplicate (bucket, key) (only possible from a hand-edited save or a raw flagType row;
         // AvatarProfileHandlers.OperateUserFlags collapses them on its next write to that key).

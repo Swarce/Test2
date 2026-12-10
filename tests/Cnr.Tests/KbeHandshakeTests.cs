@@ -84,7 +84,8 @@ public sealed class KbeHandshakeTests
         Assert.Equal("Player1", up.Unicode());     // synthetic default: "Player" + (10000001 % 100000)
         Assert.Equal(AvatarDef.Prop_icon, up.U8()); Assert.Equal("", up.Unicode());
         Assert.Equal(AvatarDef.Prop_introduction, up.U8()); Assert.Equal("", up.Unicode());
-        Assert.Equal(AvatarDef.Prop_secret, up.U8()); Assert.Equal("", up.Unicode());
+        Assert.Equal(AvatarDef.Prop_secret, up.U8());
+        Assert.Equal(Cnr.Services.Online.Common.AccountRng.Secret(10_000_001), up.Unicode()); // stable per-account token
         Assert.Equal(up.End, up.Pos);
 
         var (ewId, ew) = await ReadVar(s);
@@ -103,8 +104,9 @@ public sealed class KbeHandshakeTests
         rm.U64();                                  // now
         // datas (AvatarData): a fresh account owns nothing, but AvatarData always carries an empty props (field 3)
         // and the default equipped loadout (field 6 = EquippedData{weaponLimitNum=8, weapons=[], skins=[]}) so the
-        // client knows its unlocked weapon slots and never meets a null list.
-        Assert.Equal("1a003206080812001a00" + TestData.UgcSeed, Convert.ToHexString(rm.Blob()).ToLowerInvariant());
+        // client knows its unlocked weapon slots and never meets a null list. The online wave's migration adds the starting
+        // coupon balance (props 34).
+        Assert.Equal(TestData.MigratedProps + "3206080812001a00" + TestData.UgcSeed, Convert.ToHexString(rm.Blob()).ToLowerInvariant());
         Assert.Empty(rm.Blob());                   // extra (empty LoginExtraData)
         Assert.Equal(rm.End, rm.Pos);
     }

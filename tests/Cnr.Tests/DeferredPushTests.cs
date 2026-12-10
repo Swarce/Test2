@@ -453,10 +453,15 @@ public sealed class DeferredPushTests
             var (c1, s) = await Login(port);
             using (c1)
             {
-                // Delayed task: guild-init release (frame 5, unchanged), no weapon to replay, then alias 87 with the
-                // normalized fresh state (V-R4-1) and last the BattleSeason removal (V21).
+                // Delayed task (LoginPushPlan): guild-init release (frame 5, unchanged), no weapon to replay, alias 87
+                // with the normalized fresh state (V-R4-1), alias 26 onDailyContent{createTime = DayStart(T0)} (no counter
+                // yet), alias 86 onSyncNewbieGiftPacks{version 11}, the alias 79 ServerSwitches batch, and last the
+                // BattleSeason removal in its own push, unchanged (V21).
                 Assert.Equal(AvatarDef.Method_onEnterGuildResult.ToString("x2"), AliasOf(await Next(s)));
                 Assert.Equal("fa01150001000000570000000000000000ea0700000c000000", await Next(s));
+                Assert.Equal("fa010f00010000001a06000000088091ddd806", await Next(s));
+                Assert.Equal("fa010b00010000005602000000200b", await Next(s));
+                Assert.Equal(AvatarDef.Method_onServerNotifyList.ToString("x2"), AliasOf(await Next(s)));
                 Assert.Equal("fa011d00010000004f140000000a1222100a0e0a0c426174746c65536561736f6e", await Next(s));
                 var persisted = store.Get(10_000_001)!;
                 Assert.Equal((2026u, 12u), (persisted.LoginsYear, persisted.LoginsMonth));         // normalized and saved
@@ -496,7 +501,10 @@ public sealed class DeferredPushTests
             {
                 await Next(s2);                                                   // guild-init release
                 Assert.Equal("fa01150001000000578048176b01000000ea0700000c000000", await Next(s2));
-                Assert.Equal(AvatarDef.Method_onServerNotifyList.ToString("x2"), AliasOf(await Next(s2)));
+                Assert.Equal(AvatarDef.Method_onDailyContent.ToString("x2"), AliasOf(await Next(s2)));
+                Assert.Equal(AvatarDef.Method_onSyncNewbieGiftPacks.ToString("x2"), AliasOf(await Next(s2)));
+                Assert.Equal(AvatarDef.Method_onServerNotifyList.ToString("x2"), AliasOf(await Next(s2)));   // ServerSwitches
+                Assert.Equal("fa011d00010000004f140000000a1222100a0e0a0c426174746c65536561736f6e", await Next(s2));
             }
         }
         finally { KbeListener.GuildInitDelayMs = 60_000; }

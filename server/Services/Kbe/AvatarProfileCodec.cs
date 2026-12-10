@@ -16,6 +16,8 @@ public static class AvatarProfileCodec
     /// the client's 5840-byte receive buffer; the client's own input fields are much shorter.</summary>
     public const int NameMaxBytes = 64;
     public const int IntroductionMaxBytes = 512;
+    /// <summary>Property 14 secret: 16 lowercase hex characters.</summary>
+    public const int SecretMaxBytes = 16;
     public const int MessageMaxBytes = 1024;
 
     // AvatarData field numbers (riovox.protocol.common.client.AvatarData).
@@ -46,7 +48,9 @@ public static class AvatarProfileCodec
             {
                 AvatarDef.Prop_name => (DisplayName(a), NameMaxBytes),
                 AvatarDef.Prop_introduction => (a.Introduction, IntroductionMaxBytes),
-                _ => ("", 0),                                   // icon, secret: always empty offline
+                // A stable per-account token: DownloadUserFiles aborts on an empty secret (onl_ugc corr. 4). Ignored on GET.
+                AvatarDef.Prop_secret => (Online.Common.AccountRng.Secret(a.AvatarId), SecretMaxBytes),
+                _ => ("", 0),                                   // icon: always empty offline
             };
             props.Add((alias, KbeMsg.StringProp(value, max)));
         }

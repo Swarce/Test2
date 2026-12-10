@@ -7,6 +7,8 @@ using Cnr.Core.Wire;
 using Cnr.Services.Account;
 using Cnr.Services.Frontend;
 using Cnr.Services.Kbe;
+using Cnr.Services.Online.Common;
+using Cnr.Services.Online.Config;
 using Cnr.Services.Patch;
 using Cnr.Services.Profile;
 using Cnr.Services.Router;
@@ -40,6 +42,7 @@ public sealed class GameServer : IAsyncDisposable
     public RouterService Router { get; }
     public FrontendService Api { get; } = new();
     public AccountStore Accounts { get; }
+    public OnlineServices Online { get; }
     public PatchService Patch { get; }
     public int HttpPort => _http.Port;
     public int KbePort => _kbe.Port;
@@ -51,7 +54,13 @@ public sealed class GameServer : IAsyncDisposable
         Directory.CreateDirectory(settings.SaveDir);
         Router = new RouterService(settings);
         Accounts = new AccountStore(settings.SaveDir, Clock);
-        _kbe = new KbeListener(Accounts);
+        // Online/avatar features: settings (optional <data>/online.json over ServerSettings.Online) and the game config.
+        // The config facade has no source yet (every table empty, every consumer on its fallback); the config reader
+        // attaches the player's own APK here.
+        settings.Online = OnlineSettingsFile.LoadOrDefault(settings.DataDir, settings.Online);
+        Accounts.OnlineSettings = settings.Online;
+        Online = OnlineServices.Create(GameConfig.Empty, settings.Online);
+        _kbe = new KbeListener(Accounts, Online);
         Patch = new PatchService(settings.PatchDir);
         AccountHandlers.Register(Api, Accounts);
         ProfileApiHandlers.Register(Api, Accounts, _kbe, Clock);                         // profile / rank / record screens

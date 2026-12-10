@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Cnr.Core;
+using Cnr.Services.Online.Common;
 using Cnr.Services.Storage;
 
 namespace Cnr.Services.Account;
@@ -123,6 +124,11 @@ public sealed class LocalAccount
     // EquippedData.mutationMonsterIds, field 8, packed). Empty = none (omitted at login).
     public List<uint> EquippedMutationMonsters { get; set; } = [];
 
+    // The offline online/avatar system (battle pass, events, cosmetics, homeland, guild, mail, ...): one JSON object,
+    // every member defaulting, migrated at world login (OnlineMigration). A save written before it existed loads with an
+    // empty state.
+    public OnlineState Online { get; set; } = new();
+
     // A MemberwiseClone is shallow, so the lists would be shared with the stored instance; clone them too so a
     // snapshot handed outside the lock cannot mutate (or be mutated by) the live account.
     public LocalAccount Snapshot()
@@ -159,6 +165,7 @@ public sealed class LocalAccount
         c.SurvivalDiveEffects = [.. SurvivalDiveEffects];
         c.SurvivalStrategyTools = new Dictionary<uint, uint>(SurvivalStrategyTools);
         c.EquippedMutationMonsters = [.. EquippedMutationMonsters];
+        c.Online = Online.Clone(); // JSON round trip (deep copy) through the source-generated context
         return c;
     }
 }
@@ -285,6 +292,7 @@ public sealed class AccountFile
 [JsonSerializable(typeof(List<MatchRecord>))]
 [JsonSerializable(typeof(Dictionary<uint, ModeCounters>))]
 [JsonSerializable(typeof(List<WeaponInlayCard>))]
+[JsonSerializable(typeof(OnlineState))]
 internal sealed partial class AccountJson : JsonSerializerContext;
 
 /// <summary>
@@ -361,6 +369,10 @@ public sealed class AccountStore
     /// <summary>The store's clock (match-history timestamps).</summary>
     public IClock Clock => _clock;
 
+    /// <summary>The online feature settings the world-login migration uses (starting balances). The host sets it from
+    /// <see cref="ServerSettings.Online"/>.</summary>
+    public OnlineSettings OnlineSettings { get; set; } = new();
+
     /// <summary>
     /// The account an /api call acts for: the one holding this session token, else (single-player server) the most
     /// recently logged-in one. Null only when no account exists. Never creates one.
@@ -406,6 +418,9 @@ public sealed class AccountStore
                 Save();
                 Log.Info("account", $"created local account {acc.AccountId} (world login)");
             }
+            // Bring the online state to the current schema and run the per-login upkeep (coupon refill, epoch roll).
+            if (OnlineMigration.Run(acc, _clock.Now, OnlineSettings) | OnlineMigration.Login(acc, _clock.Now, OnlineSettings))
+                SaveOrWarn();
             return acc.Snapshot();
         }
     }

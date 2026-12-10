@@ -1,4 +1,5 @@
 using Cnr.Services.Account;
+using Cnr.Services.Online.Common;
 
 namespace Cnr.Services.Kbe;
 
@@ -28,6 +29,7 @@ public static class AvatarDataBuilder
 
     // SurvivalModeProps field numbers.
     private const int FSurvStrategyTools = 1; // map<uint32 id, StrategyTool{level=1, skinId=2}>
+    private const int FSurvStrategyToolSkins = 2; // repeated uint32 (packed)
     private const int FSurvGuards = 3;        // repeated uint32 (packed)
     private const int FSurvGliders = 4;       // repeated uint32 (packed)
     private const int FSurvDiveEffects = 5;   // repeated uint32 (packed)
@@ -53,6 +55,10 @@ public static class AvatarDataBuilder
 
     public static byte[] Build(LocalAccount a) => Build(a, WeaponGrades.For);
 
+    /// <summary>The login AvatarData: the base fields below plus every online feature's contribution
+    /// (<see cref="OnlineContributors.All"/>, merged in ascending field order; a feature with nothing to say adds no byte).</summary>
+    public static byte[] Build(LocalAccount a, LoginContext ctx) => Build(a, WeaponGrades.For, ctx);
+
     /// <summary>Upper bound on a stored weapon-effect count (the reply's num is an INT32).</summary>
     public const uint MaxWeaponEffectCount = int.MaxValue;
 
@@ -74,7 +80,18 @@ public static class AvatarDataBuilder
 
     /// <param name="weaponInfo">Resolves a weapon id to its (grade, level) as the client would stamp on a
     /// freshly-owned weapon. Injectable for tests; production uses the config table in <see cref="WeaponGrades"/>.</param>
-    public static byte[] Build(LocalAccount a, Func<uint, (uint grade, uint level)> weaponInfo)
+    public static byte[] Build(LocalAccount a, Func<uint, (uint grade, uint level)> weaponInfo) => Build(a, weaponInfo, LoginContext.Default());
+
+    /// <summary>The base fields from <paramref name="weaponInfo"/>, plus the online contributions for <paramref name="ctx"/>.</summary>
+    public static byte[] Build(LocalAccount a, Func<uint, (uint grade, uint level)> weaponInfo, LoginContext ctx)
+    {
+        var parts = new AvatarDataParts(ctx);
+        foreach (var c in OnlineContributors.All) c.Contribute(a, parts);
+        return AvatarDataMerge.Merge(BuildBase(a, weaponInfo), parts);
+    }
+
+    /// <summary>The AvatarData fields this builder owns (before the online contributions).</summary>
+    public static byte[] BuildBase(LocalAccount a, Func<uint, (uint grade, uint level)> weaponInfo)
     {
         var w = new ProtoWriter();
 
@@ -186,8 +203,8 @@ public static class AvatarDataBuilder
     }
 
     /// <summary>SurvivalModeProps{ 1 strategyTools map&lt;uint32, StrategyTool{level}&gt; (keys ascending, value always
-    /// present), 3 guards, 4 gliders, 5 diveEffects (packed) }; empty when nothing is owned. strategyToolSkins (2) and
-    /// StrategyTool.skinId (2) are not modelled.</summary>
+    /// present), 2 strategyToolSkins, 3 guards, 4 gliders, 5 diveEffects (packed) }; empty when nothing is owned.
+    /// StrategyTool.skinId (2) is not modelled here.</summary>
     public static byte[] SurvivalModeProps(LocalAccount a)
     {
         var p = new ProtoWriter();
@@ -200,6 +217,7 @@ public static class AvatarDataBuilder
             entry.LenField(2, tool.ToArray());        // map value (always present)
             p.LenField(FSurvStrategyTools, entry.ToArray());
         }
+        p.PackedUInt32(FSurvStrategyToolSkins, a.Online.Cosmetics.SurvivalToolSkins); // granted tool skins (PropsType 61)
         p.PackedUInt32(FSurvGuards, a.SurvivalGuards);
         p.PackedUInt32(FSurvGliders, a.SurvivalGliders);
         p.PackedUInt32(FSurvDiveEffects, a.SurvivalDiveEffects);

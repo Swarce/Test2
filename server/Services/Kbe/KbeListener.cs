@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using Cnr.Core;
 using Cnr.Services.Account;
+using Cnr.Services.Online.Common;
 
 namespace Cnr.Services.Kbe;
 
@@ -33,6 +34,7 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
     private readonly AvatarProfileHandlers _profile;
     private readonly AvatarStoreHandlers _storeRows;
     private readonly StoreCommonHandlers _storeCommon;
+    private readonly OnlineServices _online;
     private TcpListener? _listener;
     private Task? _loop;
 
@@ -50,10 +52,13 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
         catch (Exception e) when (e is IOException or ObjectDisposedException or SocketException or OperationCanceledException) { return false; }
     }
 
-    /// <summary>The account store supplies the player's persisted inventory at login and records purchases.</summary>
-    public KbeListener(AccountStore store)
+    /// <summary>The account store supplies the player's persisted inventory at login and records purchases.
+    /// <paramref name="online"/> carries the online wave's config, settings and registries (default: this build's
+    /// registrations over an empty game config).</summary>
+    public KbeListener(AccountStore store, OnlineServices? online = null)
     {
         _store = store;
+        _online = online ?? OnlineServices.Create(settings: store.OnlineSettings);
         _profile = new AvatarProfileHandlers(store);
         _storeCommon = new StoreCommonHandlers(store);
         _storeRows = new AvatarStoreHandlers(store);
@@ -137,6 +142,10 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
 
         /// <summary>This connection's entry in the live-session registry, once the world login registered it.</summary>
         public Session? Live;
+
+        /// <summary>The UTC day (DayStart) whose daily limits the client last received (alias 26 at login). A request in a
+        /// later day pushes a fresh onDailyContent before its reply (design §1.5).</summary>
+        public ulong DailyStamp;
 
         /// <summary>
         /// Serialises every write to this connection's stream. The read loop sends inline during dispatch, but
@@ -256,6 +265,15 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
         }
         catch (FormatException) { Log.Warn("kbe", "<- reqCommonRequest malformed; ignored"); return; }
 
+        // The online wave first (CommonRegistry: feature handlers, then the refusal table for dead kinds), so a feature
+        // step can take over a kind answered below (TryAddWeaponRelation, TryReceiveBattlePassExtraRewards, ...) by
+        // registering it. CompetitionResultRequest stays here (its match hooks are the extension point).
+        if (method != "CompetitionResultRequest" && _online.Common.Handles(method))
+        {
+            await HandleOnlineCommon(conn, s, eid, callId, method, anyValue);
+            return;
+        }
+
         switch (method)
         {
             case "EquipWeaponRequest":
@@ -314,9 +332,9 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                     ? $"<- CompetitionResultRequest(mode={r.Mode}, win={r.IsWin}, kills={r.Kills}, deaths={r.Deaths}, assists={r.Assists}, mvp={r.IsMvp}) -> Success coins={ResultCodec.Coins(r)} exp={ResultCodec.Exp(r)} {(recorded ? "history+1" : "resend (already recorded)")}"
                     : "<- CompetitionResultRequest malformed -> Success (rating C, empty rewards)");
                 // Only for a newly recorded match (a resend changes nothing), and only after the response: the mode's
-                // cumulative totals (alias 42, R-2), then the BattleSeason removal again (alias 79, R-6) so it is set
+                // cumulative totals (alias 42, R-2), the online match hooks, then the BattleSeason removal again (alias 79, R-6) so it is set
                 // before the return home that runs CheckBattleScore.
-                if (recorded && result is { } rr) await PushAfterRecordedMatch(conn, s, eid, rr.Mode);
+                if (recorded && result is { } rr) await PushAfterRecordedMatch(conn, s, eid, rr);
                 break;
             }
             case "TryAddWeaponRelationRequest":
@@ -351,10 +369,70 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                 break;
             }
             default:
-                // Another generic request we do not model (e.g. UpdateEquippedWeapons_2_Request). Logging keeps
-                // the connection up; the client's callback will time out, which is benign for an unmodelled op.
+                // Another generic request we do not model. Logging keeps the connection up; the client's callback will
+                // time out, which is benign for an unmodelled op.
                 Log.Info("kbe", $"<- reqCommonRequest method=\"{method}\" callId={callId} (unhandled)");
                 break;
+        }
+    }
+
+    /// <summary>
+    /// An online-wave CommonRequest (CommonRegistry): the handler mutates the store and builds the reply; we send its
+    /// Before pushes, the onCommonResponse, then its After pushes. A day rollover since the last alias 26 adds a fresh
+    /// onDailyContent first. A handler exception is logged and the kind left unanswered (never a dropped connection).
+    /// </summary>
+    private async Task HandleOnlineCommon(Conn conn, NetworkStream s, int eid, ulong callId, string method, byte[] body)
+    {
+        CommonReply? reply;
+        try { reply = _online.Common.Handle(new CommonCtx(conn.AccountId, _store, _store.Clock, _online.Config, _online.Settings), method, body); }
+        catch (Exception e) when (e is FormatException or InvalidOperationException or ArgumentException or KeyNotFoundException or IndexOutOfRangeException or OverflowException)
+        {
+            Log.Warn("kbe", $"<- {method} callId={callId} handler failed ({e.GetType().Name}: {e.Message}); not answered");
+            return;
+        }
+        if (reply == null) { Log.Info("kbe", $"<- {method} callId={callId} (declined by its handler; unanswered)"); return; }
+        await SendDailyRolloverIfNeeded(conn, s, eid);
+        await SendPushes(conn, s, eid, reply.Before);
+        await SendCommonBlob(conn, s, eid, reply.Envelope(callId));
+        await SendPushes(conn, s, eid, reply.After);
+        Log.Info("kbe", $"<- {method} callId={callId} -> {reply.Log}{(reply.Before.Count + reply.After.Count > 0 ? $" (+{reply.Before.Count} before, +{reply.After.Count} after)" : "")}");
+    }
+
+    /// <summary>An online-wave base method (KbeMethodRegistry): its pushes in order (reply alias first).</summary>
+    private async Task HandleOnlineMethod(Conn conn, NetworkStream s, int eid, ushort utype, KbeReader args)
+    {
+        var result = _online.Methods.Handle(new KbeMethodCtx(conn.AccountId, eid, _store, _store.Clock, _online.Config, _online.Settings), utype, args);
+        if (result == null) return;
+        await SendDailyRolloverIfNeeded(conn, s, eid);
+        await SendPushes(conn, s, eid, result.Pushes);
+        Log.Info("kbe", $"<- base utype={utype} -> {result.Log} ({result.Pushes.Count} push(es))");
+    }
+
+    /// <summary>Send online pushes (Avatar client methods by alias) in order.</summary>
+    private static async Task SendPushes(Conn conn, NetworkStream s, int eid, IReadOnlyList<KbePush> pushes)
+    {
+        foreach (var p in pushes) await SendMethod(conn, s, eid, p.Alias, p.Args);
+    }
+
+    /// <summary>When the UTC day changed since the client last got its daily limits: reset the stored counters and push
+    /// alias 26 onDailyContent (so AddDailyLimitNum works again on the client), before the reply that noticed it.</summary>
+    private async Task SendDailyRolloverIfNeeded(Conn conn, NetworkStream s, int eid)
+    {
+        ulong now = _store.Clock.UnixSeconds();
+        ulong day = Periods.DayStart(now);
+        if (conn.DailyStamp == 0 || conn.DailyStamp == day) return;
+        conn.DailyStamp = day;
+        KbePush? push = null;
+        _store.MutateIf(conn.AccountId, a =>
+        {
+            bool rolled = a.Online.Daily.Roll(now);
+            push = LoginPushPlan.DailyContentPush(a.Online, now);
+            return rolled;
+        });
+        if (push != null)
+        {
+            await SendMethod(conn, s, eid, push.Alias, push.Args);
+            Log.Info("kbe", $"-> onDailyContent(day={day}) eid={eid} (day rolled over in session)");
         }
     }
 
@@ -369,8 +447,9 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
     /// go down) from a snapshot taken after the record, so they include this match; the blob is the same bytes the
     /// login AvatarData field 5 entry carries. A connection that never logged in has no account: nothing is pushed.
     /// </summary>
-    private async Task PushAfterRecordedMatch(Conn conn, NetworkStream s, int eid, uint mode)
+    private async Task PushAfterRecordedMatch(Conn conn, NetworkStream s, int eid, ResultCodec.MatchResult match)
     {
+        uint mode = match.Mode;
         var acc = _store.Get(conn.AccountId);
         if (acc == null) return;
         if (mode != 0 && MatchHistory.ModeTotalsOf(acc).TryGetValue(mode, out var t))
@@ -378,6 +457,19 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
             await SendMethod(conn, s, eid, AvatarDef.Method_onModeAchievementUpdate, AvatarProfileCodec.ModeAchievementUpdateArgs(mode, t));
             Log.Info("kbe", $"-> onModeAchievementUpdate(mode={mode}, total={t.Total}, wins={t.Wins}, kills={t.Kills}, " +
                             $"deaths={t.Deaths}, time={t.Time}, mvp={t.Mvp}) eid={eid}");
+        }
+        // Online match hooks (battle-pass tasks, game battle counter, achievements, ...): after alias 42, before 79.
+        var mctx = new MatchCtx(conn.AccountId, _store, _store.Clock, _online.Config, _online.Settings);
+        foreach (var hook in _online.MatchHooks)
+        {
+            List<KbePush> pushes;
+            try { pushes = hook.OnMatchRecorded(mctx, match); }
+            catch (Exception e) when (e is FormatException or InvalidOperationException or ArgumentException or KeyNotFoundException or IndexOutOfRangeException or OverflowException)
+            {
+                Log.Warn("kbe", $"match hook {hook.GetType().Name} failed ({e.Message}); skipped");
+                continue;
+            }
+            await SendPushes(conn, s, eid, pushes);
         }
         await SendBattleSeasonRemoved(conn, s, eid, "after match");
     }
@@ -477,8 +569,10 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
 
                 await Send(conn, s, KbeMsg.Client_onEntityEnterWorld, KbeMsg.EntityEnterWorld(eid, AvatarDef.ModuleId));
 
-                var datas = AvatarDataBuilder.Build(player); // owned inventory -> AvatarData protobuf
-                var extra = LoginExtraDataBuilder.Build(player, now); // the user flags -> LoginExtraData.clientRecord
+                var loginCtx = _online.LoginContext(now);
+                var datas = AvatarDataBuilder.Build(player, loginCtx); // owned inventory + online features -> AvatarData protobuf
+                var extra = LoginExtraDataBuilder.Build(player, loginCtx); // user flags + online features -> LoginExtraData
+                conn.DailyStamp = Periods.DayStart(now);         // the alias 26 of the login task carries today's limits
                 var a = new KbeWriter();
                 a.U64(avatarId);                 // avatarId -> MineAvatarId
                 a.U64(now);                      // now (server time, unix seconds) -> TimeFixer
@@ -505,63 +599,33 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                     try
                     {
                         await Task.Delay(GuildInitDelayMs);
-                        await Send(conn, s, KbeMsg.Client_onRemoteMethodCall,
-                            KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, AvatarDef.Method_onEnterGuildResult,
-                                KbeMsg.EnterGuildResultArgs(AvatarDef.GuildNotInAnyResult, 0)));
-                        Log.Info("kbe", $"-> onEnterGuildResult(result={AvatarDef.GuildNotInAnyResult} no-guild) eid={eid} — guild-init released");
-
-                        // Inventory refresh. The warehouse reads owned weapons live from AvatarData.systemWeapons,
-                        // but on-device, loading that map via onConnectInitSuccessNew(datas) does not surface the
-                        // weapons: the warehouse list refreshes on the buy EVENT, and SetAvatarData fires none
-                        // (confirmed by disasm — workflow wfkg39iag). So we replay onBuySystemWeaponResult(200,id,0)
-                        // for each owned weapon: the exact path an in-session purchase takes —
-                        // KBEngine.Avatar.onBuySystemWeaponResult adds the weapon to the live systemWeapons map
-                        // (grade/level filled from config) AND fires the UI-refresh event the warehouse listens to.
-                        // Its result handlers show no popup at login (no pending request). Additive to the datas
-                        // blob, and idempotent client-side (the add is guarded by a TryGetValue). Weapons only for
-                        // now — the reported case; skins/armor can be replayed the same way once this is confirmed.
-                        // The third arg is the persisted level (0 when none is stored). The client stores
-                        // Math.Max(minLv, lv) as signed ints (Avatar::onBuySystemWeaponResult 0x3D65EA8) and fires that
-                        // Max, not the raw lv, to CommonCtrl::OnBuySystemWeaponResult (w19 boxed at 0x3D66054), which
-                        // auto-equips when it equals GetSystemWeaponMinLv (cmp 0x3F2E11C, bl AutoEquipWeapon 0x3F2E14C).
-                        // So the stock client auto-equips every replayed weapon whose lv <= minLv: always with lv 0 (the
-                        // embEQ4 device log: ~12 EquipWeaponRequests into one slot), never with an upgraded lv > minLv.
-                        // Sending the stored level is never worse than 0 (same Max, and GetSystemWeaponMinLv reads 0 for
-                        // an id missing from its table, 0x426537C, where a stored 1 avoids the match). The patched game
-                        // NOPs that bl (hosts/embedded/native/boot.c WORD_PATCHES), so there no replay auto-equips.
-                        if (player.SystemWeapons.Count > 0)
-                        {
-                            foreach (var wid in player.SystemWeapons)
-                            {
-                                await SendResult(conn, s, eid, AvatarDef.Res.BuySystemWeaponResult,
-                                    BuySystemWeaponArgs(AvatarDef.SuccessCode, wid, player.WeaponLevels.GetValueOrDefault(wid)));
-                            }
-                            Log.Info("kbe", $"-> replayed onBuySystemWeaponResult x{player.SystemWeapons.Count} (warehouse refresh)");
-                        }
 
                         // Daily login state (R-4): normalized to the current UTC month first (a new month resets it, as
-                        // the client's own LocallyRefreshPlayerLogins does; persisted), then alias 87 with the real four
-                        // values, never zeros for year/month. It only writes NewUserDataPrefs statics, so it is safe at any
-                        // time after the entity exists; sent here so no login frame-order moves.
-                        LocalAccount? logins = null;
+                        // the client's own LocallyRefreshPlayerLogins does; persisted), so alias 87 carries the real four
+                        // values, never zeros for year/month.
                         var loginsNow = _store.Clock.Now;
-                        _store.MutateIf(player.AccountId, a =>
-                        {
-                            bool changed = PlayerLogins.Normalize(a, loginsNow);
-                            logins = PlayerLogins.StateCopy(a);
-                            return changed;
-                        });
-                        if (logins != null)
-                        {
-                            await SendMethod(conn, s, eid, AvatarDef.Method_onSyncPlayerLogins, PlayerLogins.SyncArgs(logins));
-                            Log.Info("kbe", $"-> onSyncPlayerLogins(date={logins.LoginsLastReceivedDate}, count={logins.LoginsCount}, " +
-                                            $"{logins.LoginsYear}-{logins.LoginsMonth}) eid={eid}");
-                        }
+                        _store.MutateIf(player.AccountId, a => PlayerLogins.Normalize(a, loginsNow));
+                        var current = _store.Get(player.AccountId) ?? player;
 
-                        // BattleSeason (R-6): RemoveConfig turns the client's null battleSeason into an empty one, which
-                        // opens the profile battle-statistic requests and stops CheckBattleScore's caught NRE. Last in the
-                        // task (verifier R-6 corr. 5), ~1.5 s after login; re-sent after each recorded match.
-                        await SendBattleSeasonRemoved(conn, s, eid, "login");
+                        // The whole task in the order of LoginPushPlan (design §1.8):
+                        // 1. guild-init release: onEnterGuildResult (alias 29; -105 "no guild" unless the guild feature
+                        //    supplies the player's guild). The client's handler sets CurGuildInitState=Inited.
+                        // 2. inventory refresh: onBuySystemWeaponResult(200, id, storedLevel) per owned weapon. The warehouse
+                        //    reads owned weapons live from AvatarData.systemWeapons, but loading that map through
+                        //    onConnectInitSuccessNew(datas) does not surface them (the list refreshes on the buy EVENT,
+                        //    SetAvatarData fires none; workflow wfkg39iag). Additive and idempotent client-side. The client
+                        //    stores Math.Max(minLv, lv) (Avatar::onBuySystemWeaponResult 0x3D65EA8) and auto-equips when that
+                        //    equals GetSystemWeaponMinLv (CommonCtrl 0x3F2E11C / bl AutoEquipWeapon 0x3F2E14C); sending the
+                        //    stored level is never worse than 0, and the patched game NOPs that bl (boot.c WORD_PATCHES).
+                        // 3. onSyncPlayerLogins (alias 87). 4. onDailyContent (alias 26). 5. onSyncNewbieGiftPacks (alias 86).
+                        // 6. onServerNotifyList (alias 79): ServerSwitches + feature state, then RemoveConfig "BattleSeason"
+                        //    last (R-6, verifier corr. 5): it turns the client's null battleSeason into an empty one, which
+                        //    opens the profile battle-statistic requests and stops CheckBattleScore's caught NRE.
+                        var plan = LoginPushPlan.Build(current, _online.LoginContext(_store.Clock.UnixSeconds()));
+                        foreach (var push in plan) await SendMethod(conn, s, eid, push.Alias, push.Args);
+                        Log.Info("kbe", $"-> login task eid={eid}: {plan.Count} push(es) [{string.Join(",", plan.Select(p => p.Alias))}] " +
+                                        $"(guild-init released, {current.SystemWeapons.Count} weapon(s) replayed, logins " +
+                                        $"{current.LoginsYear}-{current.LoginsMonth} count={current.LoginsCount}, BattleSeason removed)");
                     }
                     catch (Exception e) when (e is IOException or ObjectDisposedException or OperationCanceledException or SocketException) { }
                     catch (Exception e) { Log.Warn("kbe", $"guild-init/inventory/login-state push failed: {e.Message}"); }
@@ -592,6 +656,13 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                     int eid = r.I32();
                     ushort utype = r.U16();
                     const int ok = AvatarDef.SuccessCode;
+                    // The online wave first (KbeMethodRegistry: guild, single mode, equip, upgrades), so a feature step
+                    // can take over a utype answered below by registering it.
+                    if (utype != AvatarDef.Req.ReqCommonRequest && _online.Methods.Handles(utype))
+                    {
+                        await HandleOnlineMethod(conn, s, eid, utype, r);
+                        return true;
+                    }
                     switch (utype)
                     {
                         case AvatarDef.Req.BuySystemWeapon:

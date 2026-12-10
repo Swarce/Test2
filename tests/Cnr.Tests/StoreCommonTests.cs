@@ -102,7 +102,7 @@ public sealed class StoreCommonTests
         Assert.Equal([18u], a.SurvivalGliders);
         Assert.Equal([4u], a.SurvivalDiveEffects);
         Assert.Equal(new Dictionary<uint, uint> { [5] = 1, [9] = 2 }, a.SurvivalStrategyTools);
-        Assert.Equal("1a00320a080812001a003845484b" + TestData.UgcSeed +
+        Assert.Equal(TestData.MigratedProps + "320a080812001a003845484b" + TestData.UgcSeed +
                      "aa010145ba010103c201014bd201190a060805120208010a060809120208021a01022201122a0104", Hex(AvatarDataBuilder.Build(a)));
     }
 
@@ -115,12 +115,12 @@ public sealed class StoreCommonTests
         string t = StoreCommonHandlers.ModifyEquippedMutationMonsterResponseType;
         Assert.Equal(t, h.Handle(id, "ModifyEquippedMutationMonsterRequest", B("0a020305")));   // packed [3,5]
         Assert.Equal([3u, 5u], new AccountStore(dir, new SystemClock()).Get(id)!.EquippedMutationMonsters);
-        Assert.Equal("1a00320a080812001a0042020305" + TestData.UgcSeed, Hex(AvatarDataBuilder.Build(store.Get(id)!)));
+        Assert.Equal(TestData.MigratedProps + "320a080812001a0042020305" + TestData.UgcSeed, Hex(AvatarDataBuilder.Build(store.Get(id)!)));
         Assert.Equal(t, h.Handle(id, "ModifyEquippedMutationMonsterRequest", B("08050803")));   // unpacked [5,3]: replaces
         Assert.Equal([5u, 3u], store.Get(id)!.EquippedMutationMonsters);
         Assert.Equal(t, h.Handle(id, "ModifyEquippedMutationMonsterRequest", []));             // empty list: none equipped
         Assert.Empty(store.Get(id)!.EquippedMutationMonsters);
-        Assert.Equal("1a003206080812001a00" + TestData.UgcSeed, Hex(AvatarDataBuilder.Build(store.Get(id)!)));
+        Assert.Equal(TestData.MigratedProps + "3206080812001a00" + TestData.UgcSeed, Hex(AvatarDataBuilder.Build(store.Get(id)!)));
         Assert.Null(h.Handle(id, "ModifyEquippedMutationMonsterRequest", B("0a0283")));        // truncated packed varint
         Assert.Empty(store.Get(id)!.EquippedMutationMonsters);
     }
@@ -338,7 +338,7 @@ public sealed class StoreCommonTests
         var (c1, s, datas1) = await Login(port);
         using (c1)
         {
-            Assert.Equal("1a003206080812001a00" + TestData.UgcSeed, Hex(datas1));   // fresh account: unchanged bytes
+            Assert.Equal(TestData.MigratedProps + "3206080812001a00" + TestData.UgcSeed, Hex(datas1));   // fresh account: base bytes + coupons
             // A malformed body gets no reply, so the next frame answers the following request.
             await SendCommon(s, 6, "BuyCharacterItemRequest", B("0a05"));
             await SendCommon(s, 7, "BuyCharacterItemRequest", B("084b"));
@@ -368,7 +368,7 @@ public sealed class StoreCommonTests
         using (c2)
         {
             // systemSkins [3], armors 427/428, then characterItems [75] and survivalModeProps{gliders [18]}.
-            Assert.Equal("120103" + "1a003206080812001a00" + TestData.UgcSeed +
+            Assert.Equal("120103" + TestData.MigratedProps + "3206080812001a00" + TestData.UgcSeed +
                          "5205" + "08ab03" + "1200" + "5205" + "08ac03" + "1200" +
                          "c201014b" + "d20103" + "220112", Hex(datas2));
         }

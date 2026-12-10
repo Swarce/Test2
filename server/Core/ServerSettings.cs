@@ -27,6 +27,17 @@ public sealed class ServerSettings
     /// <summary>Seconds between [status] lines.</summary>
     public int StatusIntervalSeconds { get; set; } = 60;
 
+    /// <summary>Offline online/avatar feature switches and starting balances.</summary>
+    public OnlineSettings Online { get; set; } = new();
+
+    /// <summary>Folder of raw config TextAssets (name = TextAsset name) for tests and dev runs; when set, the game-config
+    /// reader uses it instead of the player's APK.</summary>
+    public string? GameConfigDir { get; set; }
+
+    /// <summary>The player's own game package (.apk or .xapk) for the standalone/dev host; the embedded host finds the
+    /// installed APK itself. Read at runtime only, never copied.</summary>
+    public string? GameApk { get; set; }
+
     public string LogDir => Path.Combine(DataDir, "logs");
     public string SaveDir => Path.Combine(DataDir, "saves");
 

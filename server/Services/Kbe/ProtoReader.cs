@@ -54,6 +54,15 @@ public sealed class ProtoReader
         return r;
     }
 
+    /// <summary>A 32-bit little-endian value (wire type 5: fixed32 / float).</summary>
+    public uint Fixed32()
+    {
+        if (_p + 4 > _end) throw new FormatException("protobuf fixed32 truncated");
+        uint v = (uint)(_b[_p] | _b[_p + 1] << 8 | _b[_p + 2] << 16 | _b[_p + 3] << 24);
+        _p += 4;
+        return v;
+    }
+
     public string Str() => System.Text.Encoding.UTF8.GetString(Bytes());
 
     /// <summary>Skip a field of the given wire type (unknown/unused fields).</summary>

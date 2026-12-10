@@ -166,7 +166,7 @@ public sealed class AvatarProfileTests
         var a = new LocalAccount { AvatarId = 10_000_001, Nickname = "Player" };
         var payload = KbeMsg.UpdatePropertys(1, true, AvatarProfileCodec.StringProps(a));
         var w = new KbeWriter(); w.U16(KbeMsg.Client_onUpdatePropertys); w.U16((ushort)payload.Length); w.Raw(payload);
-        Assert.Equal("ff011e00010000000d06000000506c6179657208000000000b000000000e00000000", Hex(w.ToArray()));
+        Assert.Equal("ff012e00010000000d06000000506c6179657208000000000b000000000e1000000034373066623262346237616431383263", Hex(w.ToArray()));
     }
 
     [Fact]
@@ -175,7 +175,7 @@ public sealed class AvatarProfileTests
         var a = new LocalAccount { AvatarId = 10_000_001 };              // never renamed -> "Player1"
         var payload = KbeMsg.UpdatePropertys(1, true, AvatarProfileCodec.LoginProps(a));
         var w = new KbeWriter(); w.U16(KbeMsg.Client_onUpdatePropertys); w.U16((ushort)payload.Length); w.Raw(payload);
-        Assert.Equal("ff015100010000000300943577040000000005009435770600943577070094357709000000000a000000000c640000000f00943577100a0000000d07000000506c617965723108000000000b000000000e00000000",
+        Assert.Equal("ff016100010000000300943577040000000005009435770600943577070094357709000000000a000000000c640000000f00943577100a0000000d07000000506c617965723108000000000b000000000e1000000034373066623262346237616431383263",
             Hex(w.ToArray()));
 
         // iconFrameId (9) and iconId (10) come from the account; the name from Nickname.

@@ -120,7 +120,7 @@ public sealed class UgcLimitAndUserFlagTests
         h.ExtendUgcItemLimit(acc.AccountId, 2, Ugc(9));
         var again = new AccountStore(dir, new SystemClock()).Get(acc.AccountId)!;
         Assert.Equal(10u, again.UgcLimits[1]);
-        Assert.Equal("1a003206080812001a00" + "420608011202080a42040802120042040803120042040807120042060809120208144204080c1200",
+        Assert.Equal(TestData.MigratedProps + "3206080812001a00" + "420608011202080a42040802120042040803120042040807120042060809120208144204080c1200",
             Hex(AvatarDataBuilder.Build(again)));                                // R1c
         // The snapshot is deep.
         var snap = again.Snapshot(); snap.UgcLimits[1] = 99;
