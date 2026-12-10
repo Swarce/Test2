@@ -1257,3 +1257,19 @@ assets/cnr/nav_ready.txt (pools 1), `cnr-b01embNAV1-config.arm64_v8a.apk` = embM
 Ghost {33}, FFA/ArmRace none (spawns on several islands → 33); one map per app session (session lock).
 Breadcrumbs: `mapsel: nav marker ok …`, `mapsel: mode=… pool=… pick=…`, `mapsel: LoadNavMeshScenes map=… nav=yes`.
 Kill switch: files/cnr_no_mapsel (restart the app). Device order: first team match after a fresh start (random pick).
+
+**embONL1 (in progress: reviews pending) — the online/avatar system offline; expected; to be confirmed on a device.**
+Design docs/design/online-full.md. Server only (the loader is unchanged); no APK built yet. Seven steps on
+`wip/embedded-server`: foundation (persisted `OnlineState` with migration, CommonRequest and KBE base-method
+registries, refusal table, reward engine, periods, alias 26 / alias 79 builders with one ServerSwitches owner, login
+push plan); the runtime game-config reader over the player's own APK (ZIP, UnityFS, LZ4, SerializedFile, TextAsset
+decoders; git-ignored generated partials for client-baked tables); inventory (equip and cosmetics with the ownership
+seed, weapons, badges, single mode); rewards and events (coupon skip-ad path, free gifts, chests, coupon shops,
+special offers, COCGacha, FestivalGacha, cumulative recharge, DailyBattle); battle pass and tasks; homeland, guild,
+friends, mail and chat; UGC and bytes-storage (index in the account, blobs on disk, GET routes). Integration: every
+CommonRequest kind with a constructor site (165) has an owner (111 feature handlers, 41 refusal-table entries, 13
+explicit listener cases); a handler that throws or declines still answers with an empty response of its class and
+never drops the connection; `OnlineEndToEndTests` runs login, one happy path per feature group through the real
+KbeListener and FrontendService, a relogin and the login blobs. Tests 596 / 573 pass / 23 skip without `CNR_XAPK`;
+`scripts/build.sh test` green and the linux-x64 NativeAOT publish of hosts/embedded compiles without warnings. Two
+reviews pending, then the device build. Device checklist: online-full.md §8.

@@ -119,6 +119,13 @@ expected behaviour, to be confirmed on a device.
   AvatarInfo.iconMD5. MD5 and SHA-1 are managed code (`UgcHash`), because the OpenSSL shim is absent in the game
   process. INFERRED: the GetBattleSeasonMapStatus week flag, the share counter keys, the homeland content file name,
   the summary GET formats and the cap for types without a slot limit (`UgcRules`).
+- **Integration** (step 7; expected, to be confirmed on a device): the KBE listener answers a CommonRequest whose
+  handler throws or declines with `ErrorCode=1` + its response class and an empty value (`KbeListener.FallbackReply`),
+  and a throwing base method or match hook is logged and skipped; the connection always stays up.
+  `KbeListener.ExplicitCommonKinds` lists the kinds still answered by explicit listener cases; a new kind belongs in
+  the registry, not there. `OnlineEndToEndTests` holds the coverage audit (every constructed kind has exactly one
+  owner) and the end-to-end login -> features -> relogin run; extend both when a feature adds a kind or a login field.
+  Design and status: `docs/design/online-full.md`.
 - **Client-baked tables** (battle-pass tiers, newbie, weekly retain, basic chest, COCGacha) are git-ignored `*.g.cs`
   partials next to `Config/Baked/BakedTables.cs`, written by `tools/gen_baked_tables.py` from the research extractors'
   output when `CNR_BAKED` is set for `scripts/build.sh`; absent, the tables are empty and the features fall back.

@@ -15,7 +15,7 @@ Everything starts from ONE bootstrap call, so redirecting it redirects the whole
 | # | Transport | What it is | Our status |
 |---|-----------|------------|-----------|
 | 1 | **Bootstrap** `POST /router/ServerCheck` | `AccountServiceKit.GetFrontServiceUrl` @0x3DA34C8 picks one of 3 compiled-in front URLs (`cnrfps.riovox.com:15030` CN · `proxy.riovox.com:15030` · `cnrfps-ga.jdgames.us:15030`) and POSTs `GetServerAddrRequest`; the `ServerGroup` reply maps EVERY backend host — 9 HTTP keys (FRONTEND, GATEWAY, UGC, PAY, MSG, PUSH, RESOURCE, S3, STORAGE) + 2 TCP (KBE, KBE_PROXY) — read back via `GetServerAddress(key)` @0x3DA37B4. | **handled** — the patcher rewrites all 3 literals → `127.0.0.1:15030`; `RouterService` returns all 11 keys locally + echoes the agreement version. The single critical gate: unanswered, `ResourceCheckWindow` @0x4502498 loops on the loading screen. |
-| 2 | **HTTP `/api` V1** `POST /api/{service}/{Method}` | `APIRequest{token,Any}` → `APIResponse{errorCode,Any}` (Success=1, MethodNotFound=3, …). 15 live `[RiovoxService]` classes, **≈217 endpoints**. | **2 handled, rest fallback-empty** (see below). |
+| 2 | **HTTP `/api` V1** `POST /api/{service}/{Method}` | `APIRequest{token,Any}` → `APIResponse{errorCode,Any}` (Success=1, MethodNotFound=3, …). 15 live `[RiovoxService]` classes, **≈217 endpoints**. | **handled for every service the online wave covers** (account login, ugc, social, benefit, rank, battle-statistic, recall, bytes-storage, battle-pass, message, push; see below and [online-full.md](online-full.md)); the rest fallback-empty. |
 | 3 | **NetworkV2 gateways** `POST {gateway}/{path}` | Raw protobuf + auth header, `*.WebResponse` types — **UGC (82)**, **MSG/mail**, **PAY/Voxpay**. Does NOT hit FrontendService; lands in `GameServer.Fallback()` → empty 200. | **fallback-empty** (empty-body-parses-as-defaults is *unverified*). |
 | 4 | **KBEngine TCP** (loginapp/baseapp) | Control messages on fixed ids + the `Avatar` entity: ~85 client→server `reqXxx` (uint16 utype) and ~117 server→client `onXxx` (uint8 alias). Client ships a BAKED message map and throws `KeyNotFoundException` on any unknown alias/utype. | **critical path handled**; 55 of the 84 base utypes answered or deliberately dropped, 29 log-and-ignore (inert, safe). |
 | 5 | **Photon PUN** (realtime match) | PUN classic; Photon Cloud app IDs hardcoded; 78 event codes, ~90 room-prop keys, ~190 player-prop keys; `ModClientIntent/ModServerNotify` is the only app-level RPC over Photon. | **dropped — fully satisfied by `offlineMode`** for bot matches (client is MasterClient, events loop locally). Zero server code needed. Real/LAN multiplayer = explicit non-goal (needs a Photon Server). |
@@ -39,19 +39,19 @@ request/response type prefix. A few C# names are remapped on the wire — `SendF
 | Service | # | Role | Status / note |
 |---------|---|------|---------------|
 | **account** | 17 | sign-in, create/bind/transfer, anti-addiction | `ReqLogin` **handled** (real account id + token — the ONE hard gate; client then logs into KBE with the token); `IsAccountNameExist` handled; 15 others fallback-empty (fine for guest flow) |
-| **ugc** | 80 | workshop: user/share files, search, recommends, follows, creator/user ranks, suits, elections, battle-season map voting, rewards, complaints, content review | `SetUserIcon` (persists iconId, pushes KBE prop 10 on the live connection) and `SetGuildIcon` **handled** (`ProfileApiHandlers`); the rest fallback-empty. BIGGEST surface; whole UGC ecosystem is dead offline |
-| **social** | 35 | friends + **guild** (no separate guild service) | `GetAvatarsAllData`/`GetAvatarsShareData` **handled** for the player's own id only; the rest fallback-empty; `GetGuildRecommendList`/`GetFriendReqCount` device-confirmed 200 (background poll) |
-| **benefit** | 24 | activities / reward claims (weekly, offline, daily, redemption, event-team, anniversary) | fallback-empty → nothing granted |
+| **ugc** | 80 | workshop: user/share files, search, recommends, follows, creator/user ranks, suits, elections, battle-season map voting, rewards, complaints, content review | **handled (embONL1, expected; to be confirmed on a device)**: own files with content blobs on disk, a local gallery of the player's own shares, copies, room snapshots, suits, follows, rewards, own rank rows, custom icons (negative ids), the S3/STORAGE GET routes; elections / reviewer tools answer "not in an election" / "not a checker". Community content stays absent (no other players) |
+| **social** | 35 | friends + **guild** (no separate guild service) | **handled (embONL1, expected; to be confirmed on a device)**: 16 roster bots as friends (auto-accepted), three NPC guilds, the own guild with bot applicants, member lists, requests, logs, join limits; profile answers cover bot ids and guild fields; impeachment answers NotSatisfied |
+| **benefit** | 24 | activities / reward claims (weekly, offline, daily, redemption, event-team, anniversary) | **handled (embONL1, expected; to be confirmed on a device)**: weekly retain (polled at login), offline / time-range polls typed, redemption codes from the optional local table, video record; Anniversary26 teams Unavailable |
 | **rank** | 12 | leaderboards | `GetRankList`/`GetSpecificContents`/`GetRankByIds`/`GetAvailableRank`/`GetRankRewards` **handled**: always `basic{Success, generatedTime=server start, expireTime 0}` (an empty answer is InvalidInvoke on the client), plus the player's one row per board from local data (board name → content type mapped); `GetBattleSeasonSoloRank` rank 0 |
 | **battle-statistic** | 11 | match stats/history, survival reward | `GetAvatarsBattleLevel`/`GetAvatarsBattleSoloLevel`/`GetAvatarLastCompetitionList`/`GetAvatarLastBattleResultList`/`GetSurvivalInfo` **handled** from the local match history (`MatchHistory`, appended from `CompetitionResultRequest`, deduped, max 200); the rest fallback-empty |
-| **recall** | 8 | returning-player rewards | fallback-empty (not in endpoints.json) |
-| **bytes-storage** | 7 | UGC/cloud blob store (CreateContent/ModifyContent/CheckContent…) | fallback-empty → **no content id → editor cannot save-and-reload** |
-| **battle-pass** | 6 | pass progress/rewards | fallback-empty |
-| **message** | 5 | **mail/inbox** (incl. TakeAllRewards) | fallback-empty (via NetworkV2 MSG) |
+| **recall** | 8 | returning-player rewards | **typed refusals (embONL1)**: recalling other players is dead offline |
+| **bytes-storage** | 7 | UGC/cloud blob store (CreateContent/ModifyContent/CheckContent…) | **handled (embONL1, expected; to be confirmed on a device)**: palette and homeland layout stored as blobs, a success always carries its detail |
+| **battle-pass** | 6 | pass progress/rewards | **handled (embONL1, expected; to be confirmed on a device)**: season state from the account, tier claims, golden unlock, level upgrade, extra gifts; SlotBox refused |
+| **message** | 5 | **mail/inbox** (incl. TakeAllRewards) | **handled (embONL1, expected; to be confirmed on a device)**: a welcome mail claimed once (alias 1), take-all, clear, server mails for guild events |
 | **dun-163** | 5 | NetEase Yidun anti-cheat (GetConfig at boot) | fallback-empty (verify no hard dependency) |
 | **pay** | 3 | Voxpay IAP (GenerateOrder/UploadReceipt) | fallback-empty; **envelope mismatch suspected** (Voxpay `WebResponse` vs `APIResponse`); out of scope (no real payments) |
 | **third-party** | 2 | SMS codes | fallback-empty |
-| **push** | 1 | UploadDeviceToken | fallback-empty |
+| **push** | 1 | UploadDeviceToken | isSuccess=true (embONL1) |
 | **destroy** | 1 | account deletion | fallback-empty |
 
 Server reality (`server/Services/Frontend/FrontendService.cs`): typed handler → else response type from
@@ -74,7 +74,8 @@ INT32 **properties** (aliases 3–16) set to ~2e9 at login; the 4 string props (
 14) follow in the same 511 as KBEngine UNICODE (uint32 length + UTF-8), name = persisted nickname or "Player" +
 (AvatarId % 100000). Avatar profile methods (rename 1, icon frame 2, chat bubble 3, signature 4, records 125, custom
 action 54, slot messages 119, private-chat echo 8, weapon-slot unlock 46; quiet drops 5/53/65/77) are in
-`AvatarProfileHandlers`; expected; to be confirmed on a device. `AvatarData.achievements` (field 5) carries per-mode
+`AvatarProfileHandlers`; expected; to be confirmed on a device. Since embONL1, KBE 8 (chat) and 54 (custom action)
+are answered by the online registry (see the embONL1 notes below and online-full.md). `AvatarData.achievements` (field 5) carries per-mode
 totals at login: running per-mode counters raised with each recorded match (seeded once from the local match
 history for an older save), so they are not limited to the 200 stored matches. `reqBuySystemWeapon` echoes and persists the level, and the login weapon
 replay and `WeaponExtraData.level` carry it, so an upgrade is expected to stick (to be confirmed on a device). Auto-equip:
@@ -82,8 +83,8 @@ the stock client auto-equips a weapon when the level it stores, `Max(minLv, repl
 (`CommonCtrl::OnBuySystemWeaponResult` 0x3F2E11C). That covers a fresh buy in-session (lv 1, stock behaviour) and every
 replayed weapon that was never upgraded (the old replay's lv 0 did it for all of them: the embEQ4 device log); an
 upgraded weapon's replay no longer does. The patched game NOPs that call (boot.c `WORD_PATCHES`, 0x3F2E14C), so there
-nothing auto-equips. `notifyCustomAction(1 WatchAdsForGem)` gets -1 (a 200 with no rewards would throw in
-`CommonCtrl::OnCustomActionResult`); no ads offline.
+nothing auto-equips. `notifyCustomAction(1 WatchAdsForGem)` is a grant since embONL1 (ads now complete through the
+coupon skip path; before, -1 because a 200 with no rewards would throw in `CommonCtrl::OnCustomActionResult`).
 
 UGC slot limits (R-1) — **handled**: every login seeds `AvatarData.ugcItems` (field 8) for Weapon 1, Skin 2, Map 3,
 Armor 7, MapPrefab 9 and Sticker 12 with the stored limit (0 = locked, which reads like a missing key, so the seed alone
@@ -93,7 +94,7 @@ share-score step to 150/300/30, unreachable offline) and persists it before the 
 5/6), limits the client gates behind VIP, and malformed requests get `code=2` NotPermitted, which the client shows as a
 "Request_Timeout" popup. Always ErrorCode=1 with the exact type_url; alias 33 is never pushed; no gems are deducted (the
 client deducts none either). Expected; to be confirmed on a device. After an unlock the UGC editor/upload path opens;
-its `/api` replies (`ugc/AddUserFile` …) are still the empty fallback (untraced). Unlocking Map 3 or MapPrefab 9 also
+its `/api` replies (`ugc/AddUserFile` …) are answered by the UGC service since embONL1 (expected; to be confirmed on a device). Unlocking Map 3 or MapPrefab 9 also
 changes the custom-map mode lock state (`CustomModeRoomListWindow::InitLockState`,
 `MutiplayTeamInfoWindow::get_IsMapSlotLock`, `ChooseMapPrefabCtrl::Enter`): check those screens after an unlock
 (expected; to be confirmed on a device).
@@ -124,13 +125,14 @@ in the delayed login task (~1.5 s after login) and again after every newly recor
 `HomePageIAPController.battleSeason` into an empty season (index 0): the profile then sends `GetAvatarsBattleLevel`,
 `GetAvatarsBattleSoloLevel` and `GetAvatarLastBattleResultList` (seasonIndex 0), which the profile handlers already
 answer, and `BattleCtrl::CheckBattleScore` stops raising its caught NullReferenceException on every return home. The
-ranked-season UI stays closed (gated on index != 0). Device checks: the store item count must stay the same (with a
+ranked-season UI stays closed (gated on index != 0). Since embONL1 a ServerSwitches config is sent too (online-full.md
+§1.5), still without any battle-season fields. Device checks: the store item count must stay the same (with a
 non-null season of index 0, the `ActivityConfigManager` `Season_` rule turns true for any flag whose season id parses as
 0), and a benign Unity error line `SoloRankScore_0` may appear once a solo entry exists. Prerequisite, done in the same change: every
 `PhotonBattleResult` record carries `scores` (field 4) with the player's team key 0 — a win `{0:1, 1:0}`, a loss
 `{0:0, 1:1}` — because the battle-rank tab indexes `scores[record.team]` and throws KeyNotFoundException without it.
-`BattleLevel` entries always carry their value (level/score 0 = the first segment). No real BattleSeason config and no
-ServerSwitches config is ever sent. Expected; to be confirmed on a device (profile opened before the first match must
+`BattleLevel` entries always carry their value (level/score 0 = the first segment). No real BattleSeason config is
+ever sent. Expected; to be confirmed on a device (profile opened before the first match must
 show `GetAvatarsBattleLevel(season=0)` in the server log).
 
 Daily login rewards (R-4) — **handled, likely unreachable**: the persisted sign-in state (last claim's UTC midnight,
@@ -143,9 +145,10 @@ reply. Only WeaponGradeStone (28) and WeaponGradeCore (32) rewards are persisted
 client's data; they come back at login as `AvatarPropsData.weaponGradeStones` (16) and `weaponGradeCores` (15). A
 successful `reqUpgradeWeaponGrade` (98) on an owned system weapon deducts what the client deducts (grade 3: 1000
 stones; 4: 1000 stones + 100 of core 4; 5: 2000 stones + 100 of core 5), so a relogin does not restore spent materials.
-The panel only opens when `ServerSwitches.playerLoginsStartTime/EndTime` (an alias 79 config) cover now, which is not
-sent, and no static caller of `PlayerLoginsCtrl::Enter` exists, so 117 is not expected to arrive in practice. Expected;
-to be confirmed on a device.
+The panel only opens when `ServerSwitches.playerLoginsStartTime/EndTime` (an alias 79 config) cover now. Since embONL1
+the login task sends a ServerSwitches config whose sign-in window covers now, so the panel is expected to become
+reachable (no static caller of `PlayerLoginsCtrl::Enter` was seen, so the entry point is still unknown). Expected; to be
+confirmed on a device.
 
 Economy — **handled**: 9 `reqBuy*` utypes (33,36,37,38,39,44,71,88,124) → `result=200` + echoed id via the matching
 `onBuy*Result` alias (11–19) → client grants locally (`reqBuyWeaponEffect` 71 now echoes the requested `num`, which the
@@ -195,7 +198,19 @@ expected; to be confirmed on a device:
   67's echo is bounded (a WeaponProperty over 4 KB fails closed), and no frame over 65535 bytes is ever sent.
 - *createGuild* (10) → `onCreateGuildResult(-103)` ("Guild_NameExist"); the only guild call reachable without a guild.
 
-**Inert (log-and-ignore, socket stays up; a spinner, if any, times out after ~31 s):** the other 29 base utypes —
+Since embONL1 several rows changed. The online registry answers before this table: 70 (custom armor activation with an
+ArmorProperty), 99 / 101 (inlay debris exchange and card chest, with persisted counts), 66/67/68 (the custom-weapon
+property is also mirrored into the UGC index) and the whole guild range 10-33 (createGuild with a real name creates a
+guild; NPC names still -103); their rows here are reached only with custom registries in tests. The table itself now
+persists 74 (the mould joins AvatarData 11), moves cards out of / back into the card bag on 103/104, and answers 108
+from the stored components (-1 when short). Expected; to be confirmed on a device.
+
+**Inert (log-and-ignore, socket stays up; a spinner, if any, times out after ~31 s):** the paragraph below is the
+pre-embONL1 state. Correction (onl_kbe_misc): the "legacy equip calls 47-50 and reqCompetitionResult 51 (superseded)"
+were wrong for three of them: 48 is the warehouse skin equip (reply alias 30), 50 the map-texture equip (alias 31) and 51
+the custom-mode (GameMode 11) match result (alias 22); only 47/49 have no live caller. `reqCancelMatch` 95 does have a
+reply (alias 20); only 96 has none. Since embONL1 48, 50, 51, 53, 80, 81, 82, 91, 95 and the guild range are answered
+by the online registry (online-full.md §3.10). Before: the other 29 base utypes —
 10 of the 11 DEAD ones with no live caller in the client (29, 40, 52, 90, 100, 102, 112, 115, 120, 123; the 11th, 44,
 keeps its old harmless buy answer), the guild-only calls (15–31; unreachable while the server answers "no guild"), the legacy equip calls 47–50 and
 `reqCompetitionResult` 51 (superseded by CommonRequests), single-mode progress 81/82, matchmaking (`reqMatch` 91,
@@ -231,7 +246,8 @@ Ordered by "blocks or breaks the core offline loop" first, then feature value. �
 3. **KBE MatchService callbacks unmodelled** (`onReqMatchResult`/`onMatchResult`/`onMatchBattleResult`/
    `notifyLeaveMatchBattle`). Needed if any match entry/exit WAITS on them (end-of-match result/rewards screen is the
    known risk). Ids must be recovered first.
-4. **Lobby watchdog pushes we never send** (inferred #1 KBE risk): `TaskService.OnTasksNotified` (×258),
+4. **Lobby watchdog pushes we never send** (inferred #1 KBE risk; since embONL1 the login task sends the task notify, the
+   battle-pass task collection and the ServerSwitches config, expected; to be confirmed on a device): `TaskService.OnTasksNotified` (×258),
    `UgcService.OnServerNotify` (×27), `BattlePassService.OnConfigChangeNotified` (×27) via 506. Only matters if a ~30 s
    "network error" reappears after guild-init (not currently reported). Payloads are game content → need a real-
    server capture to replay; cannot be reconstructed statically.
@@ -256,13 +272,15 @@ Ordered by "blocks or breaks the core offline loop" first, then feature value. �
    the generated file; `-p:CnrEndpointsJson=…`, wired into `build-srv.sh`), loaded first by `GameServer` (files still
    add/override). Verified present in the NativeAOT image; device breadcrumb `endpoint table: 129 entries from
    embedded resource`. Tests: file-load + embedded-load (skips when not embedded).
-8. **Upload→readback round-trips** (`bytes-storage CreateContent/ModifyContent`, `ugc AddUserFile/AddOrUpdateShareFile/
+8. **DONE in embONL1 (expected; to be confirmed on a device): Upload→readback round-trips** (`bytes-storage CreateContent/ModifyContent`, `ugc AddUserFile/AddOrUpdateShareFile/
    MakeSuit/CopyShareFile/UpdateSuitScreenShot`): need a real local content store (persist ids, echo on Get/Check/
    Download) or the map/skin editors cannot save-and-reload.
-9. **UGC workshop (80 + 82 endpoints) blank** — decide: a local UGC store (serve the player's own creations offline)
+9. **Partly done in embONL1: the player's own creations are served offline (local gallery); community content stays
+   absent. Before: UGC workshop (80 + 82 endpoints) blank** — decide: a local UGC store (serve the player's own creations offline)
    vs accept blank. Browsing community content needs real data we do not have (see UGC feasibility discussion:
    archive-while-up is the only project-aligned route to community content).
-10. **Reward grants answer empty** (mail `TakeAllRewards`, `benefit/Receive*`, battle-pass, survival reward, recall,
+10. **DONE in embONL1 (expected; to be confirmed on a device): reward grants go through one reward engine and persist.
+    Before: Reward grants answer empty** (mail `TakeAllRewards`, `benefit/Receive*`, battle-pass, survival reward, recall,
     `ugc/TakeReward`) → nothing granted. Acceptable for a blank save; fix per-feature if progression is wanted.
 11. **Verify NetworkV2 empty-body parse** (UGC/MSG/PAY) and the **Voxpay envelope**; confirm `storage-proxy.riovox.com`
     (IFix fallback) and `mail.riovox.com` literals only fire via the redirected router keys (keep all 11 keys present).
@@ -291,3 +309,12 @@ the AI/offline branch for every lobby tab plus two `set_offlineMode` re-entry fi
 device (see offline-matches.md). The full Avatar alias table is in hand
 (`kbe-extract/cnr-entitydef.json`), so #3 (match callbacks) and any other KBE handler need no new device run. Next:
 finish #1, then the verify set (#5), then content/feature work (#8–#12).
+
+Progress (2026-12-10, embONL1, reviews pending): the online/avatar wave
+([online-full.md](online-full.md)). Every CommonRequest kind with a constructor site (165) now has an owner: 111
+feature handlers, 41 refusal-table entries, 13 explicit listener cases; a handler that fails still answers (empty
+fallback) and never drops the connection. `/api` benefit, recall, battle-pass, social, message, push, ugc and
+bytes-storage are typed; the KBE guild range, single mode, skin/texture equip, inlay/component exchanges and the
+custom-mode result are answered. Login carries the new AvatarData / LoginExtraData fields and the alias 79 state
+(ServerSwitches, feature notifies). Gap items #8 and #10 are done, #4 and #9 partly; all of it expected, to be
+confirmed on a device.
