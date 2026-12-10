@@ -1,9 +1,9 @@
 // mapsel.c -- offline-match map selection (design docs/design/navmesh.md "Loader", docs/design/offline-matches.md
-// "Map selection"). #included by boot.c inside #ifndef CNR_MINIMAL, after safe_read and before cnr_trace_log. The
-// platform-free rules (pools, picker, guard, marker format, ZIP reader) are in mapsel_pure.h / mapsel_apk.h and are
-// host-tested by mapsel_selftest.c.
+// "Map selection"). #included by boot.c after safe_read and before cnr_trace_log. The platform-free rules (pools,
+// picker, guard, marker format, ZIP reader) are in mapsel_pure.h / mapsel_apk.h and are host-tested by
+// mapsel_selftest.c.
 //
-// Four per-site handlers on entry-trace stubs (TRACE_TARGETS; each runs on every hit, before the TRACE_MAX budget):
+// Five per-site handlers on entry-trace stubs (TRACE_TARGETS; each runs on every hit, before the TRACE_MAX budget):
 //   H   LobbyMatchCtrl::MatchingJoinRoom 0x3FAB9D8 (clear): x0 = LobbyMatchCtrl, w1 = GameMode. For the modes that
 //       play on the picked map (ms_writes_tag) writes the mode to mSearchGameModeTag (+0x10, which the AI branch of
 //       OnConnectedToMaster passes to CreateRoom), picks a map for the mode and writes it to BOTH

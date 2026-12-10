@@ -1076,6 +1076,8 @@ What the device log should show: `E Unity` exception text with a managed stack o
 `trace:` line of the chain InitPlayer → GetCurEquippedSkin → ModeTeamAllocate → PhotonNetwork::Instantiate →
 AddLocalPlayerComponent → set_team → OnChangedWeapon → LoadNavMeshScenes → InitAllAIPlayer → … before it. The
 battle itself is expected to fail the same way in this build. Revert both DIAG word patches once the fix lands.
+(Superseded 2026-12-10, native polish pass: both Logger word patches stay on purpose, because they are how managed
+exception stacks reach the player's log, and their rows are no longer named DIAG.)
 
 **embMATCH3 DEVICE RESULT (2026-12-07): the abort is named.** `E Unity: NullReferenceException` at
 `NewUserDataPrefs.GetEquippedSkin ← SkinConfigManager.GetCurEquippedSkin ← NetworkLogic.InitPlayer ← NetworkLogic.Start`,

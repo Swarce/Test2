@@ -1,12 +1,12 @@
 // ai_hooks.c -- Tier 3 "bots behave more like players" (embMATCH6, embMATCH7 "Bots v2");
-// #included by boot.c inside #ifndef CNR_MINIMAL. Platform-free math and the profile table live in ai_pure.h
-// (also compiled by the host self-test ai_selftest.c).
+// #included by boot.c. Platform-free math and the profile table live in ai_pure.h (also compiled by the host
+// self-test ai_selftest.c).
 //
-// A fragment meant to be #included into hosts/embedded/native/boot.c AFTER read_word / write_word /
-// alloc_exec_b_range (boot.c:484/498/847) and the LOGI/LOGW macros. It defines everything else it needs with a
-// t3_ / T3_ prefix, so it does not depend on boot.c's static helpers (safe_read, enc_b, trace_word_pc_relative)
-// and cannot clash with them. All RVAs are for com.joydo.minestrikenew 18.6.0 arm64 and were checked in the
-// decoded image recon_libil2cpp.so (file offset = rva - 0x4000) with capstone.
+// A fragment meant to be #included into hosts/embedded/native/boot.c AFTER its helpers: read_word, write_word,
+// safe_read, trace_word_pc_relative, slab_alloc (the shared hook-slot slab), cnr_encode_branch (stub.h) and the
+// LOGI/LOGW macros. Everything it defines itself has a t3_ / T3_ prefix, so it cannot clash with boot.c. All RVAs
+// are for com.joydo.minestrikenew 18.6.0 arm64 and were checked in the decoded image recon_libil2cpp.so (file
+// offset = rva - 0x4000) with capstone.
 //
 // What it does (all on the Unity main thread, inside AILogic.Update on the master client):
 //   H_EXEC   AttackState::Execute(AILogic)      0x4140ECC  plain  peek state machine + last-seen recorder
@@ -43,8 +43,6 @@
 #include <string.h>
 #include "ai_pure.h"
 #include <unistd.h>
-#include <sys/mman.h>
-#include <sys/uio.h>
 
 #ifndef T3_ENABLE_HOP
 #define T3_ENABLE_HOP 0          // cosmetic hop: lifts hitboxes too; not verified safe on device -> off (see notes)
@@ -207,25 +205,6 @@ static t3_fn_vv      o_jump;
 // ================================================================================================
 // Small utilities
 // ================================================================================================
-static int t3_safe_read(uintptr_t addr, void *out, size_t len) {   // fault-free read (process_vm_readv on self)
-    if (addr < 0x10000) return -1;
-    struct iovec l = { out, len }, r = { (void *)addr, len };
-    return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == (ssize_t)len ? 0 : -1;
-}
-static uint32_t t3_enc_b(uintptr_t from, uintptr_t to) {
-    int64_t d = (int64_t)to - (int64_t)from;
-    if ((d & 3) || d < -(1LL << 27) || d >= (1LL << 27)) return 0;
-    return 0x14000000u | (uint32_t)((d >> 2) & 0x03FFFFFFu);
-}
-static int t3_pc_relative(uint32_t w) {          // same classes as boot.c trace_word_pc_relative
-    if ((w & 0x1F000000u) == 0x10000000u) return 1; // ADR/ADRP
-    if ((w & 0x7C000000u) == 0x14000000u) return 1; // B/BL
-    if ((w & 0xFF000010u) == 0x54000000u) return 1; // B.cond
-    if ((w & 0x7E000000u) == 0x34000000u) return 1; // CBZ/CBNZ
-    if ((w & 0x7E000000u) == 0x36000000u) return 1; // TBZ/TBNZ
-    if ((w & 0x3B000000u) == 0x18000000u) return 1; // LDR literal
-    return 0;
-}
 static inline int t3_alive(void *uobj) {         // ONLY for UnityEngine.Object (IsNativeObjectAlive 0x6CDFA84)
     return uobj && !((uintptr_t)uobj & 7) && T3_RD(uintptr_t, uobj, UO_CACHED) != 0;
 }
@@ -275,7 +254,7 @@ static t3_klass_t K_SEARCH  = { "", "SearchState", 0 };             // global na
 static t3_klass_t K_PSM     = { "Game.PL", "PlayerStateManager", 0 }; // B5 reload rush (human target)
 static int t3_str_eq(uintptr_t p, const char *s) {
     char buf[40]; size_t n = strlen(s) + 1;
-    if (n > sizeof(buf) || t3_safe_read(p, buf, n)) return 0;
+    if (n > sizeof(buf) || safe_read(p, buf, n)) return 0;
     return memcmp(buf, s, n) == 0;
 }
 static int t3_is(void *obj, t3_klass_t *k) {     // Il2CppObject.klass +0; Il2CppClass name +0x10, namespaze +0x18
@@ -283,7 +262,7 @@ static int t3_is(void *obj, t3_klass_t *k) {     // Il2CppObject.klass +0; Il2Cp
     uintptr_t kl = T3_RD(uintptr_t, obj, 0);
     if (k->klass) return kl == k->klass;
     uintptr_t np = 0, nsp = 0;
-    if (t3_safe_read(kl + 0x10, &np, 8) || t3_safe_read(kl + 0x18, &nsp, 8)) return 0;
+    if (safe_read(kl + 0x10, &np, 8) || safe_read(kl + 0x18, &nsp, 8)) return 0;
     if (!t3_str_eq(np, k->name) || !t3_str_eq(nsp, k->ns)) return 0;
     k->klass = kl;
     LOGI("t3: learned klass %s%s%s = %p", k->ns, *k->ns ? "." : "", k->name, (void *)kl);
@@ -532,11 +511,11 @@ static uintptr_t g_t3_netlogic_klass;
 static void *t3_nav_points(void) {               // NetworkLogic.mInstance.navPoints (List<Transform>) or NULL
     uintptr_t slotp = T3_RD(uintptr_t, g_t3_base, T3_RVA_GOT_NETLOGIC);   // .got: relocated slot address
     uintptr_t k = 0;
-    if (!slotp || t3_safe_read(slotp, &k, 8)) return 0;
+    if (!slotp || safe_read(slotp, &k, 8)) return 0;
     if (!k || (k & 7) || k < 0x10000) return 0;  // odd = unresolved metadata token (0x20013C8F at rest)
     if (k != g_t3_netlogic_klass) {
         uintptr_t np = 0, nsp = 0;
-        if (t3_safe_read(k + 0x10, &np, 8) || t3_safe_read(k + 0x18, &nsp, 8)) return 0;
+        if (safe_read(k + 0x10, &np, 8) || safe_read(k + 0x18, &nsp, 8)) return 0;
         if (!t3_str_eq(np, "NetworkLogic") || !t3_str_eq(nsp, "Game.PL")) return 0;
         g_t3_netlogic_klass = k;
     }
@@ -1155,19 +1134,19 @@ static void t3_rec10_tick(void) {
     g_t3_rec10_frame = g_t3_frame;               // at most one attempt per frame (H_TICK runs once per bot)
     if (++g_t3_rec10_tries > 600) { g_t3_rec10_pending = 0; LOGW("t3: record10=? (NewUserDataPrefs not readable)"); return; }
     uintptr_t slotp = T3_RD(uintptr_t, g_t3_base, T3_RVA_GOT_USERPREFS), k = 0;
-    if (!slotp || t3_safe_read(slotp, &k, 8) || !k || (k & 7) || k < 0x10000) return;   // unresolved token: retry
+    if (!slotp || safe_read(slotp, &k, 8) || !k || (k & 7) || k < 0x10000) return;   // unresolved token: retry
     if (k != g_t3_prefs_klass) {
         uintptr_t np = 0, nsp = 0;
-        if (t3_safe_read(k + 0x10, &np, 8) || t3_safe_read(k + 0x18, &nsp, 8)) return;
+        if (safe_read(k + 0x10, &np, 8) || safe_read(k + 0x18, &nsp, 8)) return;
         if (!t3_str_eq(np, "NewUserDataPrefs") || !t3_str_eq(nsp, "Game.PL")) {
             g_t3_rec10_pending = 0; LOGW("t3: record10=? (.got slot is not NewUserDataPrefs)"); return;
         }
         g_t3_prefs_klass = k;
     }
     uint32_t cctor = 0; uintptr_t sf = 0, ad = 0, rec = 0;
-    if (t3_safe_read(k + 0xE0, &cctor, 4) || !cctor) return;                 // class not initialised yet: retry
-    if (t3_safe_read(k + 0xB8, &sf, 8) || !sf || t3_safe_read(sf + 0x30, &ad, 8)) return;
-    if (ad && (t3_safe_read(ad + 0x28, &rec, 8) || !rec)) return;            // records_ null: the call would throw
+    if (safe_read(k + 0xE0, &cctor, 4) || !cctor) return;                 // class not initialised yet: retry
+    if (safe_read(k + 0xB8, &sf, 8) || !sf || safe_read(sf + 0x30, &ad, 8)) return;
+    if (ad && (safe_read(ad + 0x28, &rec, 8) || !rec)) return;            // records_ null: the call would throw
     g_t3_rec10_pending = 0;
     uint32_t v = T3C(t3_fn_avrec, T3_RVA_AVREC)(10u, 0);
     LOGI("t3: record10=%u%s", v, ad ? "" : " (no avatarData)");
@@ -1524,13 +1503,13 @@ static t3_hook_t g_t3_hooks_core[] = {
 // Words that must read their decoded/expected value before a group is installed.
 typedef struct { uint32_t rva, expect; uint8_t enc; const char *what; } t3_sentinel_t;
 static const t3_sentinel_t g_t3_sent_core[] = {
-    { 0x3231CFCu, 0x6DBB33EDu, 1, "AILogic::CheckObstacleWithTarget" },
-    { 0x32301F4u, 0xFC1D0FEAu, 1, "AILogic::SetDestination" },
-    { 0x3230318u, 0xFC1E0FE8u, 1, "AILogic::SetSpeed" },
-    { 0x3230414u, 0xFC1E0FE8u, 1, "AILogic::SetAngleSpeed" },
-    { 0x322F784u, 0xD10143FFu, 1, "AILogic::SetAttackState" },
-    { 0x3231318u, 0xD10243FFu, 1, "AILogic::RotateToTarget" },   // (group b2 hooks it later; core is checked first)
-    { 0x322F480u, 0xF81E0FFEu, 1, "AILogic::SetTarget" },
+    { T3_RVA_CHECKOBST,   0x6DBB33EDu, 1, "AILogic::CheckObstacleWithTarget" },
+    { T3_RVA_SETDEST,     0xFC1D0FEAu, 1, "AILogic::SetDestination" },
+    { T3_RVA_SETSPEED,    0xFC1E0FE8u, 1, "AILogic::SetSpeed" },
+    { T3_RVA_SETANGLE,    0xFC1E0FE8u, 1, "AILogic::SetAngleSpeed" },
+    { T3_RVA_SETATTACK,   0xD10143FFu, 1, "AILogic::SetAttackState" },
+    { T3_RVA_ROT,         0xD10243FFu, 1, "AILogic::RotateToTarget" },   // (group b2 hooks it later; core is checked first)
+    { T3_RVA_SETTARGET,   0xF81E0FFEu, 1, "AILogic::SetTarget" },
     { 0x322E3F0u, 0xF81E0FFEu, 1, "AILogic::GetState" },
     { 0x322F4E4u, 0xF81E0FFEu, 1, "AILogic::GetTargetState" },
     { 0x32C1FD8u, 0xA9BF4FFEu, 1, "NetPlayerController::GetRemotePlayerAnimatorControl" },
@@ -1624,21 +1603,6 @@ static void t3_groups_runtime_markers(void) {    // from t3_frame_begin every 30
 }
 
 static int g_t3_install_state;                   // 0 pending, 1 all groups terminal with core installed, -1 core refused
-static uint32_t *g_t3_pages[8]; static size_t g_t3_page_used[8]; static int g_t3_npages;
-
-static uint32_t *t3_slot_for(uintptr_t site) {   // 0x28-byte slot whose start is within B range of site
-    long ps = sysconf(_SC_PAGESIZE);
-    for (int p = 0; p < g_t3_npages; p++) {
-        if (g_t3_page_used[p] + 0x28 > (size_t)ps) continue;
-        uint32_t *s = (uint32_t *)((uintptr_t)g_t3_pages[p] + g_t3_page_used[p]);
-        if (t3_enc_b(site, (uintptr_t)s)) { g_t3_page_used[p] += 0x28; return s; }
-    }
-    if (g_t3_npages >= 8) return 0;
-    uint32_t *pg = (uint32_t *)alloc_exec_b_range(site);   // never unmapped
-    if (!pg) return 0;
-    g_t3_pages[g_t3_npages] = pg; g_t3_page_used[g_t3_npages] = 0x28; g_t3_npages++;
-    return t3_enc_b(site, (uintptr_t)pg) ? pg : 0;
-}
 
 static int t3_group_ready(const t3_group_t *g, uintptr_t base) {
     uint32_t w = 0;
@@ -1660,8 +1624,8 @@ static int t3_group_install(t3_group_t *g, uintptr_t base) {
         t3_hook_t *h = &g->hooks[i];
         uintptr_t site = base + h->rva;
         if (read_word(site, &h->w0) != 0 || h->w0 != h->expect) return 0;   // raced: retry next tick
-        if (t3_pc_relative(h->w0)) { T3_GREFUSE(g, "%s first word %08x is PC-relative", h->name, h->w0); return -1; }
-        uint32_t *s = t3_slot_for(site);
+        if (trace_word_pc_relative(h->w0)) { T3_GREFUSE(g, "%s first word %08x is PC-relative", h->name, h->w0); return -1; }
+        uint32_t *s = slab_alloc(site, 0x28);
         if (!s) { T3_GREFUSE(g, "%s no slot within branch range", h->name); return -1; }
         uintptr_t fn = (uintptr_t)h->repl, back = site + 4, orig = (uintptr_t)&s[4];
         s[0] = 0x58000050u; s[1] = 0xD61F0200u; memcpy(&s[2], &fn, 8);                 // ldr x16,#8 ; br x16 ; .quad fn
@@ -1681,7 +1645,7 @@ static int t3_group_install(t3_group_t *g, uintptr_t base) {
     for (int i = 0; i < g->nhooks; i++) {
         t3_hook_t *h = &g->hooks[i];
         uintptr_t site = base + h->rva;
-        int rc = write_word(site, t3_enc_b(site, (uintptr_t)h->slot));
+        int rc = write_word(site, cnr_encode_branch(site, (uintptr_t)h->slot));
         if (rc != 0) {
             LOGW("t3: %s site write failed (errno=%d); rolling back %d hook(s) of group %s", h->name, -rc, i, g->name);
             for (int j = 0; j < i; j++) write_word(base + g->hooks[j].rva, g->hooks[j].w0);
@@ -1708,7 +1672,7 @@ static int install_ai_hooks(uintptr_t base) {
             if (!t3_group_ready(core, base)) return 0;
             {   // klass learning and every alive/table check read through process_vm_readv; without it, refuse
                 uint64_t probe = 0x5A5A5A5A5A5A5A5AULL, got = 0;   // (review F4: read_word has a maps fallback, we do not)
-                if (t3_safe_read((uintptr_t)&probe, &got, 8) != 0 || got != probe) {
+                if (safe_read((uintptr_t)&probe, &got, 8) != 0 || got != probe) {
                     LOGW("t3: process_vm_readv unavailable; group refused"); core->state = -1;
                 }
             }

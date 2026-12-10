@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Build libcnrboot.so (the in-APK loader + client-patch engine) and run the stub self-test.
+# Build libcnrboot.so (the in-APK loader + client-patch engine) and run its host self-tests.
 #
 #   CNR_NDK=/path/to/android-ndk-r27c ./build-boot.sh [out_dir]
 #
-# The host self-tests always run (no NDK needed) and fail the build if the stub encoding, the platform-free AI
-# helpers (ai_pure.h: profile assignment, quaternion math) or the map selection rules (mapsel_pure.h: pools, picker,
-# guard, nav-ready marker; mapsel_apk.h: the APK reader) or the HTTPS bridge rules (https_pure.h: URL / header / body
-# rules, clamps, caps, error table, the request driver over a fake transport) are wrong. CNR_MAPSEL_APK=<a patched base.apk of your own
-# copy> additionally reports what the loader would read from it (read only).
+# The host self-tests always run (no NDK needed) and fail the build if the stub / branch encoding or the shared
+# hook-slot slab (stub.h), the platform-free AI helpers (ai_pure.h: profile assignment, quaternion math), the map
+# selection rules (mapsel_pure.h: pools, picker, guard, nav-ready marker; mapsel_apk.h: the APK reader) or the HTTPS
+# bridge rules (https_pure.h: URL / header / body rules, clamps, caps, error table, the request driver over a fake
+# transport) are wrong. CNR_MAPSEL_APK=<a patched base.apk of your own copy> additionally reports what the loader
+# would read from it (read only).
 # With CNR_NDK set, also runs the JNI glue of the HTTPS bridge (https_bridge.c) against a fake JNIEnv built with the
 # NDK's jni.h, then cross-compiles boot.c + https_bridge.c to an arm64 libcnrboot.so into out_dir (default ./out) and
 # checks its three bridge exports.
@@ -17,8 +18,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 out="${1:-$here/out}"
 mkdir -p "$out"
 
-echo "== host self-test (stub encoding) =="
-cc "$here/boot_selftest.c" -o "$out/boot_selftest"
+echo "== host self-test (stub.h: stub encoding, branch encoding, hook-slot slab) =="
+cc -O2 -Wall -Wextra -Werror "$here/boot_selftest.c" -o "$out/boot_selftest"
 "$out/boot_selftest"
 
 echo "== host self-test (ai_pure.h: profiles, angles, quaternions) =="

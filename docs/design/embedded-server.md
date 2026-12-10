@@ -136,32 +136,39 @@ privately.
 
 ## Loader + client-patch engine in the repo (`hosts/embedded/native`)
 
-The loader is now source-controlled: `boot.c` (our own C, no game files), `stub.h` (pure arm64 stub
-encoder), `boot_selftest.c` (host test), `build-boot.sh` (builds `libcnrboot.so` with `CNR_NDK`; always runs
-the self-test). `scripts/build.sh build` runs the self-test so the stub encoding can never silently drift.
+The loader is source-controlled: `boot.c` (our own C, no game files) with the fragments it `#include`s
+(`mapsel.c` map selection, `ai_hooks.c` bot behaviour), `https_bridge.c` (the HTTPS bridge below), the pure headers
+(`stub.h` stub/branch encoding and the shared hook-slot slab, `ai_pure.h`, `mapsel_pure.h`, `mapsel_apk.h`,
+`https_pure.h`) and their host tests. `build-boot.sh` always runs the host tests (`boot_selftest`, `ai_selftest`,
+`mapsel_selftest`, `mapsel_hosttest`, `https_selftest`; with `CNR_NDK` also `https_jni_hosttest`) and then builds
+`libcnrboot.so`; `scripts/build.sh build` runs the same host tests except the JNI one, so none of the rules can
+silently drift.
 
-`boot.c`'s ELF constructor spawns two threads:
+`boot.c`'s ELF constructor installs a crash reporter (logs fatal signals to `CNRBOOT`, then chains to the previous
+handler) and spawns three threads:
 
-1. **server** — `dlopen("libcnrsrv.so")` + `cnr_start(...)` (unchanged; device-confirmed in "Device run 1").
-2. **patch** — waits (via `dl_iterate_phdr`) for `libil2cpp.so` to be mapped, settles ~8 s so HTProtect has
-   decoded the code segment, then overwrites the four **store-visibility** methods in memory with a
-   two-instruction stub (`movz w0,#v ; ret`): `IsHideWeaponInStore` → false and the `ActivityConfigManager`
-   `IsWeaponShow/IsItemShow…InStore` gates → true. (The KBEngine heartbeat is handled server-side, not here —
-   see the emb11 run below.) The write keeps the page executable the whole time: `mprotect(page, RWX)` →
-   `memcpy` → `__clear_cache`, and it does **not** drop and restore `EXEC` (see the emb7 crash below). Every
-   target is logged to logcat `CNRBOOT`
-   with its address, the original first word, and, on failure, the `mprotect` errno.
+1. **server** — `dlopen("libcnrsrv.so")`, hands over the HTTPS bridge and the scene-change signal, then
+   `cnr_start(...)` (device-confirmed in "Device run 1").
+2. **gate** — polls every 10 ms from the moment `libil2cpp.so` is mapped and applies each patch as soon as its target
+   word reads back decoded: the sign-in gate branch, the early return-stubs (self-quit, anti-cheat, ff_late
+   availability, ads and analytics), the early word patches (watchdog defang, offline bot match, Photon fixes, Unity
+   logger), the spawn and warehouse trampolines, the AI hooks and the entry-trace hooks with the map-selection
+   handlers. Every hook stub and trampoline is a slot of a few shared RWX pages near `libil2cpp.so`.
+3. **patch** — about 8 s after `libil2cpp.so` is mapped: the **store** patches. The store-visibility methods get a
+   two-instruction stub (`movz w0,#v ; ret`: `IsHideWeaponInStore` → false, the `ActivityConfigManager`
+   `IsWeaponShow/IsItemShow…InStore` gates → true), the list builders and buy buttons get expect-checked word patches,
+   the skin confirm gets its body, and the warehouse listener hook goes in.
 
-Effect: the store lists every item (including hidden/unreleased); the player buys with the effectively
-infinite currency; the embedded KBE server answers each buy with success so the item is granted. The method
-RVAs are specific to this build (18.6.0, arm64) and are addresses, not game code. `IsHideWeaponInStore` is
-itself an **IFix patch slot (7778)** — the game's own devs patch this very method to steer store visibility,
-which is strong evidence it is the right lever. **Expected to reveal and grant all store items; to be
-confirmed on a device.** The in-memory edit of `libil2cpp.so` intersects the open HTProtect-CRC question
-(research/06): if a checksum pass notices it, the device log/behaviour will show it and we neutralise that
-check next. The patch table is one array, so any gate the device run shows still hidden is a one-line add.
+Every write keeps the page executable the whole time: `mprotect(page, RWX)` → write → `__clear_cache`; it does
+**not** drop and restore `EXEC` (see the emb7 crash below). Every patch is logged to logcat `CNRBOOT` with its address
+and the word it replaced, or the reason it was skipped.
 
-### HTTPS bridge for the live read-only workshop (2026-12-10; expected; to be confirmed on a device)
+Effect: the store lists every item (including hidden/unreleased); the player buys with the effectively infinite
+currency; the embedded KBE server answers each buy with success so the item is granted (device-confirmed). The method
+RVAs are specific to this build (18.6.0, arm64) and are addresses, not game code. The HTProtect detector libraries are
+hollow stubs in the patched APK (emb-htC), so no integrity check reacts to the in-memory edits.
+
+### HTTPS bridge for the live read-only workshop (2026-12-10; device-confirmed in embLIVE1-3)
 
 .NET HTTPS cannot run in the game process (`SslStream` on linux-bionic goes through the OpenSSL shim that aborted in
 device run 1), so libcnrboot carries a small HTTPS pipe over JNI (`https_bridge.h` ABI 1, `https_pure.h` rules and

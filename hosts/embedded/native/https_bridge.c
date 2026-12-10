@@ -16,7 +16,9 @@
 // * Per request: https only (the loopback self-check excepted), no redirects followed, no caches, the timeouts and the
 //   fixed header set, Accept-Encoding identity, POST with fixed-length streaming, at most 4 in flight, the kill-switch
 //   marker checked first. TLS is the platform's (Conscrypt, system trust store); there is no insecure mode.
-// Expected to work; to be confirmed on a device.
+// Device-confirmed (embLIVE1-3): the guest login and every official read of the live workshop went through it (69
+// accepted reads in one embLIVE2 session). Paths those runs did not exercise (the kill-switch marker, the in-flight
+// cap, the loopback self-check) are expected; to be confirmed on a device.
 
 #ifndef CNR_HTTPS_HOSTTEST
 #include <android/log.h>

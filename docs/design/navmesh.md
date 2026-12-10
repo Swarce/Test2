@@ -118,7 +118,7 @@ measured at 4 (navgen report), plus the APK entries cnr-patch holds in memory.
 
 The game picks the AI match map from the static `LobbyMatchCtrl.AIMapId` (stock `{33, 1}`, slot 0 always used
 offline): the room map is read at 0x315E45C and the navmesh map at 0x3309908, with the same index rule. libcnrboot
-(`hosts/embedded/native/mapsel.c`, rules in `mapsel_pure.h`) adds handlers to four existing entry-trace stubs; each
+(`hosts/embedded/native/mapsel.c`, rules in `mapsel_pure.h`) adds handlers to five existing entry-trace stubs; each
 runs on every hit, before the trace log budget:
 
 | site | what the handler does |

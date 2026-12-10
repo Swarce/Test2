@@ -7,7 +7,7 @@
 // authority; this bridge adds defence in depth: method, scheme, header allow list, size caps, CR/LF).
 //
 // Hand-over (checker C1): libcnrboot never gets DllImport'ed. server_thread in boot.c, after dlopen("libcnrsrv.so")
-// and before cnr_start, calls dlsym(h, "cnr_set_native_transport") and, if present, passes cnr_https_transport_v1().
+// and before cnr_start, calls dlsym(h, "cnr_set_native_transport") and, if present, passes cnrboot_https_transport().
 // An older libcnrsrv without that export simply has no live feature.
 //
 // The layouts below are frozen (checker C12): the managed side (hosts/embedded/Live/NativeTransport.cs) mirrors them

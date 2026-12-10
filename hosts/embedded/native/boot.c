@@ -1,28 +1,29 @@
 // libcnrboot.so — the in-APK loader + client-patch engine.
 //
 // The patcher adds this library to the arm64 split and injects a DT_NEEDED for it into an early-loaded
-// library (libmain.so), so the dynamic linker brings it in at process start. Its ELF constructor runs on
-// load and spawns three background threads (the third, the sign-in gate patch, is described above
-// GATE_PATCHES below):
+// library (libmain.so), so the dynamic linker brings it in at process start. Its ELF constructor installs a
+// crash reporter (logs fatal signals, then chains to the previous handler) and spawns three background threads:
 //
-//   1. the server thread: dlopen("libcnrsrv.so") and call cnr_start() — the NativeAOT in-APK server
-//      (device-confirmed in docs/design/embedded-server.md, "Device run 1").
-//   2. the patch thread: once libil2cpp.so is mapped (and HTProtect has decoded its code segment),
-//      overwrite a small set of store-visibility methods so the store shows every item, including
-//      hidden/unreleased ones, for offline single-player. Each target is a managed method whose il2cpp-compiled
-//      body we replace in memory with a two-instruction stub that returns a constant (false for an "IsHide…"
-//      gate, true for an "IsShow…" gate). The game then lists and lets the player buy everything; the embedded
-//      KBE server answers each buy with success (see server/Services/Kbe), so the (effectively infinite)
-//      currency is spendable.
+//   1. the server thread: dlopen("libcnrsrv.so"), hand it the HTTPS bridge (https_bridge.h) and the scene-change
+//      signal, and call cnr_start() — the NativeAOT in-APK server (device-confirmed, docs/design/embedded-server.md).
+//   2. the gate thread: polls every 10 ms from the moment libil2cpp.so is mapped and applies, as soon as each target
+//      word reads back as expected (HTProtect decodes parts of the code segment at runtime), the sign-in gate branch
+//      (GATE_PATCHES), the early return-stubs (EARLY_STUBS: self-quit, anti-cheat, ff_late availability, ads and
+//      analytics), the early word patches (EARLY_WORD_PATCHES: watchdog defang, offline bot match, Photon fixes,
+//      Unity logger), the spawn and warehouse trampolines, the AI hooks (ai_hooks.c) and the entry-trace hooks
+//      (TRACE_TARGETS, with the map-selection handlers of mapsel.c).
+//   3. the patch thread: about 8 s after libil2cpp.so is mapped, the store patches: the store-visibility return-stubs
+//      (PATCHES), the show-all / buy word patches (WORD_PATCHES), the skin-buy body (WORD_GROUPS) and the warehouse
+//      listener hook. The store lists every item and the embedded KBE server answers each buy with success
+//      (device-confirmed; server/Services/Kbe).
 //
-// The KBEngine heartbeat (which would otherwise make the client close its own connection at the lobby) is
-// handled server-side, not here: the embedded server answers each client tick with onAppActiveTickCB(47). See
-// server/Services/Kbe/KbeListener.cs and docs/research/04-kbengine.md.
+// The KBEngine heartbeat is handled server-side, not here: the embedded server answers each client tick with
+// onAppActiveTickCB(47). See server/Services/Kbe/KbeListener.cs and docs/research/04-kbengine.md.
 //
 // This is applied only to the player's own copy, offline, single-player — never shipped as a patched binary
-// and never used against multiplayer (out of scope). See docs/research/06-integrity.md for the HTProtect CRC
-// question this intersects: an in-memory code edit may be noticed by an integrity check; the device run
-// (every patch is logged to logcat tag CNRBOOT) tells us whether it holds and which gates remain.
+// and never used against multiplayer (out of scope). Every patch is logged to logcat tag CNRBOOT. The HTProtect
+// detector libraries are hollow stubs in the patched APK (emb-htC), so no integrity check reacts to these edits;
+// see docs/research/06-integrity.md for the history.
 //
 // The method RVAs are offsets into libil2cpp.so for THIS build (com.joydo.minestrikenew 18.6.0, arm64),
 // recovered from the method map; they are not game code, only addresses. They must be re-derived for any
@@ -40,15 +41,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <link.h>
-#include <elf.h>
 #include <signal.h>
 #include <ucontext.h>
-#include <stddef.h>
-#include <sys/prctl.h>
-#include <sys/syscall.h>
-#include <linux/seccomp.h>
-#include <linux/filter.h>
-#include <linux/audit.h>
 #include "stub.h"
 #include "https_bridge.h"
 
@@ -74,7 +68,8 @@ static void *server_thread(void *_unused) {
     start_t start = (start_t)dlsym(h, "cnr_start");
     if (!start) { LOGE("dlsym cnr_start failed"); return 0; }
     // HTTPS bridge hand-over (design §L.2.4, checker C1): a function table, before cnr_start, so libcnrsrv never has
-    // to DllImport libcnrboot (which has no soname and could be loaded a second time, constructor and all). An older
+    // to DllImport libcnrboot (a dlopen by another path could still load a second copy, constructor and all, even
+    // though it is linked with -soname libcnrboot.so). An older
     // libcnrsrv has no cnr_set_native_transport: no live workshop, nothing else changes. No JNI happens here; the
     // JavaVM is looked up only on the first bridge request (the live gallery, when the player opens it).
     cnrboot_https_init(CNR_FILES_DIR);
@@ -173,14 +168,7 @@ static const cnr_word_patch_t WORD_PATCHES[] = {
     // AutoEquipWeapon's two other callers (Sakura2019, WeaponDebrisExchange) are not affected. Raw word verified
     // 0x94000008 (BL +0x20) against libil2cpp.so.
     { "CommonCtrl::OnBuySystemWeaponResult kill auto-equip", 0x3F2E14CULL, 0x94000008u, 0xD503201Fu },
-    // (Warehouse name-list redirect REVERTED for embINV8: embINV7 redirected the bl at 0x3FE2858
-    // 0x30FF384 -> 0x30FE784, but on-device the inventory Weapon grid stayed empty with "Count: ???" and the
-    // symptom was byte-identical before/after — so the name source is NOT the cause. "Count: ???" is the
-    // untouched UI-prefab placeholder, meaning WarehouseWindow's weapon-refresh handler received a null/empty
-    // list or never ran (five-agent workflow w5v7j6snv, unanimous). The bug is downstream of DisplayWeapons'
-    // name list. This build removes the redirect (native source restored) and instead installs a read-only
-    // entry-capture hook on DisplayWeapons (install_capture_hook) so the diag can read the ctrl's built list
-    // [this+0x38] and settle whether DisplayWeapons runs / builds a list / dispatches null.)
+    // (embINV7's Warehouse name-list redirect of the bl at 0x3FE2858 was reverted in embINV8: the name source was not the cause.)
     //
     // Task 17 "buy all" (docs/design/store-buy-all.md). Every expect/new word was re-decoded with capstone from the
     // decoded image; all sites are outside the HTProtect-encrypted range, so the decoded word is the file word.
@@ -324,7 +312,7 @@ static const cnr_branch_patch_t GATE_PATCHES[] = {
 // the +8 s store settle). They are all `movz w0,#v ; ret` bodies: every target is void or bool and takes no
 // arguments we care about. (emb15 tried PadDownloadService::IsPackInBuild -> true to stop the ff_late Play
 // download; wrong method — startDownload([ff_late]) still fired. emb23 stubs QueryAndroidPackState instead,
-// the state query the retry loop and the gate actually read; see the ff_late block at the end of this array.)
+// the state query the retry loop and the gate actually read; see the ff_late block below.)
 typedef struct { const char *name; uint64_t rva; uint32_t expect; int ret_val; } cnr_early_stub_t;
 
 static const cnr_early_stub_t EARLY_STUBS[] = {
@@ -362,9 +350,9 @@ static const cnr_early_stub_t EARLY_STUBS[] = {
     { "SpeedHackDetector::Update",    0x2CED4D8ULL, 0xF81C0FFEu, 0 },
     { "TimeCheatingDetector::Update", 0x2CEDA2CULL, 0xFC1E0FE8u, 0 },
     { "WallHackDetector::Update",     0x2CF3A80ULL, 0xF81E0FFEu, 0 },
-    // --- ff_late / PAD gate methods: DO NOT PATCH NATIVELY. They are HTProtect integrity-protected.
-    // Three device builds proved this is a hard wall (all wedged the pre-login "file checking" screen, none
-    // reached enter_home, while the stable emb22 — identical loader minus these entries — reaches it in ~6 s):
+    // --- ff_late / PAD gate methods (history). While the HTProtect detector libraries were live, these were
+    // integrity-protected. Three device builds hit that wall (all wedged the pre-login "file checking" screen, none
+    // reached enter_home, while the stable emb22 — identical loader minus these entries — reached it in ~6 s):
     //   emb23  PadDownloadService::QueryAndroidPackState @0x2FF8580 -> 0
     //   emb23b HomeState::ShouldWaitLateBeforeLeave        @0x3EAAEC4 -> 0
     //   emb24  PadDownloadService::GetState                @0x2FF84C8 -> 0
@@ -372,14 +360,13 @@ static const cnr_early_stub_t EARLY_STUBS[] = {
     // WaitLateAsync from the reconnect managers, BeginModQuickMatch, and ResumeLateFetchIfNeeded<-OnRetryClick);
     // NOTHING in the file-check path (ResourceCheckWindow.OnEnable -> AttachLateQueryAndResume -> the
     // QueryAndroidPackState-direct retry loop; SignInLoadingWindow.ResouceCheck) calls GetState. So GetState->0
-    // has zero behavioural effect during the file-check, yet patching it still wedges the file-check — i.e. the
-    // byte change itself is detected. NetEase HTProtect CRC-protects the PAD/licensing + flow code (Game.Pad.*,
-    // HomeState), and because our late seccomp filter turns its termination syscall into EPERM, the tamper
-    // response deadlocks the file-check thread instead of killing the process. The game's own anti-cheat (ACTk /
-    // HackDectectingManager) and the store-visibility methods are NOT in HTProtect's protected set, which is why
-    // those stubs above apply cleanly. Unblocking ff_late modes therefore needs a non-patch route (make the pack
-    // genuinely present to Play Core / an install-time split, or an IFix hot-patch HTProtect sanctions), not a
-    // byte-patch here. The harmless QueryAndroidPackState->onError(-15) retry loop is left running, as in emb22.
+    // had zero behavioural effect during the file-check, yet patching it still wedged the file-check — i.e. the
+    // byte change itself was detected. NetEase HTProtect CRC-protected the PAD/licensing + flow code (Game.Pad.*,
+    // HomeState), and because the late seccomp filter we had then turned its termination syscall into EPERM, the
+    // tamper response deadlocked the file-check thread instead of killing the process. The game's own anti-cheat
+    // (ACTk / HackDectectingManager) and the store-visibility methods were NOT in HTProtect's protected set, which is
+    // why those stubs above applied cleanly from the start. The detector libraries are hollow stubs since emb-htC
+    // and the seccomp filter is gone (see the entry below).
     //
     // QueryAndroidPackState -> 0: NOT a diagnostic — it is the ff_late GAMEMODE-AVAILABILITY lever. Returning 0
     // (= the pack state the flow treats as "no PAD fetch needed / ready") makes the extra gamemodes available;
@@ -541,19 +528,19 @@ static const cnr_word_patch_t EARLY_WORD_PATCHES[] = {
     // 0x3E98F4C tbnz w0,#0,0x3E98F88 (IsNullOrEmpty(token)) -> b 0x3E98F88 (skip the connect, clear the busy flag).
     { "PhotonCustomExtensions.ConnectUsingSettings async: always take the empty-token skip (no live Photon connect)",
       0x3E98F4CULL, 0x370001E0u, 0x1400000Fu },
-    // DIAGNOSTIC (embMATCH3, revert once the battle spawns): keep Unity's managed logger on. GameUILogic::Start
-    // turns it off ~3 s after boot (Debug.unityLogger.logEnabled = false via ILogger slot 2 @0x355D7DC, the only
-    // disable site), so the exception that aborts NetworkLogic::Start in the offline bot battle was swallowed.
-    // Logger::set_logEnabled 0x6CC9708 'and w8,w1,#1' -> 'mov w8,#1': every write stores true, and Unity's
-    // uncaught-exception path then logs 'E Unity: <Exception>: <msg>' with the managed stack. Outside the
+    // Unity logger, kept on purpose (added in embMATCH3 as a diagnostic; it is now how managed exception stacks reach
+    // the player's log, which later diagnoses relied on). GameUILogic::Start turns the logger off ~3 s after boot
+    // (Debug.unityLogger.logEnabled = false via ILogger slot 2 @0x355D7DC, the only disable site), which would swallow
+    // every managed exception. Logger::set_logEnabled 0x6CC9708 'and w8,w1,#1' -> 'mov w8,#1': every write stores
+    // true, and Unity's uncaught-exception path logs 'E Unity: <Exception>: <msg>' with the managed stack. Outside the
     // HTProtect range, so it lands at tick 0, well before GameUILogic::Start.
-    { "DIAG Logger::set_logEnabled: always true (expose swallowed managed exceptions)",
+    { "Logger::set_logEnabled: always true (keep managed exception stacks in the log)",
       0x6CC9708ULL, 0x12000028u, 0x52800028u },
-    // DIAGNOSTIC: Logger::set_filterLogType 0x6CC971C 'str w1,[x0,#0x1c]' -> 'str wzr,[x0,#0x1c]': any later
-    // setter call (BuglyManager::SetupUnityLoggerFilter would set Exception=4, which hides PUN's LogError lines)
-    // stores Error(0) instead, so Error and Exception still pass. Not 'ret' (review B of embMATCH3): with the
-    // filter left at Log, Bugly's OnLogMessageReceived re-logs every message through Debug.Log.
-    { "DIAG Logger::set_filterLogType: store Error (keep LogError + exceptions visible)",
+    // Kept on purpose, like the one above: Logger::set_filterLogType 0x6CC971C 'str w1,[x0,#0x1c]' ->
+    // 'str wzr,[x0,#0x1c]': any later setter call (BuglyManager::SetupUnityLoggerFilter would set Exception=4, which
+    // hides PUN's LogError lines) stores Error(0) instead, so Error and Exception still pass. Not 'ret' (review B of
+    // embMATCH3): with the filter left at Log, Bugly's OnLogMessageReceived re-logs every message through Debug.Log.
+    { "Logger::set_filterLogType: store Error (keep LogError + exceptions visible)",
       0x6CC971CULL, 0xB9001C01u, 0xB9001C1Fu },
 };
 #define N_EARLY_WORD_PATCHES ((int)(sizeof(EARLY_WORD_PATCHES) / sizeof(EARLY_WORD_PATCHES[0])))
@@ -658,18 +645,15 @@ static void *alloc_exec_near(uintptr_t near) {
     void *p = mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     return p == MAP_FAILED ? 0 : p;
 }
-// Generic entry/point capture hook: at `site_rva` (4 position-independent words), stash register `src` into
-// `*gp`, run the 4 original words, return to site+16. `str_insn` is `str x<src>,[x17]` pre-encoded. `expect0`
-// is the decoded first word (0 = don't check). Patched at the boot settle window, before any UI call.
-// THE FIX: WarehouseWindow::OnEnable runs on open but the base lifecycle never calls the window's
-// OnAddListener, so its 0x5A6 weapon-list listener is never registered and the broadcast is dropped (device-
-// proven: OnEnable RAN, OnAddListener never ran, OnRemoveListener never ran, broadcast count=18). We hook
-// OnEnable's entry and force-call OnAddListener(this) once per window instance (its MethodInfo arg is unused).
-// After this the window receives 0x5A6 and renders the owned weapons. Trampoline preserves x0/x1/x30 across the
-// call, runs the 4 original (PI) prologue words, returns.
-// CORRECTION (embMATCH8b review): the lifecycle does call both. Show = OnEnable then OnAddListener; Hide =
+// The inventory forcehook (embINV): hook WarehouseWindow::OnEnable's entry and call OnAddListener(this) once per
+// window instance (its MethodInfo arg is unused), so the window's 0x5A6 weapon-list listener is registered. The
+// trampoline preserves x0/x1/x30 across the call, runs the 4 original (position-independent) prologue words and
+// returns to site+16. Patched at the boot settle window, before any UI call.
+// History: the embINV trace saw OnEnable run but never OnAddListener, and this hook made the owned weapons render.
+// CORRECTION (embMATCH8b review): the stock lifecycle does call both. Show = OnEnable then OnAddListener; Hide =
 // OnRemoveListener then OnDisable. The embINV trace saw neither because OnEnable threw (CheckWarehouseNewTips) and
-// aborted Show. With that fixed this hook registers a second copy; install_warehouse_unlisten removes it on OnDisable.
+// aborted Show. With that fixed, stock Show also registers and this hook registers a second copy;
+// install_warehouse_unlisten removes that copy on OnDisable.
 static volatile uintptr_t g_wh_forced_inst;   // last WarehouseWindow we force-registered (guards against re-add)
 static void install_force_onaddlistener_hook(uintptr_t base) {
     uintptr_t site = base + 0x4550978ULL;              // WarehouseWindow::OnEnable
@@ -715,10 +699,11 @@ static void install_force_onaddlistener_hook(uintptr_t base) {
     }
     LOGI("forcehook: WarehouseWindow::OnEnable -> force OnAddListener @%p (tramp %p)", (void *)site, (void *)tr);
 }
-// ---- diagnostics: entry-trace hooks (embMATCH2) --------------------------------------------------
-// The game turns managed logging off after boot, so the offline-match chain is invisible on device. Each
-// TRACE_TARGETS entry gets ONE word patched: its first instruction becomes `b stub`, where `stub` is a private
-// page within +-128 MiB holding
+// ---- entry-trace hooks (embMATCH2) ---------------------------------------------------------------
+// Added to make the offline-match chain visible on device (managed logging was off then); some rows also carry a
+// handler that does real work (map selection, scene-change signal). Each TRACE_TARGETS entry gets ONE word patched:
+// its first instruction becomes `b stub`, where `stub` is a 0x38-byte slot of the shared slab (slab_alloc) within
+// +-120 MiB holding
 //   0x00 ldr x17,=ctx ; 0x04 ldr x16,=cnr_trace_common ; 0x08 br x16 ; 0x0c nop
 //   0x10 <displaced first instruction> ; 0x14 ldr x16,=site+4 ; 0x18 br x16 ; 0x1c nop
 //   0x20 ctx (8) ; 0x28 &cnr_trace_common (8) ; 0x30 site+4 (8)
@@ -750,20 +735,15 @@ static void install_force_onaddlistener_hook(uintptr_t base) {
 // instead (cnr_ret_stub: return to the caller without running the method; x30 is intact at the entry).
 typedef uintptr_t (*cnr_trace_handler_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4);
 typedef struct { const char *name; uint64_t rva; uint32_t expect; uint32_t flags; cnr_trace_handler_t handler; } cnr_trace_target_t;
-#ifndef CNR_MINIMAL
 static uintptr_t ms_h_join(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static uintptr_t ms_h_press(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static uintptr_t ms_h_navload(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static uintptr_t ms_h_initai(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static uintptr_t ms_h_createroom(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static void mapsel_battle_start(void);
-#define MS_H(f) f
-#else
-#define MS_H(f) 0
-#endif
 // GameStateManager::ChangeGameStateTo(this, GameStateType state): x1 is the new state. Every hit hands it to libcnrsrv
 // (workshop presence, embLIVE2 F1) once the server has started: no allocation, no lock, no logging here. Always resumes
-// the method. Not part of CNR_MINIMAL's map-selection set: it is needed in every build.
+// the method.
 static uintptr_t gs_h_state(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
     (void)a0; (void)a2; (void)a3; (void)a4;
     game_state_t fn = __atomic_load_n(&g_game_state_fn, __ATOMIC_ACQUIRE);
@@ -781,15 +761,15 @@ static uintptr_t gs_h_pause(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t 
 }
 static const cnr_trace_target_t TRACE_TARGETS[] = {
     { "LobbyMatchWindow::MatchingGame",               0x43FE914ULL, 0xF81D0FFEu, 0, 0 },
-    { "LobbyMatchCtrl::MatchingJoinRoom",             0x3FAB9D8ULL, 0xF81C0FFEu, 0, MS_H(ms_h_join) },
+    { "LobbyMatchCtrl::MatchingJoinRoom",             0x3FAB9D8ULL, 0xF81C0FFEu, 0, ms_h_join },
     // navmesh loader step: the create-room map selection for the next MatchingJoinRoom (mapsel.c, clear site)
-    { "LobbyCreateRoomWindow::PressMathingButton",    0x43F8504ULL, 0xA9BE57FEu, 0, MS_H(ms_h_press) },
+    { "LobbyCreateRoomWindow::PressMathingButton",    0x43F8504ULL, 0xA9BE57FEu, 0, ms_h_press },
     { "BattleBtnControl::MatchingAIBattle",           0x35F71E0ULL, 0xA9BE57FEu, 0, 0 },
     { "PhotonNetwork::set_offlineMode",               0x2EEF11CULL, 0xA9BE57FEu, 0, 0 },
     { "PhotonNetwork::Disconnect",                    0x2EEBCB8ULL, 0xF81E0FFEu, 0, 0 },
     { "PhotonNetwork::LeaveRoom",                     0x2EF3C8CULL, 0xD10103FFu, 0, 0 },
     { "LobbyManager::OnConnectedToMaster",            0x315E234ULL, 0xD10243FFu, 0, 0 },
-    { "LobbyManager::CreateRoom",                     0x315E608ULL, 0xD10503FFu, 0, MS_H(ms_h_createroom) },
+    { "LobbyManager::CreateRoom",                     0x315E608ULL, 0xD10503FFu, 0, ms_h_createroom },
     { "LobbyManager::CreateRoomAddShadowFileFinshed", 0x3160364ULL, 0xD101C3FFu, 0, 0 },
     { "PhotonNetwork::CreateRoom(s,opt,lobby)",       0x2EF2B34ULL, 0xA9BD5FFEu, 0, 0 },
     { "PhotonNetwork::CreateRoom(s,opt,lobby,exp)",   0x2EF2894ULL, 0xF81C0FFEu, 0, 0 },
@@ -820,9 +800,9 @@ static const cnr_trace_target_t TRACE_TARGETS[] = {
     { "NetworkLogic::AddLocalPlayerComponent",        0x330C7F4ULL, 0xFC170FEEu, TF_ARM, 0 },
     { "PlayerLogic::set_team",                        0x326BC8CULL, 0xF81E0FFEu, TF_ARM, 0 },
     { "NetworkLogic::OnChangedWeapon",                0x330A644ULL, 0xA9BE57FEu, TF_ARM, 0 },
-    { "NetworkLogic::LoadNavMeshScenes",              0x330A77CULL, 0xD102C3FFu, TF_ARM, MS_H(ms_h_navload) },
+    { "NetworkLogic::LoadNavMeshScenes",              0x330A77CULL, 0xD102C3FFu, TF_ARM, ms_h_navload },
     { "NavMesh::AddNavMeshData",                      0x6C68CECULL, 0xA9BE57FEu, TF_ARM, 0 },
-    { "NetworkLogic::InitAllAIPlayer",                0x330B204ULL, 0xFC1D0FE8u, TF_ARM, MS_H(ms_h_initai) },
+    { "NetworkLogic::InitAllAIPlayer",                0x330B204ULL, 0xFC1D0FE8u, TF_ARM, ms_h_initai },
     { "NetworkLogic::InitAIPlayer",                   0x330B2E8ULL, 0xD10203FFu, TF_ARM, 0 },
     { "PhotonNetwork::InstantiateSceneObject",        0x2EF58B8ULL, 0xD10303FFu, TF_ARM | TF_STR0, 0 },
     { "CommonCtrl::ReqUpdateAvatarRecord",            0x3F427ACULL, 0xF81D0FFEu, TF_ARM, 0 },
@@ -878,9 +858,7 @@ static void trace_string(uintptr_t str, char *buf, size_t cap) {
     buf[n] = 0;
 }
 
-#ifndef CNR_MINIMAL
 #include "mapsel.c"
-#endif
 
 // Called only from cnr_trace_common: x0 = ctx, x1..x4 = the hooked method's x0..x3, x5 = its caller (x30),
 // x6 = the hooked method's x4. Returns the resume address.
@@ -891,9 +869,7 @@ uintptr_t cnr_trace_log(cnr_trace_ctx_t *c, uintptr_t a0, uintptr_t a1, uintptr_
         for (int i = 0; i < N_TRACE_TARGETS; i++)
             if (g_trace_ctx[i].flags & TF_ARM) __atomic_store_n(&g_trace_ctx[i].hits, 0, __ATOMIC_RELAXED);
         __atomic_store_n(&g_trace_armed, 1, __ATOMIC_RELEASE);
-#ifndef CNR_MINIMAL
         mapsel_battle_start();
-#endif
     }
     uintptr_t resume = c->resume;
     if (c->handler) {   // every hit, before the arm check and the TRACE_MAX budget
@@ -995,7 +971,8 @@ static int trace_word_pc_relative(uint32_t w) {
     return 0;
 }
 
-// One RWX page whose start is within B range (+-128 MiB, with margin) of `site`; 0 if none is free.
+// One RWX page lying entirely within +-120 MiB of `site` (B range with a margin); 0 if none is free. Only slab_alloc
+// calls it.
 static void *alloc_exec_b_range(uintptr_t site) {
     long ps = sysconf(_SC_PAGESIZE);
     const uintptr_t R = 120ULL << 20;
@@ -1027,6 +1004,30 @@ static void *alloc_exec_b_range(uintptr_t site) {
     return got;
 }
 
+// Shared executable slab for every hook stub and trampoline the gate thread installs (entry-trace stubs, spawnfb,
+// whguard, whunlisten, the Tier 3 slots): 16-byte aligned slots carved from a few RWX pages (cnr_slab_take, stub.h),
+// a new page only when no mapped page has room within B range of the site. One page per stub used up the free window
+// near libil2cpp on some launches (device log 10_12-08-12: 12 pages gone after 9 trace stubs, then 39 hooks refused,
+// among them the mapsel guard, the NetworkLogic::Start reset and the scene-change signal); sharing is expected to end
+// those refusals (to be confirmed on a device). Pages are never unmapped, because other slots share them: a slot taken
+// for a site whose write then fails simply stays unused. Gate thread only.
+#define SLAB_MAX_PAGES 16
+static cnr_slab_page_t g_slab[SLAB_MAX_PAGES];
+static int g_slab_n;
+
+static uint32_t *slab_alloc(uintptr_t site, uint32_t size) {
+    uint32_t ps = (uint32_t)sysconf(_SC_PAGESIZE);
+    uint64_t s = cnr_slab_take(g_slab, g_slab_n, ps, site, size);
+    if (!s && g_slab_n < SLAB_MAX_PAGES) {
+        void *pg = alloc_exec_b_range(site);
+        if (pg) {
+            g_slab[g_slab_n].base = (uintptr_t)pg; g_slab[g_slab_n].used = 0; g_slab_n++;
+            s = cnr_slab_take(g_slab, g_slab_n, ps, site, size);
+        }
+    }
+    return (uint32_t *)(uintptr_t)s;
+}
+
 // Install one hook. Returns 1 installed, -1 refused (terminal), 0 not ready yet (retry next tick).
 static int install_trace(uintptr_t base, int i) {
     const cnr_trace_target_t *t = &TRACE_TARGETS[i];
@@ -1034,8 +1035,8 @@ static int install_trace(uintptr_t base, int i) {
     uint32_t w0 = 0;
     if (read_word(site, &w0) != 0 || w0 != t->expect) return 0;
     if (trace_word_pc_relative(w0)) { LOGW("trace: %s first word %08x is PC-relative; refused", t->name, w0); return -1; }
-    uint32_t *st = (uint32_t *)alloc_exec_b_range(site);
-    if (!st) { LOGW("trace: %s no page within branch range; refused", t->name); return -1; }
+    uint32_t *st = slab_alloc(site, 14 * 4);
+    if (!st) { LOGW("trace: %s no slot within branch range; refused", t->name); return -1; }
     cnr_trace_ctx_t *c = &g_trace_ctx[i];
     c->name = t->name; c->hits = 0; c->resume = (uintptr_t)&st[4]; c->flags = t->flags; c->handler = t->handler;
     st[0] = 0x58000111u; // ldr x17, #0x20
@@ -1049,10 +1050,10 @@ static int install_trace(uintptr_t base, int i) {
     uintptr_t ctx = (uintptr_t)c, common = (uintptr_t)cnr_trace_common, ret = site + 4;
     memcpy(&st[8], &ctx, 8); memcpy(&st[10], &common, 8); memcpy(&st[12], &ret, 8);
     __builtin___clear_cache((char *)st, (char *)&st[14]);
-    int64_t d = (int64_t)(uintptr_t)st - (int64_t)site;
-    uint32_t b = 0x14000000u | (uint32_t)((d >> 2) & 0x03FFFFFFu);
+    uint32_t b = cnr_encode_branch(site, (uintptr_t)st);
+    if (!b) { LOGW("trace: %s branch out of range; refused", t->name); return -1; }
     int rc = write_word(site, b);
-    if (rc != 0) { LOGW("trace: %s site write failed (errno=%d)", t->name, -rc); munmap(st, (size_t)sysconf(_SC_PAGESIZE)); return -1; }
+    if (rc != 0) { LOGW("trace: %s site write failed (errno=%d)", t->name, -rc); return -1; }
     LOGI("trace: hooked %s @%p (was %08x, stub %p)", t->name, (void *)site, w0, (void *)st);
     return 1;
 }
@@ -1070,9 +1071,7 @@ static int install_trace(uintptr_t base, int i) {
 
 static void install_fix_hooks(uintptr_t base) {
     // The inventory fix: force WarehouseWindow::OnAddListener from OnEnable so the window registers its 0x5A6
-    // weapon-list listener (the base lifecycle never calls it; device-confirmed). Diagnostic capture hooks that
-    // pinned this down (DisplayWeapons entry/dispatch, the handler, the subscribe/controller/lifecycle probes)
-    // were removed once the root cause was proven.
+    // weapon-list listener. Stock Show also registers; whunlisten (gate thread) removes the second copy on OnDisable.
     install_force_onaddlistener_hook(base);
 }
 
@@ -1098,26 +1097,20 @@ static void install_fix_hooks(uintptr_t base) {
 // were empty and all_Spawn null, case3 would throw an NRE where stock returned the cached point; the .ctor
 // allocates both lists, so this cannot happen.) All three words are HTProtect-encrypted at rest: install only once
 // all of them read their decoded values.
-#ifndef CNR_MINIMAL
 #define SPAWN_CASE2_RVA   0x32FCCC8ULL
 #define SPAWN_COMMON_RVA  0x32FCC88ULL
 #define SPAWN_CASE3_RVA   0x32FCCD4ULL
-static uint32_t enc_b(uintptr_t from, uintptr_t to) {
-    int64_t d = (int64_t)to - (int64_t)from;
-    if ((d & 3) || d < -(1LL << 27) || d >= (1LL << 27)) return 0;
-    return 0x14000000u | (uint32_t)((d >> 2) & 0x03FFFFFFu);
-}
 // 1 installed, 0 not decoded yet (retry), -1 refused (terminal).
 static int install_spawn_fallback(uintptr_t base) {
     uintptr_t site = base + SPAWN_CASE2_RVA, common = base + SPAWN_COMMON_RVA, case3 = base + SPAWN_CASE3_RVA;
     uint32_t w0 = 0, wc = 0, w3 = 0;
     if (read_word(site, &w0) != 0 || read_word(common, &wc) != 0 || read_word(case3, &w3) != 0) return 0;
     if (w0 != 0xF9403A61u || wc != 0xB9401828u || w3 != 0xF9405261u) return 0;
-    uint32_t *t = (uint32_t *)alloc_exec_b_range(site);
-    if (!t) { LOGW("spawnfb: no page within branch range; refused"); return -1; }
-    uint32_t bc = enc_b((uintptr_t)&t[5], common), b3 = enc_b((uintptr_t)&t[6], case3);
-    uint32_t bs = enc_b(site, (uintptr_t)t);
-    if (!bc || !b3 || !bs) { LOGW("spawnfb: branch out of range; refused"); munmap(t, (size_t)sysconf(_SC_PAGESIZE)); return -1; }
+    uint32_t *t = slab_alloc(site, 7 * 4);
+    if (!t) { LOGW("spawnfb: no slot within branch range; refused"); return -1; }
+    uint32_t bc = cnr_encode_branch((uintptr_t)&t[5], common), b3 = cnr_encode_branch((uintptr_t)&t[6], case3);
+    uint32_t bs = cnr_encode_branch(site, (uintptr_t)t);
+    if (!bc || !b3 || !bs) { LOGW("spawnfb: branch out of range; refused"); return -1; }
     t[0] = 0xF9403A61u; // ldr x1,[x19,#0x70]
     t[1] = 0xB40000A1u; // cbz x1,+0x14
     t[2] = 0xB9401828u; // ldr w8,[x1,#0x18]
@@ -1127,7 +1120,7 @@ static int install_spawn_fallback(uintptr_t base) {
     t[6] = b3;          // b case3
     __builtin___clear_cache((char *)t, (char *)&t[7]);
     int rc = write_word(site, bs);
-    if (rc != 0) { LOGW("spawnfb: site write failed (errno=%d)", -rc); munmap(t, (size_t)sysconf(_SC_PAGESIZE)); return -1; }
+    if (rc != 0) { LOGW("spawnfb: site write failed (errno=%d)", -rc); return -1; }
     LOGI("spawnfb: OnlinePlayerSpawn(2) empty NoTeam_Spawn -> all_Spawn @%p (tramp %p)", (void *)site, (void *)t);
     return 1;
 }
@@ -1145,10 +1138,10 @@ static int install_warehouse_tips_guard(uintptr_t base) {
     uint32_t w0 = 0;
     if (read_word(site, &w0) != 0) return 0;
     if (w0 != 0xD100C3FFu) { LOGW("whguard: WarehouseWindow::CheckWarehouseNewTips word %08x != d100c3ff; refused", w0); return -1; }
-    uint32_t *t = (uint32_t *)alloc_exec_b_range(site);
-    if (!t) { LOGW("whguard: no page within branch range; refused"); return -1; }
-    uint32_t back = enc_b((uintptr_t)&t[3], site + 4), bs = enc_b(site, (uintptr_t)t);
-    if (!back || !bs) { LOGW("whguard: branch out of range; refused"); munmap(t, (size_t)sysconf(_SC_PAGESIZE)); return -1; }
+    uint32_t *t = slab_alloc(site, 5 * 4);
+    if (!t) { LOGW("whguard: no slot within branch range; refused"); return -1; }
+    uint32_t back = cnr_encode_branch((uintptr_t)&t[3], site + 4), bs = cnr_encode_branch(site, (uintptr_t)t);
+    if (!back || !bs) { LOGW("whguard: branch out of range; refused"); return -1; }
     t[0] = 0xF9400810u; // ldr x16,[x0,#0x10]   (m_CachedPtr)
     t[1] = 0xB4000070u; // cbz x16,+12 -> t[4]
     t[2] = 0xD100C3FFu; // sub sp,sp,#0x30      (displaced first word)
@@ -1156,7 +1149,7 @@ static int install_warehouse_tips_guard(uintptr_t base) {
     t[4] = 0xD65F03C0u; // ret                  (destroyed window: ignore the event)
     __builtin___clear_cache((char *)t, (char *)&t[5]);
     int rc = write_word(site, bs);
-    if (rc != 0) { LOGW("whguard: site write failed (errno=%d)", -rc); munmap(t, (size_t)sysconf(_SC_PAGESIZE)); return -1; }
+    if (rc != 0) { LOGW("whguard: site write failed (errno=%d)", -rc); return -1; }
     LOGI("whguard: WarehouseWindow::CheckWarehouseNewTips ignores a destroyed window @%p (tramp %p)", (void *)site, (void *)t);
     return 1;
 }
@@ -1183,10 +1176,10 @@ static int install_warehouse_unlisten(uintptr_t base) {
     uint32_t w0 = 0;
     if (read_word(site, &w0) != 0) return 0;
     if (w0 != 0xA9BE57FEu) { LOGW("whunlisten: WarehouseWindow::OnDisable word %08x != a9be57fe; refused", w0); return -1; }
-    uint32_t *t = (uint32_t *)alloc_exec_b_range(site);
-    if (!t) { LOGW("whunlisten: no page within branch range; refused"); return -1; }
-    uint32_t bs = enc_b(site, (uintptr_t)t);
-    if (!bs) { LOGW("whunlisten: branch out of range; refused"); munmap(t, (size_t)sysconf(_SC_PAGESIZE)); return -1; }
+    uint32_t *t = slab_alloc(site, 23 * 4);
+    if (!t) { LOGW("whunlisten: no slot within branch range; refused"); return -1; }
+    uint32_t bs = cnr_encode_branch(site, (uintptr_t)t);
+    if (!bs) { LOGW("whunlisten: branch out of range; refused"); return -1; }
     static const uint32_t code[] = {
         0x58000231u, // 0x00 ldr x17,#0x44  -> &g_wh_forced_inst
         0xF9400230u, // 0x04 ldr x16,[x17]
@@ -1211,7 +1204,7 @@ static int install_warehouse_unlisten(uintptr_t base) {
     memcpy(&t[17], &fi, 8); memcpy(&t[19], &rm, 8); memcpy(&t[21], &back, 8);
     __builtin___clear_cache((char *)t, (char *)&t[23]);
     int rc = write_word(site, bs);
-    if (rc != 0) { LOGW("whunlisten: site write failed (errno=%d)", -rc); munmap(t, (size_t)sysconf(_SC_PAGESIZE)); return -1; }
+    if (rc != 0) { LOGW("whunlisten: site write failed (errno=%d)", -rc); return -1; }
     LOGI("whunlisten: WarehouseWindow::OnDisable removes the forced listeners @%p (tramp %p)", (void *)site, (void *)t);
     return 1;
 }
@@ -1219,7 +1212,6 @@ static int install_warehouse_unlisten(uintptr_t base) {
 // embMATCH6: Tier 3 bot behaviour (peek state machine, LOS cover, last-seen search, strafe/backpedal legs) plus
 // the Tier 1/2 AI word patches. See ai_hooks.c and docs/design/ai-behaviour.md.
 #include "ai_hooks.c"
-#endif
 
 static void *gate_thread(void *_unused) {
     (void)_unused;
@@ -1229,9 +1221,7 @@ static void *gate_thread(void *_unused) {
         usleep(10 * 1000);
     }
     if (g_il2cpp_base == 0) { LOGE("gate: libil2cpp.so not found; sign-in/ff_late gate patches skipped"); return 0; }
-#ifndef CNR_MINIMAL
     mapsel_load_marker(); // which maps have nav assets in the installed base.apk (assets/cnr/nav_ready.txt)
-#endif
 
     int bdone[N_GATE_PATCHES]; memset(bdone, 0, sizeof(bdone));
     int sdone[N_EARLY_STUBS]; memset(sdone, 0, sizeof(sdone));
@@ -1241,11 +1231,7 @@ static void *gate_thread(void *_unused) {
     int whdone = 0;
     int wudone = 0;
     int aiw = 1, t3done = 0;
-#ifdef CNR_MINIMAL
-    int left = N_GATE_PATCHES; // minimal: only the sign-in gate branch; no anti-cheat/ff_late stubs
-#else
     int left = N_GATE_PATCHES + N_EARLY_STUBS + N_EARLY_WORD_PATCHES + N_TRACE_TARGETS + 1 + 1 + 1 + 2; // +1 spawn fallback, +1 warehouse tips guard, +1 warehouse unlisten, +2 AI words/T3 hooks
-#endif
     for (int tick = 0; tick < 3000 && left > 0; tick++) { // poll every 10 ms, up to ~30 s
         for (int i = 0; i < N_GATE_PATCHES; i++) {
             if (bdone[i]) continue;
@@ -1261,7 +1247,6 @@ static void *gate_thread(void *_unused) {
             else         LOGW("gate: %s @%p FAILED (mprotect errno=%d)", p->name, (void *)at, -rc);
             bdone[i] = 1; left--;
         }
-#ifndef CNR_MINIMAL
         for (int i = 0; i < N_EARLY_STUBS; i++) {
             if (sdone[i]) continue;
             const cnr_early_stub_t *p = &EARLY_STUBS[i];
@@ -1296,7 +1281,6 @@ static void *gate_thread(void *_unused) {
             if (tdone[i]) continue;
             if (install_trace(g_il2cpp_base, i) != 0) { tdone[i] = 1; left--; }
         }
-#endif
         if (left > 0) usleep(10 * 1000);
     }
     for (int i = 0; i < N_GATE_PATCHES; i++) {
@@ -1307,7 +1291,6 @@ static void *gate_thread(void *_unused) {
         LOGW("gate: %s NOT applied: first words %08x/%08x, expected %08x/%08x",
              GATE_PATCHES[i].name, w, tw, GATE_PATCHES[i].expect, GATE_PATCHES[i].target_expect);
     }
-#ifndef CNR_MINIMAL
     for (int i = 0; i < N_EARLY_STUBS; i++) {
         if (sdone[i]) continue;
         uint32_t w = 0;
@@ -1339,8 +1322,6 @@ static void *gate_thread(void *_unused) {
     }
     if (aiw) ai_words_log_pending(g_il2cpp_base);
     if (!t3done) t3_log_pending(g_il2cpp_base);
-#endif
-    (void)sdone; (void)wdone; (void)tdone; (void)fbdone; (void)aiw; (void)t3done;
     return 0;
 }
 
@@ -1461,88 +1442,9 @@ static void *patch_thread(void *_unused) {
     return 0;
 }
 
-// ---- native anti-kill: seccomp trap of the raw termination syscalls ----------------------------
-//
-// emb18 proved the death is an UNCATCHABLE, raw-syscall termination: the guard heartbeat ran to t=30 s, touch
-// events continued, the process then vanished with NO crash signal (our SIGSEGV/ABRT/... handlers stayed
-// silent => not a native crash) and NO `guard: swallowed` (=> not via the libc GOT we hooked). That is the
-// protection stack issuing exit_group()/kill(self,SIGKILL)/tgkill via `svc` directly, below libc. GOT hooking
-// and signal handlers cannot see that; a seccomp-BPF filter can. We install one (applied to every thread via
-// TSYNC) that traps the terminators and raises SIGSYS to the calling thread, where our handler turns the kill
-// into a no-op (sets x0=0 and returns, so the syscall "succeeds" having done nothing).
-//
-// Surgical so we do not break the Android runtime: exit/exit_group are trapped unconditionally (a playing app
-// never calls them), but kill/tkill/tgkill are trapped ONLY when the signal is SIGKILL(9) or SIGABRT(6).
-// ART uses tgkill with SIGRTMIN+/SIGQUIT for GC and thread suspension and thread dumps — those are NOT in the
-// trap set, so they pass straight through and the runtime keeps working.
-static volatile int g_sigsys_logged;
-
-static void sigsys_handler(int sig, siginfo_t *si, void *uc_) {
-    (void)sig;
-    ucontext_t *uc = (ucontext_t *)uc_;
-    int nr = si->si_syscall;
-    unsigned long a0 = uc->uc_mcontext.regs[0], a1 = uc->uc_mcontext.regs[1], a2 = uc->uc_mcontext.regs[2];
-    unsigned long pc = (unsigned long)si->si_call_addr;
-    if (g_sigsys_logged < 24) {
-        g_sigsys_logged++;
-        Dl_info di;
-        const char *lib = "?"; unsigned long off = 0;
-        if (pc && dladdr((void *)pc, &di) && di.dli_fname) { lib = di.dli_fname; off = pc - (uintptr_t)di.dli_fbase; }
-        LOGW("guard: TRAPPED+swallowed kill syscall nr=%d args=%lu,%lu,%lu from %s+0x%lx", nr, a0, a1, a2, lib, off);
-    }
-    // Neutralise: pretend the syscall returned 0. The kernel aborted it (RET_TRAP) and advanced PC past the
-    // svc, so on return the caller simply sees success and keeps running instead of dying.
-    uc->uc_mcontext.regs[0] = 0;
-}
-
-static void install_antikill_seccomp(void) {
-    struct sigaction sa; memset(&sa, 0, sizeof sa);
-    sa.sa_sigaction = sigsys_handler; sa.sa_flags = SA_SIGINFO | SA_ONSTACK; sigemptyset(&sa.sa_mask);
-    if (sigaction(SIGSYS, &sa, 0) != 0) { LOGE("antikill: sigaction(SIGSYS) failed errno=%d", errno); return; }
-
-    // seccomp_data offsets: nr@0, arch@4, args[1]@24, args[2]@32 (low word first, little-endian).
-    // IMPORTANT: __NR_exit (93) is PER-THREAD exit (bionic's thread pool calls it on every thread teardown) —
-    // trapping it crashes startup. Only __NR_exit_group (94) ends the process. We use RET_ERRNO (EPERM), not
-    // RET_TRAP: the kill syscall simply returns an error with NO signal, so a protector thread that blocks
-    // SIGSYS cannot be hard-killed by our own filter, and no SIGSYS handler is needed. The caller sees the
-    // kill "fail" and keeps running. exit_group is blocked unconditionally (a running app never calls it);
-    // kill/tkill/tgkill only for SIGKILL(9)/SIGABRT(6) so ART's GC/suspension/dump signals pass through.
-    #define OFF_NR   (offsetof(struct seccomp_data, nr))
-    #define OFF_ARCH (offsetof(struct seccomp_data, arch))
-    #define OFF_A1   (offsetof(struct seccomp_data, args[1]))
-    #define OFF_A2   (offsetof(struct seccomp_data, args[2]))
-    #define RET_DENY (SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA))
-    struct sock_filter filter[] = {
-        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, OFF_ARCH),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_AARCH64, 1, 0),
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),              // I2 other arch -> allow
-        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, OFF_NR),               // I3
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_exit_group, 12, 0), // I4 -> DENY(I17)
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_kill,        3, 0), // I5 -> KILLCHK(I9)
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tkill,       2, 0), // I6 -> KILLCHK
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tgkill,      5, 0), // I7 -> TGCHK(I13)
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),              // I8 default allow
-        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, OFF_A1),               // I9 KILLCHK: sig = args[1]
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 9, 6, 0),             // I10 SIGKILL -> DENY
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 6, 5, 0),             // I11 SIGABRT -> DENY
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),              // I12 allow
-        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, OFF_A2),               // I13 TGCHK: sig = args[2]
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 9, 2, 0),             // I14 SIGKILL -> DENY
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 6, 1, 0),             // I15 SIGABRT -> DENY
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),              // I16 allow
-        BPF_STMT(BPF_RET | BPF_K, RET_DENY),                      // I17 DENY (EPERM, no signal)
-    };
-    struct sock_fprog prog = { .len = (unsigned short)(sizeof(filter) / sizeof(filter[0])), .filter = filter };
-
-    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); // app already sets this; harmless to repeat
-    long rc = syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, &prog);
-    if (rc != 0) { // fall back to prctl (current thread + descendants only)
-        LOGW("antikill: seccomp(TSYNC) failed errno=%d; trying prctl", errno);
-        rc = prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog, 0, 0);
-    }
-    if (rc == 0) LOGI("antikill: seccomp filter installed (exit_group + kill-family SIGKILL/SIGABRT -> EPERM)");
-    else         LOGE("antikill: seccomp install failed errno=%d (app runs unprotected)", errno);
-}
+// (The emb18-emb20 anti-kill layer — a late seccomp filter that turned exit_group and self-directed SIGKILL/SIGABRT into
+// EPERM, and a GOT hook of the protection libraries' kill primitives — was removed once the NetEase detector libraries
+// became hollow stubs in the APK (emb-htC). Its code is in git history should a device ever show a residual kill.)
 
 // ---- crash reporter (diagnostic) ---------------------------------------------------------------
 //
@@ -1553,8 +1455,8 @@ static void install_antikill_seccomp(void) {
 // our own handlers for the catchable fatal signals and log the signal, fault address, PC/LR and the library
 // each lies in (dladdr) to tag CNRBOOT — which the player's app-scoped capture DOES record — then chain to
 // the previous handler so the process dies exactly as it would have. If a run ends with a CNRBOOT CRASH line
-// => native crash (we get the site); if it ends with no such line and no `guard: swallowed` => the kill is a
-// raw syscall (seccomp fallback). This is diagnostic only; it changes no game behaviour.
+// => native crash (we get the site); if it ends with no such line, the process was killed or ended itself
+// (SIGKILL, exit). This is diagnostic only; it changes no game behaviour.
 static struct sigaction g_old_sa[65];
 static volatile int g_in_crash;
 
@@ -1604,186 +1506,16 @@ static void install_crash_reporter(void) {
     LOGI("crash reporter installed (SIGSEGV/BUS/ILL/ABRT/FPE/TRAP)");
 }
 
-// ---- native anti-enforcement: neutralise the protection stack's process-kill primitives ---------
-//
-// With every C# self-exit path stubbed (Application.Quit + the ACTk managers), the emb16 device run still
-// vanished to the home screen instantly, mid-interaction, with NO onDestroy/onPause, NO crash dialog, and NO
-// tombstone/DEBUG/signal line anywhere in logcat (user-confirmed: "instantly vanished", while browsing store
-// items; a real SIGSEGV would leave a tombstone). That is the signature of a *native* silent kill from the
-// NetEase protection stack (libNetHTProtect.so + helpers, loaded ~7 s in): a CRC/maps/dlopen scan noticing our
-// injected library or in-memory edits and calling _exit()/kill()/abort() straight from native code, below the
-// managed layer.
-//
-// We cannot remove HTProtect (libil2cpp.so's first DT_NEEDED is libhtp2cppdecode.so — it decrypts the game's
-// own code at runtime). The root-free way to keep decryption while killing *enforcement* is to intercept the
-// kill primitives in-process, and to do it ONLY for the protection libraries: we rewrite each protection
-// library's own GOT (its imported-function pointer table) so its calls to kill/tgkill/pthread_kill/raise/
-// abort/exit/_exit/_Exit/ptrace land in our no-op shims. Every other module keeps the real libc, so normal
-// process shutdown is untouched — this is surgical, not a global override. (A protector that invokes these via
-// a raw `svc` syscall instead of the PLT would bypass GOT hooking; if the device log shows it still dies, the
-// next step is a seccomp SIGSYS trap. GOT hooking is the cheaper first move and catches the common libc path.)
-static const char *const GUARD_LIBS[] = {
-    "libNetHTProtect.so", "libhtp2cppdecode.so", "libhtpseek.so", "libhtpcrash.so",
-    "libpglarmor.so", "libnms.so", "libapminsighta.so", "libanogs.so", "libmsaoaidsec.so",
-};
-#define N_GUARD_LIBS ((int)(sizeof(GUARD_LIBS) / sizeof(GUARD_LIBS[0])))
-
-static int (*g_real_kill)(pid_t, int);
-static int (*g_real_tgkill)(int, int, int);
-static long (*g_real_prctl)(int, unsigned long, unsigned long, unsigned long, unsigned long);
-
-// Self-directed lethal signals are the kill; swallow them. Signals to other processes pass through.
-static int shim_kill(pid_t pid, int sig) {
-    if (pid == getpid() || pid == 0 || pid == -getpid()) { LOGW("guard: swallowed kill(self,%d)", sig); return 0; }
-    return g_real_kill ? g_real_kill(pid, sig) : 0;
-}
-static int shim_tgkill(int tgid, int tid, int sig) {
-    if (tgid == getpid()) { LOGW("guard: swallowed tgkill(self,%d,%d)", tid, sig); return 0; }
-    return g_real_tgkill ? g_real_tgkill(tgid, tid, sig) : 0;
-}
-static int shim_pthread_kill(pthread_t th, int sig) { (void)th; LOGW("guard: swallowed pthread_kill(%d)", sig); return 0; }
-static int shim_raise(int sig) { LOGW("guard: swallowed raise(%d)", sig); return 0; }
-static void shim_abort(void) { LOGW("guard: swallowed abort()"); /* return, do not terminate */ }
-static void shim_exit(int code) { LOGW("guard: swallowed exit(%d)", code); }
-static long shim_ptrace(int req, pid_t pid, void *a, void *d) { (void)req;(void)pid;(void)a;(void)d; return 0; }
-static long shim_prctl(int option, unsigned long a2, unsigned long a3, unsigned long a4, unsigned long a5) {
-    if (option == PR_GET_SECCOMP) return 0; // pretend "no seccomp" to anti-sandbox checks
-    return g_real_prctl ? g_real_prctl(option, a2, a3, a4, a5) : 0;
-}
-
-// Name -> shim. Only functions a protector would use to end the process (or defeat a debugger).
-static void *guard_shim_for(const char *name) {
-    if (!strcmp(name, "kill"))          return (void *)shim_kill;
-    if (!strcmp(name, "tgkill"))        return (void *)shim_tgkill;
-    if (!strcmp(name, "pthread_kill"))  return (void *)shim_pthread_kill;
-    if (!strcmp(name, "raise"))         return (void *)shim_raise;
-    if (!strcmp(name, "abort"))         return (void *)shim_abort;
-    if (!strcmp(name, "exit"))          return (void *)shim_exit;
-    if (!strcmp(name, "_exit"))         return (void *)shim_exit;
-    if (!strcmp(name, "_Exit"))         return (void *)shim_exit;
-    if (!strcmp(name, "ptrace"))        return (void *)shim_ptrace;
-    if (!strcmp(name, "prctl"))         return (void *)shim_prctl;
-    return 0;
-}
-
-// Overwrite one GOT slot (pointer-sized) with EXEC preserved like write_word, under W^X.
-static int write_ptr(uintptr_t slot, uintptr_t val) {
-    long ps = sysconf(_SC_PAGESIZE);
-    uintptr_t page = slot & ~((uintptr_t)ps - 1);
-    size_t span = (slot + sizeof(uintptr_t)) - page;
-    if (mprotect((void *)page, span, PROT_READ | PROT_WRITE) != 0) return -errno;
-    __atomic_store_n((uintptr_t *)slot, val, __ATOMIC_SEQ_CST);
-    return 0;
-}
-
-// Walk one loaded library's RELA relocations and repoint JUMP_SLOT/GLOB_DAT entries whose symbol is one of
-// our targets. d_ptr values may be absolute or load-biased depending on the linker; normalise both ways.
-static int guard_hook_one(struct dl_phdr_info *info) {
-    uintptr_t base = (uintptr_t)info->dlpi_addr;
-    const ElfW(Dyn) *dyn = 0;
-    for (int i = 0; i < info->dlpi_phnum; i++)
-        if (info->dlpi_phdr[i].p_type == PT_DYNAMIC)
-            dyn = (const ElfW(Dyn) *)(base + info->dlpi_phdr[i].p_vaddr);
-    if (!dyn) return 0;
-
-    const ElfW(Sym) *symtab = 0; const char *strtab = 0;
-    const ElfW(Rela) *jmprel = 0, *rela = 0; size_t jmprelsz = 0, relasz = 0;
-    for (const ElfW(Dyn) *d = dyn; d->d_tag != DT_NULL; d++) {
-        uintptr_t v = (uintptr_t)d->d_un.d_ptr;
-        uintptr_t abs = (v && v < base) ? base + v : v; // normalise to absolute
-        switch (d->d_tag) {
-            case DT_SYMTAB:   symtab = (const ElfW(Sym) *)abs; break;
-            case DT_STRTAB:   strtab = (const char *)abs; break;
-            case DT_JMPREL:   jmprel = (const ElfW(Rela) *)abs; break;
-            case DT_PLTRELSZ: jmprelsz = d->d_un.d_val; break;
-            case DT_RELA:     rela = (const ElfW(Rela) *)abs; break;
-            case DT_RELASZ:   relasz = d->d_un.d_val; break;
-        }
-    }
-    if (!symtab || !strtab) return 0;
-
-    int hooked = 0;
-    const ElfW(Rela) *tables[2] = { jmprel, rela }; size_t sizes[2] = { jmprelsz, relasz };
-    for (int t = 0; t < 2; t++) {
-        const ElfW(Rela) *r = tables[t]; if (!r) continue;
-        size_t n = sizes[t] / sizeof(ElfW(Rela));
-        for (size_t i = 0; i < n; i++) {
-            unsigned type = ELF64_R_TYPE(r[i].r_info);
-            if (type != R_AARCH64_JUMP_SLOT && type != R_AARCH64_GLOB_DAT) continue;
-            unsigned long si = ELF64_R_SYM(r[i].r_info);
-            const char *name = strtab + symtab[si].st_name;
-            void *shim = guard_shim_for(name);
-            if (!shim) continue;
-            uintptr_t slot = base + r[i].r_offset;
-            if (*(uintptr_t *)slot == (uintptr_t)shim) continue; // already ours
-            if (write_ptr(slot, (uintptr_t)shim) == 0) hooked++;
-        }
-    }
-    return hooked;
-}
-
-static int guard_cb(struct dl_phdr_info *info, size_t size, void *data) {
-    (void)size; (void)data;
-    if (!info->dlpi_name) return 0;
-    for (int i = 0; i < N_GUARD_LIBS; i++) {
-        if (strstr(info->dlpi_name, GUARD_LIBS[i])) {
-            int h = guard_hook_one(info);
-            if (h) LOGI("guard: hooked %d kill-primitive(s) in %s", h, GUARD_LIBS[i]);
-            break;
-        }
-    }
-    return 0;
-}
-
-__attribute__((unused)) static void *guard_thread(void *_unused) {
-    (void)_unused;
-    g_real_kill   = (int (*)(pid_t, int))dlsym(RTLD_DEFAULT, "kill");
-    g_real_tgkill = (int (*)(int, int, int))dlsym(RTLD_DEFAULT, "tgkill");
-    g_real_prctl  = (long (*)(int, unsigned long, unsigned long, unsigned long, unsigned long))dlsym(RTLD_DEFAULT, "prctl");
-    LOGI("guard: watching for protection libs to neutralise their kill primitives");
-    // Protection libs load progressively (NetHTProtect ~7 s, nms/pglarmor/apminsight ~9 s). Re-scan for ~40 s;
-    // the pass is idempotent and also re-applies if a protector restores its own GOT.
-    for (int tick = 0; tick < 400; tick++) {
-        dl_iterate_phdr(guard_cb, 0);
-        if (tick % 30 == 0) LOGI("guard: alive t=%ds", tick/10);
-        usleep(100 * 1000);
-    }
-    return 0;
-}
-
-// Install the anti-kill seccomp filter LATE. At t=0 (emb20) HTProtect saw it during its init and wedged the
-// file-check screen; the game reaches the hall ~10 s in, so we wait for libil2cpp (Unity up) and a short
-// margin, then arm the filter — past HTProtect's init-time seccomp check but before the ~20 s raw-syscall
-// kill that trails the ff_late give-up. The prctl(PR_GET_SECCOMP) GOT shim additionally hides it from any
-// later re-check made through libc.
-__attribute__((unused)) static void *antikill_thread(void *_unused) {
-    (void)_unused;
-    for (int i = 0; i < 3000 && g_il2cpp_base == 0; i++) { dl_iterate_phdr(find_il2cpp_cb, 0); if (g_il2cpp_base) break; usleep(10 * 1000); }
-    usleep(5000 * 1000); // ~5 s after Unity is up => comfortably past HTProtect init, before the kill
-    LOGI("antikill: arming seccomp now (delayed past HTProtect init)");
-    install_antikill_seccomp();
-    return 0;
-}
-
 __attribute__((constructor))
 static void cnr_boot_init(void) {
     LOGI("constructor; pid=%d spawning boot threads", getpid());
     install_crash_reporter();
     pthread_t t;
-#ifdef CNR_MINIMAL
-    LOGI("MINIMAL build: server + sign-in gate only (no seccomp/guard/store/anti-cheat patches)");
-    pthread_create(&t, 0, server_thread, 0);
-    pthread_create(&t, 0, gate_thread, 0);
-#else
-    // Anti-kill cleanup (emb-htC): the NetEase detector libs (libNetHTProtect/libhtpcrash/libnms) are now
-    // replaced by inert hollow stubs in the APK, so there is no native CRC/anti-debug and no native kill to
-    // catch. The seccomp exit-trap (antikill_thread) and the GOT kill-primitive guard (guard_thread) are
-    // therefore redundant and removed from the boot path — they were the "work around it" layer the removal
-    // supersedes. The managed-watchdog defang stays (EARLY_WORD_PATCHES) as a cheap, source-level belt. The two
-    // thread bodies are kept (marked unused) so the mechanism is a one-line re-enable if a device ever shows a
-    // residual kill. Decode chain (libhtp2cppdecode/libhtpseek) is untouched.
+    // No anti-kill threads (emb-htC): the NetEase detector libs (libNetHTProtect/libhtpcrash/libnms) are inert hollow
+    // stubs in the APK, so there is no native CRC/anti-debug and no native kill to catch; the old seccomp/GOT layer is
+    // in git history. The managed-watchdog defang stays (EARLY_WORD_PATCHES) as a cheap belt. The decode chain
+    // (libhtp2cppdecode/libhtpseek) is untouched.
     pthread_create(&t, 0, server_thread, 0);
     pthread_create(&t, 0, patch_thread, 0);
     pthread_create(&t, 0, gate_thread, 0);
-#endif
 }

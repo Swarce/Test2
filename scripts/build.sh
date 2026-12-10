@@ -49,20 +49,27 @@ build() {
     "$PY" -I tools/gen_armor_types.py "$CNR_XAPK" server/Services/Online/Config/Baked/SystemArmorTypes.g.cs
   fi
   dotnet build Cnr.slnx -c "$CONFIG" -nologo -v:q
-  # Verify the native loader's arm64 stub encoding and map selection (host self-tests; no NDK needed). The arm64
-  # libcnrboot.so itself is built by hosts/embedded/native/build-boot.sh with CNR_NDK set.
+  # Verify the native loader's pure rules (host self-tests; no NDK needed): stub encoding and hook-slot slab, AI
+  # helpers, map selection, HTTPS bridge. The arm64 libcnrboot.so itself (and the JNI glue test, which needs the NDK's
+  # jni.h) is built by hosts/embedded/native/build-boot.sh with CNR_NDK set. Each compile is its own command, so a
+  # self-test that fails to compile fails the build (set -e does not stop at the left side of `a && b`).
   if command -v cc >/dev/null 2>&1; then
-    local t; t="$(mktemp -d)"
-    cc hosts/embedded/native/boot_selftest.c -o "$t/boot_selftest" && "$t/boot_selftest"
+    local t n="hosts/embedded/native"; t="$(mktemp -d)"
+    cc -O2 -Wall -Wextra -Werror "$n/boot_selftest.c" -o "$t/boot_selftest"
+    "$t/boot_selftest"
+    cc -O2 -Wall -Wextra -Werror "$n/ai_selftest.c" -o "$t/ai_selftest" -lm
+    "$t/ai_selftest"
     # offline-match map selection: pools, picker, guard, nav-ready marker (mapsel_pure.h / mapsel_apk.h), and on
     # Linux the device handlers of mapsel.c against fake il2cpp objects (process_vm_readv is Linux-only)
-    cc -O2 -Wall -Wextra -Werror hosts/embedded/native/mapsel_selftest.c -o "$t/mapsel_selftest" && "$t/mapsel_selftest" "$t"
-    # the libcnrboot HTTPS bridge rules and request driver over a fake transport (https_pure.h; the JNI glue test
-    # needs the NDK's jni.h and runs in build-boot.sh)
-    cc -O2 -Wall -Wextra -Werror hosts/embedded/native/https_selftest.c -o "$t/https_selftest" && "$t/https_selftest"
+    cc -O2 -Wall -Wextra -Werror "$n/mapsel_selftest.c" -o "$t/mapsel_selftest"
+    "$t/mapsel_selftest" "$t"
+    # the libcnrboot HTTPS bridge rules and request driver over a fake transport (https_pure.h)
+    cc -O2 -Wall -Wextra -Werror "$n/https_selftest.c" -o "$t/https_selftest"
+    "$t/https_selftest"
     if [[ "$(uname -s)" == Linux ]]; then
-      cc -O2 -Wall -Wextra -Werror hosts/embedded/native/mapsel_hosttest.c -o "$t/mapsel_hosttest" &&
-        { "$t/mapsel_hosttest" >"$t/mapsel_hosttest.log" || { cat "$t/mapsel_hosttest.log"; exit 1; }; } && tail -n 1 "$t/mapsel_hosttest.log"
+      cc -O2 -Wall -Wextra -Werror "$n/mapsel_hosttest.c" -o "$t/mapsel_hosttest"
+      "$t/mapsel_hosttest" >"$t/mapsel_hosttest.log" || { cat "$t/mapsel_hosttest.log"; exit 1; }
+      tail -n 1 "$t/mapsel_hosttest.log"
     fi
     rm -rf "$t"
   fi
