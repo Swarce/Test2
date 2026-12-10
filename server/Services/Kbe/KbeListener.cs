@@ -379,10 +379,13 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
     /// <summary>
     /// An online-wave CommonRequest (CommonRegistry): the handler mutates the store and builds the reply; we send its
     /// Before pushes, the onCommonResponse, then its After pushes. A day rollover since the last alias 26 adds a fresh
-    /// onDailyContent first. A handler exception is logged and the kind left unanswered (never a dropped connection).
+    /// onDailyContent first (sent before the handler runs). A handler exception is logged and the kind left unanswered (never a dropped connection).
     /// </summary>
     private async Task HandleOnlineCommon(Conn conn, NetworkStream s, int eid, ulong callId, string method, byte[] body)
     {
+        // The rollover push goes first, before the handler counts anything for the new day, so the reply's own
+        // AddDailyLimitNum on the client lands on top of the fresh counters (not counted twice).
+        await SendDailyRolloverIfNeeded(conn, s, eid);
         CommonReply? reply;
         try { reply = _online.Common.Handle(new CommonCtx(conn.AccountId, _store, _store.Clock, _online.Config, _online.Settings), method, body); }
         catch (Exception e) when (e is FormatException or InvalidOperationException or ArgumentException or KeyNotFoundException or IndexOutOfRangeException or OverflowException)
@@ -391,7 +394,6 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
             return;
         }
         if (reply == null) { Log.Info("kbe", $"<- {method} callId={callId} (declined by its handler; unanswered)"); return; }
-        await SendDailyRolloverIfNeeded(conn, s, eid);
         await SendPushes(conn, s, eid, reply.Before);
         await SendCommonBlob(conn, s, eid, reply.Envelope(callId));
         await SendPushes(conn, s, eid, reply.After);
@@ -401,9 +403,9 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
     /// <summary>An online-wave base method (KbeMethodRegistry): its pushes in order (reply alias first).</summary>
     private async Task HandleOnlineMethod(Conn conn, NetworkStream s, int eid, ushort utype, KbeReader args)
     {
+        await SendDailyRolloverIfNeeded(conn, s, eid);
         var result = _online.Methods.Handle(new KbeMethodCtx(conn.AccountId, eid, _store, _store.Clock, _online.Config, _online.Settings), utype, args);
         if (result == null) return;
-        await SendDailyRolloverIfNeeded(conn, s, eid);
         await SendPushes(conn, s, eid, result.Pushes);
         Log.Info("kbe", $"<- base utype={utype} -> {result.Log} ({result.Pushes.Count} push(es))");
     }

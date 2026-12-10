@@ -32,3 +32,25 @@
   duration; unhandled endpoints are logged as `FALLBACK` / `UNHANDLED` once so they are easy to find.
 - **Patcher refuses rather than guesses**: exact byte matches, verification of every output entry, and a
   report of every change.
+
+## Online features (`server/Services/Online`)
+
+The offline online/avatar system (battle pass, events, cosmetics, homeland, guild, mail, UGC). Everything in it is
+expected behaviour, to be confirmed on a device.
+
+- **State**: one `OnlineState` under `LocalAccount.Online`; each feature's state class lives in its own folder
+  (`Online/<Feature>/<Feature>State.cs`). Every member defaults, so old saves load; `OnlineMigration` brings an
+  account to the current schema at world login. Deep copies are a JSON round trip (source-generated context).
+- **Registration lists are the only shared edits**: a feature step adds one line per handler to
+  `Common/OnlineHandlers.cs` (CommonRequest kinds, base-method utypes, match hooks), `Common/OnlineContributors.cs`
+  (AvatarData / LoginExtraData fields), `Common/LoginPushPlan.cs` (login pushes) or `Common/OnlineMigration.cs`
+  (seeders). Feature folders never edit each other's files.
+- **Replies**: handlers are synchronous and pure over the store (`CommonCtx.Mutate`), return a `CommonReply` with its
+  Before / After pushes, always reply (a refusal rather than silence) and always write a rewards field on success
+  (`CommonCodec.WriteRewards`). Dead kinds are answered by `RefusalTable` (the registry fallback).
+- **Rewards** go through `RewardEngine.Apply` only (mirrors the client's `AddRewardsToUserData`; alias 1 only for
+  grants no reply applies).
+- **Login fields** are emitted only when non-default, so an untouched account keeps its bytes (the always-on additions
+  are listed in the tests).
+- **Game config** comes from the player's own APK at runtime through `GameConfig`; a missing table is empty and every
+  consumer has a fallback. No config data in the repo.
