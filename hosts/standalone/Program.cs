@@ -19,9 +19,10 @@ for (var i = 0; i < args.Length; i++)
         case "--status-interval":
             settings.StatusIntervalSeconds = int.TryParse(Next(), out var sec) && sec > 0 ? sec : throw new ArgumentException("--status-interval needs a positive number of seconds");
             break;
+        case "--game": settings.GameApk = Path.GetFullPath(Next()); break;
         case "--debug": Log.MinLevel = LogLevel.Debug; break;
         case "-h" or "--help":
-            Console.WriteLine("cnr-server [--port 15030] [--kbe-port 20013] [--data DIR] [--status-interval SECONDS] [--debug]");
+            Console.WriteLine("cnr-server [--port 15030] [--kbe-port 20013] [--data DIR] [--game GAME.xapk|.apk] [--status-interval SECONDS] [--debug]");
             return 0;
         default: Console.Error.WriteLine($"unknown argument {args[i]}"); return 2;
     }
@@ -33,6 +34,8 @@ catch (ArgumentException e)
     return 2;
 }
 
+// Game config (online features) from the player's own copy: --game, else CNR_XAPK; read at runtime, never copied.
+settings.GameApk ??= Cnr.Services.Online.Config.ApkLocator.FromEnvironment();
 Log.Open(settings.LogDir);
 AppDomain.CurrentDomain.UnhandledException += (_, e) =>
 {

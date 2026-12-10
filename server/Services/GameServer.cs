@@ -54,12 +54,12 @@ public sealed class GameServer : IAsyncDisposable
         Directory.CreateDirectory(settings.SaveDir);
         Router = new RouterService(settings);
         Accounts = new AccountStore(settings.SaveDir, Clock);
-        // Online/avatar features: settings (optional <data>/online.json over ServerSettings.Online) and the game config.
-        // The config facade has no source yet (every table empty, every consumer on its fallback); the config reader
-        // attaches the player's own APK here.
+        // Online/avatar features: settings (optional <data>/online.json over ServerSettings.Online) and the game config,
+        // read lazily from the player's own APK (or GameConfigDir / GameApk); no source -> every table empty, every
+        // consumer on its fallback.
         settings.Online = OnlineSettingsFile.LoadOrDefault(settings.DataDir, settings.Online);
         Accounts.OnlineSettings = settings.Online;
-        Online = OnlineServices.Create(GameConfig.Empty, settings.Online);
+        Online = OnlineServices.Create(new GameConfig(ApkLocator.Resolve(settings)), settings.Online);
         _kbe = new KbeListener(Accounts, Online);
         Patch = new PatchService(settings.PatchDir);
         AccountHandlers.Register(Api, Accounts);
