@@ -266,7 +266,7 @@ public sealed class ProfileApiHandlers
     }
 
     /// <summary>GetAvatarsShareDataRequest{avatarIds=1, needState=2}: {info, state Idle} for the player and for each named
-    /// bot (friends, guild members), in request order.</summary>
+    /// bot (friends, guild members): the player first, then the bots in request order.</summary>
     public ApiResult GetAvatarsShareData(ApiCall c)
     {
         var ids = Fields.Parse(c, out _).Ids(1);
