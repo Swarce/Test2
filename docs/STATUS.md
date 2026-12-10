@@ -1292,6 +1292,12 @@ catalog, nav bundle and nav marker unchanged. Expected; to be confirmed on a dev
 custom-weapon upgrade/reset mirrored), homeland/fishing/Colee shop, card chest, cosmetic equips and newbie rewards answered. Open:
 fish weight 0 on commit; ArmorReforgeWindow.OnLockBtnClick index error (reforge refused, empty property list); AILogic.RandomJump
 NRE (in progress). Next: read-only official workshop bridge (research running) and removal of Lantern Wishing / Pumpkin Party.
+**embONL1c build** — config split `cnr-b01embONL1c-config.arm64_v8a.apk` (libcnrsrv 610530d7…, libcnrboot 7e459029…) with the
+unchanged `cnr-b01embONL1b-base.apk`. Since embONL1: S3/STORAGE addresses carry the HTTP port (palette/workshop downloads),
+battle-credit coupon packs and client coupon prices, Lantern Wishing / Pumpkin Party removed, RandomJump null guard and its gate
+word only with H_TICK, fish weight handling (junk rows have no weight by design), working armor reforge for system armors
+(61-row client attribute pool), patcher PadOff step + verify. Two reviews (server; loader + patcher): no findings. Tests
+653 / 630 pass / 23 skip. Expected; to be confirmed on a device.
 Fish weight 0 (same log): not a decoding bug. The committed fish was id 2, one of the three junk rows of
 AllHomelandFishAttribute (ids 1-3) that carry no minWeight / maxWeight (fields 8 / 9 absent); the decoder reads both as
 fixed32 floats, as all.fds declares, and the weighted rows decode to their kg ranges. The client prints the weight only
