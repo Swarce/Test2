@@ -12,14 +12,15 @@ public sealed class GateRefused(string reason) : Exception("send gate refused: "
 
 /// <summary>
 /// What a run may send at all (design §4 "filtered by the run's enabled options"). The probe policy allows exactly
-/// the router check, one GetShareFileRank method and Share/Preview GETs.
+/// the router check and the GetShareFileRank method (design §6.1: exactly two requests), and no GET.
 /// </summary>
 public sealed record GatePolicy(
     IReadOnlySet<ApiMethod> Methods, bool SharePreview, bool ShareData, bool ShadowBlobs, bool CreatorIcons,
     int? RouterLanguage, bool UnderscoreSpelling = false)
 {
+    /// <summary>Design §6.1 / D1: the router check and ONE GetShareFileRank page; no GET at all.</summary>
     public static GatePolicy Probe(int? routerLanguage) =>
-        new(new HashSet<ApiMethod> { ApiMethod.GetShareFileRank }, SharePreview: true, ShareData: false,
+        new(new HashSet<ApiMethod> { ApiMethod.GetShareFileRank }, SharePreview: false, ShareData: false,
             ShadowBlobs: false, CreatorIcons: false, routerLanguage);
 
     /// <summary>The full crawl's policy (later slice): A1-A7, A8 with --with-history, G3 with --with-creator-icons.</summary>
@@ -54,7 +55,7 @@ public sealed record QueryShape(
 /// Rules (all must hold):
 /// <list type="bullet">
 /// <item>scheme https (http only where the router reply said Http for that key); host and port exactly the front
-/// literal, or FRONTEND / S3 from an accepted official router reply; canonical URL, no query, fragment,
+/// literal (no override exists), or FRONTEND / S3 from an accepted official router reply; canonical URL, no query, fragment,
 /// percent-escape, backslash, user info, "..", "//" or trailing "/";</item>
 /// <item>POST only for {front}/router/ServerCheck and {FRONTEND}/api/ugc/{M} with M in the policy (A1-A8);
 /// GET only on S3 for Share|Shadow/(Data|Preview)/{TypeName}/{id} and Show/UserFileUserIcon/{id};</item>
@@ -62,7 +63,7 @@ public sealed record QueryShape(
 /// --router-language); an /api body is APIRequest with the token (field 1) ABSENT, field 2 an Any whose type_url
 /// is exactly "type.googleapis.com/riovox.protocol.ugc.client.{M}Request", and an inner message with only that
 /// message's fields, inside their bounds;</item>
-/// <item>every id, systemTag, non-zero subType and paging position comes from an earlier official answer
+/// <item>every id, systemTag, non-zero subType, paging position and magicNumbers echo comes from an earlier official answer
 /// (<see cref="OfficialEvidence"/>);</item>
 /// <item>exactly the fixed header set; GET without a body.</item>
 /// </list>
@@ -82,7 +83,9 @@ public sealed class SendGate
 
     public SendGate(GatePolicy policy, ServerTarget front)
     {
-        if (front.Scheme != "https" || front.PathPrefix.Length != 0) throw new ArgumentException("front must be https without a path");
+        // The front is the literal and nothing else (design §4 row A0, §5.2): there is no override.
+        if (front.Scheme != "https" || front.PathPrefix.Length != 0 || front.Origin != Endpoints.FrontDefault)
+            throw new ArgumentException("the front must be the literal " + Endpoints.FrontDefault);
         Policy = policy; Front = front;
     }
 
@@ -332,12 +335,12 @@ public sealed class SendGate
             case ApiMethod.GetShareFileRank:
             {
                 var t = T(1); SubType(t, 4); Count(6);
-                if (p.TryGetValue(7, out var magic) && magic.Count > 0)
-                    // all.fds has no nextMagicNumbers in GetShareFileRankResponse (V, this pass), so no official answer
-                    // ever hands any out: the tool never sends magicNumbers.
-                    throw new GateRefused("magicNumbers are never sent (no official answer provides them)");
                 string key = $"A1|{(int)t}|{s.GetValueOrDefault(2)}|{s.GetValueOrDefault(3)}|{I(4)}";
                 Position(key, 5);
+                // magicNumbers (7) echo exactly the nextMagicNumbers (GetShareFileRankResponse field 3, V all.fds) of the
+                // answer that handed out this cursor for this list; none on page 1 (V, the client's <LoadRankData>b__1).
+                if (!Evidence.MagicMatches(key, I(5), p.GetValueOrDefault(7) ?? []))
+                    throw new GateRefused($"{m} magicNumbers are not exactly the previous page's nextMagicNumbers for this list");
                 return new(m, key, PositionKind.Cursor, I(5), I(6), t, []);
             }
             case ApiMethod.GetShareFileBySystemTags:

@@ -28,8 +28,8 @@ internal sealed class FakeOfficial : IHttpSender
         return Task.FromResult(r);
     }
 
-    public static Func<OutboundRequest, RawHttpResponse> Throws(FailureKind kind) =>
-        _ => throw new TransportFailure(kind, $"synthetic {kind} failure");
+    public static Func<OutboundRequest, RawHttpResponse> Throws(FailureKind kind, string? message = null) =>
+        _ => throw new TransportFailure(kind, message ?? $"synthetic {kind} failure");
 }
 
 /// <summary>A gate with an accepted synthetic router answer, fed only through the gated transport + fake.</summary>

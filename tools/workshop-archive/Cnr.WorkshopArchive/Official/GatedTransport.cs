@@ -115,18 +115,29 @@ public sealed class RateLimiter
 /// The real sender (design §7): HttpClient over SocketsHttpHandler, HTTP/1.1, no redirects, no cookies, no automatic
 /// decompression (Data must stay byte-exact gzip), 15 s connect timeout, 2 connections per server, the OS's default
 /// certificate validation (no custom callback, and there is no --insecure option), the system proxy respected.
-/// Its connect step resolves names itself and refuses a target whose addresses are not all public. The only
-/// <see cref="HttpClient"/> user in the repository.
+/// The target's addresses must all be public after the tool's own DNS resolution (design §5.2): on a direct
+/// connection the connect step checks the addresses it connects to; whenever a proxy may be used, the target name
+/// is resolved and checked before the request is handed to HttpClient (behind a proxy the connect step only sees the
+/// proxy). The only <see cref="HttpClient"/> user in the repository.
 /// </summary>
 public sealed class HttpClientSender : IHttpSender, IDisposable
 {
     private readonly HttpClient _client;
+    private readonly bool _useProxy;
+    private readonly Func<string, CancellationToken, Task<IPAddress[]>> _resolve;
 
     /// <param name="connect">Tests inject an in-memory connection here (never a socket).</param>
     /// <param name="useProxy">The system proxy is respected; tests turn it off so the in-memory peer sees origin-form.</param>
-    public HttpClientSender(Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connect = null, bool useProxy = true)
+    /// <param name="proxy">Tests set an explicit proxy; null means the system proxy.</param>
+    /// <param name="resolve">Tests inject a synthetic resolver for the target check; null means the OS resolver.</param>
+    public HttpClientSender(Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connect = null, bool useProxy = true,
+        IWebProxy? proxy = null, Func<string, CancellationToken, Task<IPAddress[]>>? resolve = null)
     {
-        _client = new HttpClient(CreateHandler(connect, useProxy), disposeHandler: true)
+        _useProxy = useProxy;
+        _resolve = resolve ?? ((h, ct) => Dns.GetHostAddressesAsync(h, ct));
+        var handler = CreateHandler(connect, useProxy);
+        if (proxy != null) handler.Proxy = proxy;
+        _client = new HttpClient(handler, disposeHandler: true)
         {
             Timeout = Timeout.InfiniteTimeSpan,
             DefaultRequestVersion = HttpVersion.Version11,
@@ -150,7 +161,8 @@ public sealed class HttpClientSender : IHttpSender, IDisposable
     };
 
     /// <summary>Resolve and connect; a direct connection to the target (not a proxy hop) is refused unless every
-    /// resolved address is public (design §5.2 "after the tool's own DNS resolution").</summary>
+    /// resolved address is public (design §5.2 "after the tool's own DNS resolution"). A proxy hop is not checked
+    /// here: <see cref="SendAsync"/> has already checked the target itself before any proxied request.</summary>
     public static async ValueTask<Stream> PublicOnlyConnectAsync(SocketsHttpConnectionContext ctx, CancellationToken ct)
     {
         string host = ctx.DnsEndPoint.Host;
@@ -187,6 +199,7 @@ public sealed class HttpClientSender : IHttpSender, IDisposable
             Version = HttpVersion.Version11,
             VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
         };
+        if (_useProxy) await CheckTargetIsPublicAsync(msg.RequestUri!.IdnHost, cts.Token, ct, timeout).ConfigureAwait(false);
         if (r.Body != null) msg.Content = new ByteArrayContent(r.Body);
         foreach (var (k, v) in r.Headers)
         {
@@ -217,6 +230,36 @@ public sealed class HttpClientSender : IHttpSender, IDisposable
             }
             throw new TransportFailure(FailureKind.Other, "request failed: " + e.Message, e);
         }
+        catch (IOException e)
+        {
+            // the connection dropped while the body was read (HttpIOException is an IOException, not an
+            // HttpRequestException)
+            throw new TransportFailure(FailureKind.Connect, "connection lost while reading the answer: " + e.Message, e);
+        }
+        catch (Exception e) when (e is not (TransportFailure or OperationCanceledException))
+        {
+            throw new TransportFailure(FailureKind.Other, "request failed: " + e.Message, e);
+        }
+    }
+
+    /// <summary>Design §5.2: the target must resolve to public addresses only, also when a proxy carries the request
+    /// (the proxy would otherwise resolve a router-supplied name to the player's LAN without any local check).</summary>
+    private async Task CheckTargetIsPublicAsync(string host, CancellationToken linked, CancellationToken outer, TimeSpan timeout)
+    {
+        IPAddress[] addrs;
+        if (IPAddress.TryParse(host.Trim('[', ']'), out var lit)) addrs = [lit];
+        else
+        {
+            try { addrs = await _resolve(host, linked).ConfigureAwait(false); }
+            catch (SocketException e) { throw new TransportFailure(FailureKind.Dns, $"DNS lookup of {host} failed: {e.SocketErrorCode}", e); }
+            catch (OperationCanceledException e) when (!outer.IsCancellationRequested)
+            {
+                throw new TransportFailure(FailureKind.Timeout, $"no DNS answer within {timeout.TotalSeconds:0} s", e);
+            }
+        }
+        if (addrs.Length == 0) throw new TransportFailure(FailureKind.Dns, $"DNS lookup of {host} returned nothing");
+        if (addrs.Any(a => !HostPolicy.IsPublic(a)))
+            throw new TransportFailure(FailureKind.Refused, $"{host} resolves to a non-public address; refused");
     }
 
     private static async Task<byte[]> ReadCappedAsync(HttpResponseMessage resp, int max, CancellationToken ct)

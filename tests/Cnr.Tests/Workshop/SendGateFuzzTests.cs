@@ -185,6 +185,25 @@ public sealed class SendGateFuzzTests
         {
             var p = new ProtoWriter(); p.Varint((ulong)rnd.NextInt64(1, long.MaxValue)); fields.Add((7, 2, 0, p.ToArray())); return true;
         }) : null),
+        new("inner-magic-change", (rnd, r) => MethodOf(r) == ApiMethod.GetShareFileRank && IsApi(r) ? MutateInner(r, fields =>
+        {
+            // a page that echoes nextMagicNumbers: change, drop, extend, reorder or replace them with a stale value
+            int k = fields.FindIndex(x => x.Field == 7);
+            if (k < 0) return false;
+            var vals = new List<ulong>(); var pr = new ProtoReader(fields[k].Bytes!); while (!pr.End) vals.Add(pr.Varint());
+            switch (rnd.Next(5))
+            {
+                case 0: { int i = rnd.Next(vals.Count); vals[i] ^= (ulong)rnd.NextInt64(1, long.MaxValue); break; }
+                case 1: vals.RemoveAt(rnd.Next(vals.Count)); break;
+                case 2: vals.Insert(rnd.Next(vals.Count + 1), (ulong)rnd.NextInt64(0, long.MaxValue)); break;
+                case 3: if (vals.Count < 2 || vals[0] == vals[^1]) return false; vals.Reverse(); break;
+                default: vals = [36]; break; // stale / invented
+            }
+            if (vals.Count == 0) { fields.RemoveAt(k); return true; }
+            var p = new ProtoWriter(); foreach (var v in vals) p.Varint(v);
+            fields[k] = (7, 2, 0, p.ToArray());
+            return true;
+        }) : null),
         new("inner-ids", (rnd, r) => MethodOf(r) is ApiMethod.GetShareFile or ApiMethod.GetUserInfoByIds && IsApi(r) ? MutateInner(r, fields =>
         {
             var ids = Enumerable.Range(0, rnd.Next(0, 3) == 0 ? 0 : rnd.Next(1, 40)).Select(_ => (ulong)rnd.NextInt64(10_000_000, long.MaxValue)).ToArray();

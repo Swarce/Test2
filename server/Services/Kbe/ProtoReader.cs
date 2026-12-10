@@ -47,7 +47,7 @@ public sealed class ProtoReader
     public byte[] Bytes()
     {
         long len = (long)Varint();
-        if (len < 0 || _p + len > _end) throw new FormatException("protobuf length-delimited truncated");
+        if (len < 0 || len > _end - _p) throw new FormatException("protobuf length-delimited truncated"); // no _p + len: it can wrap
         var r = new byte[len];
         Array.Copy(_b, _p, r, 0, (int)len);
         _p += (int)len;
@@ -75,7 +75,7 @@ public sealed class ProtoReader
             case 2:                                                   // length-delimited
             {
                 long len = (long)Varint();
-                if (len < 0 || _p + len > _end) throw new FormatException("protobuf skip length out of range");
+                if (len < 0 || len > _end - _p) throw new FormatException("protobuf skip length out of range");
                 _p += (int)len;
                 break;
             }

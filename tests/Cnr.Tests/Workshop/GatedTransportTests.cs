@@ -67,7 +67,7 @@ public sealed class GatedTransportTests
         var reply = RouterReplyBytes(1, Group(0, "1", "product", DefaultServers(frontendProto: 1, s3Proto: 1)));
         var peer = new InMemoryHttpPeer();
         using var sender = new HttpClientSender(peer.Connect, useProxy: false);
-        var gate = new SendGate(GatePolicy.Probe(null), Front);
+        var gate = new SendGate(GatePolicy.Crawl(null, false, false), Front);
         gate.AcceptRouter(Cnr.WorkshopArchive.Official.RouterReply.Parse(reply));
         var transport = new GatedTransport(gate, sender, new RateLimiter(() => DateTimeOffset.UnixEpoch, (_, _) => Task.CompletedTask));
 
@@ -139,6 +139,76 @@ public sealed class GatedTransportTests
         Assert.Equal(FailureKind.Refused, ex.Kind);
     }
 
+    [Fact]
+    public async Task A_connection_cut_in_the_middle_of_the_body_is_a_transport_failure()
+    {
+        var reply = RouterReplyBytes(1, Group(0, "1", "product", DefaultServers(frontendProto: 1, s3Proto: 1)));
+        var peer = new InMemoryHttpPeer { CutBodyAfter = 10 };
+        using var sender = new HttpClientSender(peer.Connect, useProxy: false);
+        var gate = new SendGate(GatePolicy.Probe(null), Front);
+        gate.AcceptRouter(Cnr.WorkshopArchive.Official.RouterReply.Parse(reply));
+        var transport = new GatedTransport(gate, sender, new RateLimiter(() => DateTimeOffset.UnixEpoch, (_, _) => Task.CompletedTask));
+        peer.Respond = _ => (200, DefaultRankAnswer(), null); // Content-Length says the full size, 10 bytes arrive
+        var ex = await Assert.ThrowsAsync<TransportFailure>(() => transport.SendAsync(
+            OfficialRequests.GetShareFileRank(gate.Targets!.Frontend, UserFileType.Weapon, RankType.Hot, SubRankType.All, 0, 0, 12), CancellationToken.None));
+        Assert.Equal(FailureKind.Connect, ex.Kind);
+        Assert.Single(peer.Requests);
+    }
+
+    /// <summary>Design §5.2 behind a proxy: the connect step only sees the proxy, so the sender resolves the target
+    /// itself first. Synthetic resolver and an explicit synthetic proxy; the connect callback never opens a socket.</summary>
+    [Theory]
+    [InlineData("10.0.0.5", false)]
+    [InlineData("192.168.1.20", false)]
+    [InlineData("127.0.0.1", false)]
+    [InlineData("8.8.8.8", true)]
+    public async Task Behind_a_proxy_the_target_must_still_resolve_to_public_addresses(string targetAddress, bool reachesProxy)
+    {
+        var connects = new List<string>();
+        var resolved = new List<string>();
+        using var sender = new HttpClientSender(
+            (ctx, _) =>
+            {
+                lock (connects) connects.Add($"{ctx.DnsEndPoint.Host}:{ctx.DnsEndPoint.Port}");
+                throw new TransportFailure(FailureKind.Connect, "synthetic: no sockets in tests");
+            },
+            useProxy: true, proxy: new WebProxy("http://proxy.synthetic.example:3128"),
+            resolve: (host, _) =>
+            {
+                lock (resolved) resolved.Add(host);
+                return Task.FromResult(host == FrontendHost ? new[] { IPAddress.Parse(targetAddress) } : [IPAddress.Parse("8.8.4.4")]);
+            });
+        var gate = new SendGate(GatePolicy.Probe(null), Front);
+        gate.AcceptRouter(DefaultRouter());
+        var transport = new GatedTransport(gate, sender, new RateLimiter(() => DateTimeOffset.UnixEpoch, (_, _) => Task.CompletedTask));
+        var ex = await Assert.ThrowsAsync<TransportFailure>(() => transport.SendAsync(
+            OfficialRequests.GetShareFileRank(gate.Targets!.Frontend, UserFileType.Weapon, RankType.Hot, SubRankType.All, 0, 0, 12), CancellationToken.None));
+        Assert.Contains(FrontendHost, resolved);
+        if (reachesProxy)
+        {
+            Assert.Equal(FailureKind.Connect, ex.Kind);
+            Assert.Equal(["proxy.synthetic.example:3128"], connects.Distinct());
+        }
+        else
+        {
+            Assert.Equal(FailureKind.Refused, ex.Kind);
+            Assert.Empty(connects); // nothing went to the proxy
+        }
+    }
+
+    [Fact]
+    public async Task Behind_a_proxy_a_failed_target_lookup_is_a_dns_failure()
+    {
+        int connects = 0;
+        using var sender = new HttpClientSender((_, _) => { Interlocked.Increment(ref connects); throw new TransportFailure(FailureKind.Connect, "synthetic"); },
+            useProxy: true, proxy: new WebProxy("http://proxy.synthetic.example:3128"),
+            resolve: (_, _) => Task.FromException<IPAddress[]>(new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.HostNotFound)));
+        var ex = await Assert.ThrowsAsync<TransportFailure>(() => sender.SendAsync(OfficialRequests.ServerCheck(Front, null),
+            TimeSpan.FromSeconds(5), 1024, CancellationToken.None));
+        Assert.Equal(FailureKind.Dns, ex.Kind);
+        Assert.Equal(0, connects);
+    }
+
     [Theory]
     [InlineData("8.8.8.8", true)]
     [InlineData("15.197.178.44", true)]
@@ -181,6 +251,8 @@ public sealed class GatedTransportTests
         public List<string> Connections { get; } = new();
         public Func<Seen, (int Status, byte[] Body, string? Location)> Respond { get; set; } = _ => (200, [], null);
         public string ExtraHeaders { get; set; } = "";
+        /// <summary>When set, only this many body bytes are sent and then the connection is closed.</summary>
+        public int? CutBodyAfter { get; set; }
 
         public ValueTask<Stream> Connect(SocketsHttpConnectionContext ctx, CancellationToken ct)
         {
@@ -225,6 +297,12 @@ public sealed class GatedTransportTests
                     if (loc != null) sb.Append($"Location: {loc}\r\n");
                     sb.Append("\r\n");
                     await s.WriteAsync(Encoding.ASCII.GetBytes(sb.ToString()));
+                    if (CutBodyAfter is int cut && cut < rb.Length)
+                    {
+                        await s.WriteAsync(rb.AsMemory(0, cut));
+                        s.Dispose(); // the peer drops the connection in the middle of the body
+                        return;
+                    }
                     await s.WriteAsync(rb);
                 }
             }

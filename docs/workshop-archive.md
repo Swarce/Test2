@@ -14,15 +14,17 @@ is blocked from our build machines.
 
 ## What the probe does
 
-It sends **at most three requests**, in this order, and stops at the first problem:
+It sends **at most two requests**, in this order, and stops at the first problem:
 
 1. `POST https://cnrfps-ga.jdgames.us:15030/router/ServerCheck` — the same "which servers are there?" question
    the game asks when it starts. The body holds two constants only: the platform `GOOGLEPLAY` and the game version
    `v18.6.0` (21 bytes). The answer names the workshop service (`FRONTEND`) and the file server (`S3`).
 2. `POST {FRONTEND}/api/ugc/GetShareFileRank` — the first page of the **Weapon / Hot** list, 12 items, exactly as
    the game's workshop tab asks for it, but **with no login token at all**.
-3. Only if step 2 answers with items: `GET {S3}/Share/Preview/UserFileWeapon/{id}` — the preview picture of the
-   first listed weapon, to prove that downloads work. It is saved in the output folder.
+
+Nothing else: the probe downloads no file (no preview picture, no creation). Whether downloads from `S3` work is
+expected (they need no login in the game; expected; to be confirmed) and is tested by the full archive run.
+The router address is fixed in the tool; there is no option to change it.
 
 Run `--dry-run` first if you want to see every request, header and body byte before anything is sent.
 
@@ -75,10 +77,13 @@ say what happened in plain words.
 | `--out <folder>` | output folder (default `workshop-work`) |
 | `--router-language <1-13>` | only if a probe said ROUTER_FAILED with `Param_Error`: also send this language number (1 = English) in the router check |
 | `--reprobe` | probe again within 24 hours of a REJECTED or ACCEPTED_EMPTY result (the tool waits 24 hours by default, so nobody hammers the server by accident) |
-| `--front <url>` | use another router address (https and a public host only); normally not needed |
 
 There is deliberately no option to skip certificate checks: if a company or school proxy breaks the encrypted
 connection, the result is UNREACHABLE.
+
+If your PC uses a proxy (the system proxy setting), the tool uses it too. It still looks up the official server
+names itself first and refuses to send if a name points into a private network; if your PC cannot look up names
+without the proxy, the result is UNREACHABLE.
 
 ## The results
 
@@ -105,10 +110,12 @@ Send **only `workshop-work/probe-decision.json`** to the project (attach it to a
 It holds **no personal data**: no IP address, no PC or user name, no account and no token. It contains the tool
 version, the time, the router's answer code, the server group names and the official FRONTEND and S3 addresses,
 for each request its URL, size, a hash of the tool's own constant body and the HTTP status, the decision, how many
-items the list held, which fields the items carried, and whether the preview download worked.
+items the list held and which fields the items carried. If a request failed, only the kind of failure is written
+(for example `Dns` or `Connect`), never the error text, which could name your proxy or network; the full text is
+shown on the screen only.
 
-**Keep the other files to yourself**: `router_reply.bin`, `probe_reply.bin` and `preview_<id>.png` are raw answers
-of the official server and another player's picture. They are only for you; the project does not want or host
+**Keep the other files to yourself**: `router_reply.bin` and `probe_reply.bin` are raw answers of the official
+server. They are only for you; the project does not want or host
 them, and they must not be committed anywhere.
 
 ## Timeline

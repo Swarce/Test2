@@ -10,8 +10,8 @@ namespace Cnr.Tests.Workshop;
 
 /// <summary>
 /// Design §17.4: every row of the §6.2 decision table from synthetic fake answers. Each checks the decision, the
-/// exit code, the JSON, the number of requests that reached the fake, and that no output holds the test machine's
-/// host name, user name or home path. Fakes only: no request leaves the test.
+/// exit code, the JSON, that exactly two requests (or one, when the router fails) reached the fake, and that no
+/// output holds the test machine's host name, user name or home path. Fakes only: no request leaves the test.
 /// </summary>
 public sealed class ProbeDecisionTests : IDisposable
 {
@@ -28,7 +28,7 @@ public sealed class ProbeDecisionTests : IDisposable
         var fake = new FakeOfficial();
         setup?.Invoke(fake);
         var sw = new StringWriter();
-        var opts = new ProbeOptions(_dir, Front, lang, reprobe, dryRun);
+        var opts = new ProbeOptions(_dir, lang, reprobe, dryRun);
         var outcome = await new ProbeRunner(opts, fake, () => now ?? Today, sw, (_, _) => Task.CompletedTask).RunAsync(CancellationToken.None);
         JsonElement? json = null;
         var path = Path.Combine(_dir, ProbeRunner.DecisionFile);
@@ -46,6 +46,10 @@ public sealed class ProbeDecisionTests : IDisposable
             if (!string.IsNullOrEmpty(s) && s.Length >= 3) Assert.DoesNotContain(s, text, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>A synthetic proxy name as .NET puts it into a proxy failure message (it stands for the player's
+    /// network, e.g. their employer's proxy).</summary>
+    private const string ProxyName = "proxy.employer-corp.example";
+
     private static RawHttpResponse Ok(byte[] b) => new(200, b);
 
     private void AssertDecision(Run r, Decision d, int exit, int requests)
@@ -58,7 +62,9 @@ public sealed class ProbeDecisionTests : IDisposable
         Assert.Equal(d.ToString(), j.GetProperty("decision").GetString());
         Assert.Equal(exit, j.GetProperty("exitCode").GetInt32());
         Assert.Equal("cnr-workshop-probe", j.GetProperty("format").GetString());
-        Assert.Equal(Math.Min(requests, 3), j.GetProperty("requests").GetArrayLength());
+        Assert.InRange(requests, 1, 2); // design §6.1: exactly two requests, or one when the router fails
+        Assert.Equal(requests, j.GetProperty("requests").GetArrayLength());
+        Assert.All(r.Fake.Requests, q => Assert.Equal("POST", q.Verb)); // the probe makes no GET
         Assert.Contains($"RESULT: {d}", r.Console);
         // every request that reached the fake was a gate-allowed one, and the router check went first
         Assert.EndsWith(Endpoints.RouterPath, r.Fake.Requests[0].Url);
@@ -72,40 +78,34 @@ public sealed class ProbeDecisionTests : IDisposable
     }
 
     [Fact]
-    public async Task Accepted_downloads_one_preview_and_writes_the_decision()
+    public async Task Accepted_sends_exactly_two_requests_and_writes_the_decision()
     {
         var r = await Probe();
-        AssertDecision(r, Decision.ACCEPTED, 0, 3);
+        AssertDecision(r, Decision.ACCEPTED, 0, 2);
         var j = r.Json!.Value;
         Assert.Equal(3, j.GetProperty("probe").GetProperty("filesOnPage1").GetInt32());
         Assert.Equal("1001", j.GetProperty("probe").GetProperty("firstWeaponShareId").GetString());
+        Assert.Equal(36, j.GetProperty("probe").GetProperty("nextCursorId").GetInt32());
+        Assert.Equal(DefaultMagic.Length, j.GetProperty("probe").GetProperty("nextMagicNumbersCount").GetInt32());
         Assert.Equal("https://frontend.example:8443", j.GetProperty("router").GetProperty("frontend").GetString());
         Assert.Equal("https://s3.example/ugc/", j.GetProperty("router").GetProperty("s3").GetString());
-        var dl = j.GetProperty("download");
-        Assert.Equal(200, dl.GetProperty("httpStatus").GetInt32());
-        Assert.Equal("png", dl.GetProperty("kind").GetString());
-        Assert.True(dl.GetProperty("previewMd5Match").GetBoolean());
-        Assert.Equal("GET", r.Fake.Requests[2].Verb);
-        Assert.Equal("https://s3.example/ugc/Share/Preview/UserFileWeapon/1001", r.Fake.Requests[2].Url);
-        Assert.Null(r.Fake.Requests[2].Body);
-        Assert.Equal(PreviewBytes(1001), File.ReadAllBytes(Path.Combine(_dir, "preview_1001.png")));
+        Assert.False(j.TryGetProperty("download", out _));
+        Assert.Empty(Directory.GetFiles(_dir, "preview_*"));
         // the JSON holds no creation names, creator names or raw replies
         string text = j.GetRawText();
         Assert.DoesNotContain("Synthetic", text);
         // fields of the list items are recorded (O2: does the list carry property / config / creator?)
         Assert.Contains(2, j.GetProperty("probe").GetProperty("shareFileDataFieldsSeen").EnumerateArray().Select(e => e.GetInt32()));
+        Assert.Contains("Requests sent: 2.", r.Console);
     }
 
     [Fact]
-    public async Task Accepted_with_a_failed_preview_stays_accepted()
+    public async Task The_probe_page_carries_no_magicNumbers()
     {
-        var r = await Probe(f => f.Blob = _ => new RawHttpResponse(404, []));
-        AssertDecision(r, Decision.ACCEPTED, 0, 3);
-        Assert.Equal(404, r.Json!.Value.GetProperty("download").GetProperty("httpStatus").GetInt32());
-        Assert.False(File.Exists(Path.Combine(_dir, "preview_1001.png")));
-        var r2 = await Probe(f => f.Blob = FakeOfficial.Throws(FailureKind.Timeout), reprobe: true);
-        AssertDecision(r2, Decision.ACCEPTED, 0, 3);
-        Assert.Contains("Timeout", r2.Json!.Value.GetProperty("download").GetProperty("error").GetString());
+        var r = await Probe();
+        var inner = SendGateFuzzTests.DecodeApi(r.Fake.Requests[1].Body!).Inner;
+        Assert.DoesNotContain(inner, b => b == 0x3A); // field 7 tag
+        Assert.Equal(new byte[] { 0x08, 0x01, 0x10, 0x01, 0x30, 0x0C }, inner);
     }
 
     [Theory]
@@ -161,7 +161,7 @@ public sealed class ProbeDecisionTests : IDisposable
     public async Task Router_language_option_is_sent_only_when_chosen()
     {
         var r = await Probe(lang: 1);
-        AssertDecision(r, Decision.ACCEPTED, 0, 3);
+        AssertDecision(r, Decision.ACCEPTED, 0, 2);
         Assert.Equal(new byte[] { 0x08, 0x01 }, r.Fake.Requests[0].Body![..2]);
         var plain = await Probe(reprobe: true);
         Assert.Equal(0x12, plain.Fake.Requests[0].Body![0]);
@@ -255,6 +255,53 @@ public sealed class ProbeDecisionTests : IDisposable
     }
 
     [Fact]
+    public async Task A_non_utf8_type_url_is_rejected_other_not_a_crash()
+    {
+        // APIResponse{1 errorCode 1, 2 Any{1 type_url = 0xFF}}: invalid UTF-8
+        var r = await Probe(f => f.Api = _ => Ok([0x08, 0x01, 0x12, 0x03, 0x0a, 0x01, 0xff]));
+        AssertDecision(r, Decision.REJECTED_OTHER, 14, 2);
+        var r2 = await Probe(f => f.Api = _ => Ok([0x12, 0x03, 0x0a, 0x01, 0xff]), reprobe: true);
+        AssertDecision(r2, Decision.REJECTED_OTHER, 14, 2);
+        Assert.Contains("not an APIResponse", r2.Outcome.Detail);
+    }
+
+    [Fact]
+    public async Task A_huge_length_prefix_is_rejected_not_a_crash()
+    {
+        // field 2 (LEN) with a length varint near long.MaxValue: must not wrap past the bounds check
+        byte[] huge = [0x12, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0x00];
+        var r = await Probe(f => f.Api = _ => Ok(huge));
+        AssertDecision(r, Decision.REJECTED_OTHER, 14, 2);
+        // inside the GetShareFileRankResponse too
+        var page = new byte[] { 0x12, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F };
+        var r2 = await Probe(f => f.Api = _ => Ok(ApiResponse(1, Endpoints.ResponseTypeUrl(ApiMethod.GetShareFileRank), page)), reprobe: true);
+        AssertDecision(r2, Decision.REJECTED_OTHER, 14, 2);
+        // and in the router answer
+        var r3 = await Probe(f => f.Router = _ => Ok(huge), reprobe: true);
+        AssertDecision(r3, Decision.ROUTER_FAILED, 11, 1);
+    }
+
+    [Theory]
+    [InlineData(FailureKind.Other, "request failed: The proxy tunnel request to proxy 'http://" + ProxyName + ":8080/' failed with status code '407'.")]
+    [InlineData(FailureKind.Dns, "DNS lookup of " + ProxyName + " failed: HostNotFound")]
+    [InlineData(FailureKind.Connect, "connection lost while reading the answer: proxy " + ProxyName + " closed the connection")]
+    public async Task Transport_failure_text_stays_out_of_the_decision_file(FailureKind kind, string message)
+    {
+        var r = await Probe(f => f.Router = FakeOfficial.Throws(kind, message));
+        AssertDecision(r, Decision.UNREACHABLE, 12, 1);
+        string json = File.ReadAllText(Path.Combine(_dir, ProbeRunner.DecisionFile));
+        Assert.DoesNotContain(ProxyName, json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("employer", json, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(kind + ": " + ProbeRunner.FailureText(kind), r.Json!.Value.GetProperty("requests")[0].GetProperty("error").GetString());
+        Assert.Contains(message, r.Console); // the player still sees the full reason on the screen
+
+        var r2 = await Probe(f => f.Api = FakeOfficial.Throws(kind, message), reprobe: true);
+        AssertDecision(r2, Decision.UNREACHABLE, 12, 2);
+        Assert.DoesNotContain(ProxyName, File.ReadAllText(Path.Combine(_dir, ProbeRunner.DecisionFile)), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(message, r2.Console);
+    }
+
+    [Fact]
     public async Task Accepted_empty()
     {
         var r = await Probe(f => f.Api = _ => Ok(RankAnswer(0)));
@@ -300,7 +347,8 @@ public sealed class ProbeDecisionTests : IDisposable
         Assert.Contains("POST https://cnrfps-ga.jdgames.us:15030/router/ServerCheck", r.Console);
         Assert.Contains("12 0a 47 4f 4f 47 4c 45 50 4c 41 59 1a 07 76 31 38 2e 36 2e 30", r.Console);
         Assert.Contains("POST {FRONTEND}/api/ugc/GetShareFileRank", r.Console);
-        Assert.Contains("GET {S3}Share/Preview/UserFileWeapon/", r.Console);
+        Assert.DoesNotContain("GET ", r.Console);
+        Assert.DoesNotContain("[3]", r.Console);
         Assert.Contains("token: ABSENT", r.Console);
         Assert.Contains("send gate: allowed", r.Console);
     }
@@ -313,10 +361,10 @@ public sealed class ProbeDecisionTests : IDisposable
         Assert.Equal("x", o!.OutDir);
         Assert.Equal(1, o.RouterLanguage);
         Assert.True(o.Reprobe && o.DryRun);
-        Assert.Equal("cnrfps-ga.jdgames.us", o.Front.Host);
-        Assert.Equal(15030, o.Front.Port);
+        Assert.DoesNotContain("--front", Cli.Usage);
         foreach (var bad in new[] { new[] { "probe", "--router-language", "0" }, ["probe", "--router-language", "14"],
                      ["probe", "--front", "http://x.example"], ["probe", "--front", "https://10.0.0.1"], ["probe", "--token", "x"],
+                     ["probe", "--front", "https://cnrfps-ga.jdgames.us:15030"], ["probe", "--front", "https://public.example:443"],
                      ["login"], ["run"], ["probe", "--insecure"] })
         {
             Assert.False(Cli.TryParse(bad, sw, out _, out int code), string.Join(' ', bad));
@@ -342,7 +390,7 @@ public sealed class ProbeDecisionTests : IDisposable
     {
         var r = await Probe();
         var names = r.Json!.Value.EnumerateObject().Select(p => p.Name).ToArray();
-        Assert.Equal(new[] { "format", "formatVersion", "tool", "utc", "note", "decision", "exitCode", "detail", "router", "requests", "probe", "download" }, names);
+        Assert.Equal(new[] { "format", "formatVersion", "tool", "utc", "note", "decision", "exitCode", "detail", "router", "requests", "probe" }, names);
         Assert.Equal("2026-12-10T12:00:00Z", r.Json.Value.GetProperty("utc").GetString());
         // request bodies are recorded by length and hash only
         var allowed = new HashSet<string> { "label", "verb", "url", "bodyLength", "bodySha256", "httpStatus", "responseLength", "apiErrorCode", "error" };

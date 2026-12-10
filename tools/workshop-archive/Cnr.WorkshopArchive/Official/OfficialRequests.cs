@@ -45,14 +45,17 @@ public static class OfficialRequests
         return new("POST", frontend.Origin + Endpoints.ApiPathPrefix + m.ToString(), Headers(true), req.ToArray(), label);
     }
 
-    /// <summary>A1: GetShareFileRank{1 userfile, 2 rank, 3 subRank, 4 subType, 5 cursorId, 6 count}. magicNumbers (7)
-    /// are never written: no official answer hands any out (all.fds, V).</summary>
+    /// <summary>A1: GetShareFileRank{1 userfile, 2 rank, 3 subRank, 4 subType, 5 cursorId, 6 count, 7 magicNumbers
+    /// packed}. <paramref name="magicNumbers"/> is empty on page 1 and on a later page exactly the previous answer's
+    /// nextMagicNumbers (GetShareFileRankResponse field 3, V all.fds; V the client echoes them, &lt;LoadRankData&gt;b__1).
+    /// The gate checks the echo against what the official answer handed out.</summary>
     public static OutboundRequest GetShareFileRank(ServerTarget frontend, UserFileType type, RankType rank,
-        SubRankType subRank, int subType, int cursorId, int count)
+        SubRankType subRank, int subType, int cursorId, int count, IReadOnlyList<ulong>? magicNumbers = null)
     {
         var w = new ProtoWriter();
         w.OptVarint(1, (ulong)type); w.OptVarint(2, (ulong)rank); w.OptVarint(3, (ulong)subRank);
         w.OptInt32(4, subType); w.OptInt32(5, cursorId); w.OptInt32(6, count);
+        StrictProto.PackedUInt64(w, 7, magicNumbers ?? []);
         return Api(frontend, ApiMethod.GetShareFileRank, w, $"A1 GetShareFileRank {type}/{rank} cursor {cursorId}");
     }
 

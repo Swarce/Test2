@@ -6,11 +6,13 @@ using Cnr.WorkshopArchive.Official;
 
 namespace Cnr.WorkshopArchive.Probe;
 
-/// <summary>Options of the <c>probe</c> command.</summary>
-public sealed record ProbeOptions(string OutDir, ServerTarget Front, int? RouterLanguage, bool Reprobe, bool DryRun);
+/// <summary>Options of the <c>probe</c> command. There is no front option: the front is the literal
+/// <see cref="Endpoints.FrontDefault"/> (design §4 row A0).</summary>
+public sealed record ProbeOptions(string OutDir, int? RouterLanguage, bool Reprobe, bool DryRun);
 
 /// <summary>One request as recorded in probe-decision.json (no user data: official URLs, sizes, hashes of our own
-/// constant bodies, statuses).</summary>
+/// constant bodies, statuses, and for a transport failure only its kind with a fixed text; the full message, which
+/// can name the player's proxy, goes to the console only).</summary>
 public sealed class RequestRecord
 {
     public string Label = "", Verb = "", Url = "";
@@ -30,29 +32,17 @@ public sealed class ProbeOutcome
     public RouterResult? Router;
     public int? RouterHttpStatus;
     public string? AnyTypeUrl;
-    public int? FilesOnPage1, NextCursorId;
+    public int? FilesOnPage1, NextCursorId, NextMagicNumbersCount;
     public IReadOnlyList<int>? ShareFileDataFields;
     public ulong? FirstItemId;
-    public DownloadRecord? Download;
     public string? JsonPath;
 }
 
-/// <summary>The one Share/Preview GET made after ACCEPTED, to prove downloads work.</summary>
-public sealed class DownloadRecord
-{
-    public string Url = "";
-    public int? HttpStatus;
-    public int Length;
-    public string Kind = "";
-    public bool? PreviewMd5Match;
-    public string? SavedAs;
-    public string? Error;
-}
-
 /// <summary>
-/// Step 1 of the archive (design §6, decision D1): ONE router check and ONE Weapon/Hot GetShareFileRank page with an
-/// empty (absent) APIRequest token, a decision with an exit code and probe-decision.json, and on ACCEPTED one
-/// Share/Preview GET of the first listed weapon. On any rejection it stops: there is no login code in the tool.
+/// Step 1 of the archive (design §6, decision D1): exactly two requests, ONE router check and ONE Weapon/Hot
+/// GetShareFileRank page with an empty (absent) APIRequest token, then a decision with an exit code and
+/// probe-decision.json. Nothing else is sent (no S3 GET: the design allows two requests). On any rejection it stops:
+/// there is no login code in the tool.
 /// </summary>
 public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<DateTimeOffset> clock, TextWriter output,
     Func<TimeSpan, CancellationToken, Task>? delay = null)
@@ -86,7 +76,7 @@ public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<D
         }
 
         Directory.CreateDirectory(options.OutDir);
-        var gate = new SendGate(GatePolicy.Probe(options.RouterLanguage), options.Front);
+        var gate = new SendGate(GatePolicy.Probe(options.RouterLanguage), ServerTarget.Front);
         var transport = new GatedTransport(gate, sender, new RateLimiter(clock, delay));
         try
         {
@@ -109,7 +99,7 @@ public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<D
     private async Task RunSteps(ProbeOutcome o, SendGate gate, GatedTransport transport, CancellationToken ct)
     {
         // ---- request 1: router check (constants only)
-        var req1 = OfficialRequests.ServerCheck(options.Front, options.RouterLanguage);
+        var req1 = OfficialRequests.ServerCheck(ServerTarget.Front, options.RouterLanguage);
         var rec1 = Record(req1);
         o.Requests.Add(rec1);
         output.WriteLine($"[1/2] POST {req1.Url} ({req1.Body!.Length} bytes: platform {Endpoints.RouterPlatform}, version {Endpoints.RouterGameVersion}) ...");
@@ -117,9 +107,10 @@ public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<D
         try { r1 = await transport.SendAsync(req1, ct).ConfigureAwait(false); }
         catch (TransportFailure tf)
         {
-            rec1.Error = tf.Kind + ": " + tf.Message;
-            if (tf.Kind == FailureKind.TooLarge) Stop(o, Decision.ROUTER_FAILED, $"the router answer was refused: {tf.Message}");
-            else Stop(o, Decision.UNREACHABLE, $"the front {options.Front} did not answer: {tf.Message}");
+            rec1.Error = PublicError(tf);
+            output.WriteLine($"      no answer: {tf.Message}");
+            if (tf.Kind == FailureKind.TooLarge) Stop(o, Decision.ROUTER_FAILED, $"the router answer was refused ({FailureText(tf.Kind)})");
+            else Stop(o, Decision.UNREACHABLE, $"the front {Endpoints.FrontDefault} did not answer ({FailureText(tf.Kind)})");
             return;
         }
         Fill(rec1, r1.Http);
@@ -158,9 +149,10 @@ public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<D
         try { r2 = await transport.SendAsync(req2, ct).ConfigureAwait(false); }
         catch (TransportFailure tf)
         {
-            rec2.Error = tf.Kind + ": " + tf.Message;
-            if (tf.Kind == FailureKind.TooLarge) Stop(o, Decision.REJECTED_OTHER, $"the workshop answer was refused: {tf.Message}");
-            else Stop(o, Decision.UNREACHABLE, $"the workshop service (FRONTEND) did not answer: {tf.Message}");
+            rec2.Error = PublicError(tf);
+            output.WriteLine($"      no answer: {tf.Message}");
+            if (tf.Kind == FailureKind.TooLarge) Stop(o, Decision.REJECTED_OTHER, $"the workshop answer was refused ({FailureText(tf.Kind)})");
+            else Stop(o, Decision.UNREACHABLE, $"the workshop service (FRONTEND) did not answer ({FailureText(tf.Kind)})");
             return;
         }
         Fill(rec2, r2.Http);
@@ -169,40 +161,10 @@ public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<D
         output.WriteLine($"      HTTP {r2.Http.Status}, {r2.Http.Body.Length} bytes" +
                          (rec2.ApiErrorCode is int c ? $", errorCode {c} {ApiAnswer.CodeName(c)}" : "") +
                          (page != null ? $", {page.Files.Count} items" : ""));
-        if (decision != Decision.ACCEPTED) { Stop(o, decision, detail); return; }
-
-        // ---- on ACCEPTED: one Share/Preview GET of the first listed weapon, to prove downloads
-        var first = page!.Files.First(f => f.Id != 0 && f.Type == (int)UserFileType.Weapon);
-        o.FirstItemId = first.Id;
-        Stop(o, Decision.ACCEPTED, detail);
-        var req3 = OfficialRequests.ShareBlob(router.Targets.S3, BlobKind.Preview, UserFileType.Weapon, first.Id);
-        var rec3 = Record(req3);
-        o.Requests.Add(rec3);
-        var dl = new DownloadRecord { Url = req3.Url };
-        o.Download = dl;
-        output.WriteLine($"[download] GET {req3.Url} (no body, no token) ...");
-        try
-        {
-            var r3 = await transport.SendAsync(req3, ct).ConfigureAwait(false);
-            Fill(rec3, r3.Http);
-            dl.HttpStatus = r3.Http.Status;
-            dl.Length = r3.Http.Body.Length;
-            if (r3.Http.Status == 200 && r3.Http.Body.Length > 0)
-            {
-                dl.Kind = ImageKind(r3.Http.Body, out string ext);
-                if (first.PreviewMd5.Length > 0)
-                    dl.PreviewMd5Match = string.Equals(Convert.ToHexStringLower(MD5.HashData(r3.Http.Body)), first.PreviewMd5, StringComparison.OrdinalIgnoreCase);
-                dl.SavedAs = $"preview_{first.Id.ToString(CultureInfo.InvariantCulture)}{ext}";
-                File.WriteAllBytes(Path.Combine(options.OutDir, dl.SavedAs), r3.Http.Body);
-                output.WriteLine($"      HTTP 200, {dl.Length} bytes ({dl.Kind}), saved as {dl.SavedAs} in the output folder");
-            }
-            else output.WriteLine($"      HTTP {r3.Http.Status}, {dl.Length} bytes: the preview could not be downloaded");
-        }
-        catch (TransportFailure tf)
-        {
-            rec3.Error = dl.Error = tf.Kind + ": " + tf.Message;
-            output.WriteLine($"      no answer: {tf.Message}");
-        }
+        if (decision == Decision.ACCEPTED)
+            o.FirstItemId = page!.Files.First(f => f.Id != 0 && f.Type == (int)UserFileType.Weapon).Id;
+        // design §6.1: exactly two requests; nothing more is sent, whatever the decision
+        Stop(o, decision, detail);
     }
 
     private static (Decision, string, ShareListPage?) Classify(SendGate gate, OfficialResponse r, RequestRecord rec, ProbeOutcome o)
@@ -216,7 +178,7 @@ public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<D
         }
         ApiAnswer a;
         try { a = ResponseParsers.ParseApiResponse(r.Http.Body); }
-        catch (FormatException e) { return (Decision.REJECTED_OTHER, "the answer is not an APIResponse: " + e.Message, null); }
+        catch (Exception e) when (IsGarbled(e)) { return (Decision.REJECTED_OTHER, "the answer is not an APIResponse: " + e.Message, null); }
         rec.ApiErrorCode = a.ErrorCode;
         o.AnyTypeUrl = a.TypeUrl.Length > 0 ? a.TypeUrl : null;
         if (ResponseParsers.UgcWebResponseCode(a) == Endpoints.UgcWebResponseTokenInvalid)
@@ -228,15 +190,37 @@ public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<D
             return (Decision.REJECTED_OTHER, $"unexpected Any type_url \"{a.TypeUrl}\"", null);
         ShareListPage page;
         try { page = ResponseParsers.ShareList(gate.Evidence, r, a); }
-        catch (FormatException e) { return (Decision.REJECTED_OTHER, "GetShareFileRankResponse did not decode: " + e.Message, null); }
+        catch (Exception e) when (IsGarbled(e)) { return (Decision.REJECTED_OTHER, "GetShareFileRankResponse did not decode: " + e.Message, null); }
         o.FilesOnPage1 = page.Files.Count;
         o.NextCursorId = page.NextCursorId;
+        o.NextMagicNumbersCount = page.NextMagicNumbers.Count;
         o.ShareFileDataFields = page.Files.SelectMany(f => f.FieldNumbers).Distinct().Order().ToList();
         if (page.Files.Count == 0) return (Decision.ACCEPTED_EMPTY, "errorCode 1 Success, but the page is empty", page);
         if (!page.Files.Any(f => f.Id != 0 && f.Type == (int)UserFileType.Weapon))
             return (Decision.ACCEPTED_EMPTY, $"errorCode 1 Success, {page.Files.Count} items, but none is a weapon with an id", page);
         return (Decision.ACCEPTED, $"errorCode 1 Success, {page.Files.Count} items without a token", page);
     }
+
+    /// <summary>What a garbled official answer can throw while it is decoded (design §6.2: any unexpected answer is
+    /// REJECTED_OTHER with the decision file written, never a crash).</summary>
+    private static bool IsGarbled(Exception e) =>
+        e is FormatException or OverflowException or ArgumentException or OutOfMemoryException;
+
+    /// <summary>The kind of a transport failure with a fixed text, for probe-decision.json. The exception message is
+    /// NOT written there: it can name the player's proxy (a DNS or CONNECT failure of the proxy hop), which can
+    /// identify their employer or network. The console shows the full message.</summary>
+    internal static string PublicError(TransportFailure tf) => tf.Kind + ": " + FailureText(tf.Kind);
+
+    internal static string FailureText(FailureKind k) => k switch
+    {
+        FailureKind.Dns => "a server name could not be resolved",
+        FailureKind.Connect => "no connection could be made, or it was lost",
+        FailureKind.Tls => "the secure (TLS) connection failed",
+        FailureKind.Timeout => "no complete answer in time",
+        FailureKind.TooLarge => "the answer was over the size cap",
+        FailureKind.Refused => "refused locally: a server name resolved to a non-public address",
+        _ => "the request failed",
+    };
 
     private static void Stop(ProbeOutcome o, Decision d, string detail) { o.Decision = d; o.Detail = detail; }
 
@@ -247,16 +231,6 @@ public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<D
     };
 
     private static void Fill(RequestRecord rec, RawHttpResponse h) { rec.HttpStatus = h.Status; rec.ResponseLength = h.Body.Length; }
-
-    private static string ImageKind(byte[] b, out string ext)
-    {
-        if (b.Length >= 8 && b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) { ext = ".png"; return "png"; }
-        if (b.Length >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) { ext = ".jpg"; return "jpeg"; }
-        if (b.Length >= 6 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F') { ext = ".gif"; return "gif"; }
-        if (b.Length >= 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E') { ext = ".webp"; return "webp"; }
-        if (b.Length >= 2 && b[0] == 0x1F && b[1] == 0x8B) { ext = ".gz"; return "gzip"; }
-        ext = ".bin"; return "unknown";
-    }
 
     private bool RecentStop(DateTimeOffset now, out string previous)
     {
@@ -351,6 +325,7 @@ public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<D
             if (o.AnyTypeUrl != null) w.WriteString("anyTypeUrl", o.AnyTypeUrl);
             if (o.FilesOnPage1 is int n) w.WriteNumber("filesOnPage1", n); else w.WriteNull("filesOnPage1");
             if (o.NextCursorId is int nc) w.WriteNumber("nextCursorId", nc);
+            if (o.NextMagicNumbersCount is int nm) w.WriteNumber("nextMagicNumbersCount", nm);
             if (o.ShareFileDataFields != null)
             {
                 w.WriteStartArray("shareFileDataFieldsSeen");
@@ -359,17 +334,6 @@ public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<D
             }
             if (o.FirstItemId is ulong id) w.WriteString("firstWeaponShareId", id.ToString(CultureInfo.InvariantCulture));
             w.WriteEndObject();
-            if (o.Download != null)
-            {
-                w.WriteStartObject("download");
-                w.WriteString("url", o.Download.Url);
-                if (o.Download.HttpStatus is int ds) w.WriteNumber("httpStatus", ds); else w.WriteNull("httpStatus");
-                w.WriteNumber("length", o.Download.Length);
-                w.WriteString("kind", o.Download.Kind);
-                if (o.Download.PreviewMd5Match is bool mm) w.WriteBoolean("previewMd5Match", mm);
-                if (o.Download.Error != null) w.WriteString("error", o.Download.Error);
-                w.WriteEndObject();
-            }
             w.WriteEndObject();
         }
         return ms.ToArray();
@@ -378,10 +342,10 @@ public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<D
     /// <summary>Print every request a probe run could send, in order, with headers and body bytes; send nothing.</summary>
     private void DryRun()
     {
-        output.WriteLine("DRY RUN: nothing is sent and no file is written. A probe run sends at most these requests, in this order:");
+        output.WriteLine("DRY RUN: nothing is sent and no file is written. A probe run sends at most these two requests, in this order:");
         output.WriteLine();
-        var req1 = OfficialRequests.ServerCheck(options.Front, options.RouterLanguage);
-        var gate = new SendGate(GatePolicy.Probe(options.RouterLanguage), options.Front);
+        var req1 = OfficialRequests.ServerCheck(ServerTarget.Front, options.RouterLanguage);
+        var gate = new SendGate(GatePolicy.Probe(options.RouterLanguage), ServerTarget.Front);
         string verdict = gate.Allows(req1, out var why) ? "allowed" : "REFUSED: " + why;
         PrintRequest("[1]", req1, req1.Url,
             $"GetServerAddrRequest{{{(options.RouterLanguage is int l ? $"languageCode {l}, " : "")}platform \"{Endpoints.RouterPlatform}\", gameVersion \"{Endpoints.RouterGameVersion}\"}} (no wrapper, no token)",
@@ -393,12 +357,8 @@ public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<D
             $"APIRequest{{token: ABSENT, content: Any{{type_url \"{Endpoints.TypeUrl(ApiMethod.GetShareFileRank)}\", GetShareFileRankRequest{{userfile 1 Weapon, rank 1 Hot, count {Endpoints.ProbeCount}}}}}}}",
             "FRONTEND (scheme, host, port) comes only from the router's answer to [1]; the send gate checks this request again then.");
 
-        var s3 = new ServerTarget("https", "s3.placeholder", 443, "");
-        var req3 = OfficialRequests.ShareBlob(s3, BlobKind.Preview, UserFileType.Weapon, 1);
-        string url3 = "{S3}" + req3.Url[s3.BaseWithSlash.Length..^1] + "{id of the first listed weapon}";
-        PrintRequest("[3]", req3, url3, "no body",
-            "only when [2] is ACCEPTED; S3 comes only from the router's answer and the id only from the answer to [2].");
-        output.WriteLine("Never sent: any login, account, game-session, token, device id, write, upload, rating, view, follow, report or search.");
+        output.WriteLine("Never sent: any login, account, game-session, token, device id, write, upload, rating, view, follow, report,");
+        output.WriteLine("search or file download (the probe makes no S3 request).");
     }
 
     private void PrintRequest(string n, OutboundRequest r, string url, string decoded, string note)

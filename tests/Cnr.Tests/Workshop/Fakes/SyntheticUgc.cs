@@ -104,13 +104,24 @@ internal static class SyntheticUgc
         return w.ToArray();
     }
 
-    public static byte[] CursorPage(int nextCursor, params byte[][] files)
+    public static byte[] CursorPage(int nextCursor, params byte[][] files) => RankPage(nextCursor, [], files);
+
+    /// <summary>GetShareFileRankResponse{1 nextCursorId, 2 files, 3 nextMagicNumbers packed} (all.fds field numbers).</summary>
+    public static byte[] RankPage(int nextCursor, ulong[] nextMagic, params byte[][] files)
     {
         var w = new ProtoWriter();
         w.OptInt32(1, nextCursor);
         foreach (var f in files) w.LenField(2, f);
+        if (nextMagic.Length > 0)
+        {
+            var p = new ProtoWriter(); foreach (var m in nextMagic) p.Varint(m);
+            w.LenField(3, p.ToArray());
+        }
         return w.ToArray();
     }
+
+    /// <summary>The synthetic nextMagicNumbers the default rank page hands out with cursor 36.</summary>
+    public static readonly ulong[] DefaultMagic = [11, 22];
 
     public static byte[] FilesPage(params byte[][] files)
     {
@@ -149,7 +160,11 @@ internal static class SyntheticUgc
     public static byte[] RankAnswer(int nextCursor, params byte[][] files) =>
         ApiResponse(1, Endpoints.ResponseTypeUrl(ApiMethod.GetShareFileRank), CursorPage(nextCursor, files));
 
-    /// <summary>The probe's happy page: three synthetic weapons, ids 1001.., creators 7001.., subType 2, tag 5.</summary>
-    public static byte[] DefaultRankAnswer() => RankAnswer(36,
+    public static byte[] RankAnswerWithMagic(int nextCursor, ulong[] nextMagic, params byte[][] files) =>
+        ApiResponse(1, Endpoints.ResponseTypeUrl(ApiMethod.GetShareFileRank), RankPage(nextCursor, nextMagic, files));
+
+    /// <summary>The probe's happy page: three synthetic weapons, ids 1001.., creators 7001.., subType 2, tag 5; next
+    /// cursor 36 with nextMagicNumbers <see cref="DefaultMagic"/>.</summary>
+    public static byte[] DefaultRankAnswer() => RankAnswerWithMagic(36, DefaultMagic,
         ShareFileData(1001, 1, 2, 7001, [5]), ShareFileData(1002, 1, 0, 7002, [5, 9]), ShareFileData(1003, 1, 0, 7003));
 }

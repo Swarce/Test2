@@ -41,7 +41,7 @@ public sealed class SendGateTableTests
         {
             ["A0"] = OfficialRequests.ServerCheck(SyntheticUgc.Front, null),
             ["A1"] = OfficialRequests.GetShareFileRank(fe, UserFileType.Weapon, RankType.Hot, SubRankType.All, 0, 0, 12),
-            ["A1p2"] = OfficialRequests.GetShareFileRank(fe, UserFileType.Weapon, RankType.Hot, SubRankType.All, 0, 36, 30),
+            ["A1p2"] = OfficialRequests.GetShareFileRank(fe, UserFileType.Weapon, RankType.Hot, SubRankType.All, 0, 36, 30, SyntheticUgc.DefaultMagic),
             ["A1sub"] = OfficialRequests.GetShareFileRank(fe, UserFileType.Weapon, RankType.New, SubRankType.ThisMonth, 2, 0, 30),
             ["A2"] = OfficialRequests.GetShareFileBySystemTags(fe, UserFileType.Weapon, 0, 5, RankType.Hot, 0, 12),
             ["A3"] = OfficialRequests.GetRecommends(fe, RecommendType.DailyNew, UserFileType.Weapon, 0, 0, 12),
@@ -76,14 +76,14 @@ public sealed class SendGateTableTests
     }
 
     [Fact]
-    public void Probe_policy_allows_only_router_one_rank_page_and_share_previews()
+    public void Probe_policy_allows_only_the_router_and_rank_pages_and_no_get()
     {
         var full = new GateFixture().Seeded();
         var probe = new GateFixture(GatePolicy.Probe(null));
         // evidence for the probe gate comes from its own official answer
         probe.Feed(OfficialRequests.GetShareFileRank(probe.Targets.Frontend, UserFileType.Weapon, RankType.Hot, SubRankType.All, 0, 0, 12),
             SyntheticUgc.DefaultRankAnswer());
-        var allowedInProbe = new HashSet<string> { "A0", "A1", "A1p2", "A1sub", "G1p" };
+        var allowedInProbe = new HashSet<string> { "A0", "A1", "A1p2", "A1sub" };
         foreach (var (name, r) in ValidRequests(full))
             Assert.True(probe.Gate.Allows(r, out var why) == allowedInProbe.Contains(name), $"{name}: {why}");
     }
@@ -297,7 +297,7 @@ public sealed class SendGateTableTests
     {
         var f = new GateFixture();
         var fe = f.Targets.Frontend; var s3 = f.Targets.S3;
-        var page2 = OfficialRequests.GetShareFileRank(fe, UserFileType.Weapon, RankType.Hot, SubRankType.All, 0, 36, 30);
+        var page2 = OfficialRequests.GetShareFileRank(fe, UserFileType.Weapon, RankType.Hot, SubRankType.All, 0, 36, 30, SyntheticUgc.DefaultMagic);
         var share = OfficialRequests.ShareBlob(s3, BlobKind.Preview, UserFileType.Weapon, 1001);
         var tag = OfficialRequests.GetShareFileBySystemTags(fe, UserFileType.Weapon, 0, 5, RankType.Hot, 0, 12);
         var sub = OfficialRequests.GetShareFileRank(fe, UserFileType.Weapon, RankType.Hot, SubRankType.All, 2, 0, 12);
@@ -352,17 +352,66 @@ public sealed class SendGateTableTests
         Assert.False(f.Gate.Allows(OfficialRequests.GetShadowRank(fe, (ShadowRankType)2, 0, 10), out _));
         Assert.False(f.Gate.Allows(OfficialRequests.GetShareFile(fe, []), out _));
         Assert.False(f.Gate.Allows(OfficialRequests.GetShareFile(fe, Enumerable.Repeat(1001UL, 31).Select((x, i) => x + (ulong)i).ToList()), out _));
-        // magicNumbers are never sent
+        // magicNumbers on page 1 are refused (none was handed out for position 0)
         var inner = new ProtoWriter(); inner.OptVarint(1, 1); inner.OptVarint(2, 1); inner.OptVarint(6, 12);
         StrictPacked(inner, 7, [36]);
         Assert.False(f.Gate.Allows(Req("POST", fe.Origin + "/api/ugc/GetShareFileRank", ApiBody(UgcTypeUrl("GetShareFileRank"), inner.ToArray())), out var why));
         Assert.Contains("magic", why);
     }
 
+    [Fact]
+    public void MagicNumbers_echo_exactly_the_previous_pages_nextMagicNumbers()
+    {
+        var f = new GateFixture().Seeded(); // page 1 of Weapon/Hot handed out cursor 36 with nextMagicNumbers [11, 22]
+        var fe = f.Targets.Frontend;
+        OutboundRequest P(int cursor, ulong[]? magic, RankType rank = RankType.Hot) =>
+            OfficialRequests.GetShareFileRank(fe, UserFileType.Weapon, rank, SubRankType.All, 0, cursor, 30, magic);
+        Assert.True(f.Gate.Allows(P(36, [11, 22]), out var why), why);
+        foreach (var bad in new ulong[][] { [], [11], [22, 11], [11, 22, 33], [11, 23], [0, 11, 22] })
+        {
+            Assert.False(f.Gate.Allows(P(36, bad), out why), string.Join(",", bad));
+            Assert.Contains("magic", why);
+        }
+        Assert.False(f.Gate.Allows(P(0, [11, 22]), out _));                 // page 1 sends none
+        Assert.False(f.Gate.Allows(P(36, [11, 22], RankType.New), out _));  // another list key
+        // the request builder writes them packed, in field 7, after count (the canonical order the gate re-encodes)
+        var inner = SendGateFuzzTests.DecodeApi(P(36, [11, 22]).Body!).Inner;
+        Assert.Equal(new byte[] { 0x3A, 0x02, 11, 22 }, inner[^4..]);
+
+        // page 2 answers cursor 72 with new magic: page 3 must echo the new value; the old one is stale there
+        f.Feed(P(36, [11, 22]), SyntheticUgc.RankAnswerWithMagic(72, [33, 44], SyntheticUgc.ShareFileData(1004)));
+        Assert.True(f.Gate.Allows(P(72, [33, 44]), out why), why);
+        Assert.False(f.Gate.Allows(P(72, [11, 22]), out _));
+        Assert.False(f.Gate.Allows(P(72, null), out _));
+        // an answer without nextMagicNumbers: the next page sends none
+        f.Feed(P(72, [33, 44]), SyntheticUgc.RankAnswer(108, SyntheticUgc.ShareFileData(1005)));
+        Assert.True(f.Gate.Allows(P(108, null), out why), why);
+        Assert.False(f.Gate.Allows(P(108, [33, 44]), out _));
+        // the same cursor handed out again with other magic: only the newest value passes
+        f.Feed(P(36, [11, 22]), SyntheticUgc.RankAnswerWithMagic(72, [55], SyntheticUgc.ShareFileData(1004)));
+        Assert.True(f.Gate.Allows(P(72, [55]), out why), why);
+        Assert.False(f.Gate.Allows(P(72, [33, 44]), out _));
+    }
+
     internal static void StrictPacked(ProtoWriter w, int field, ulong[] xs)
     {
         var p = new ProtoWriter(); foreach (var x in xs) p.Varint(x);
         w.LenField(field, p.ToArray());
+    }
+
+    [Theory]
+    [InlineData("https://cnrfps-ga.jdgames.us")]
+    [InlineData("https://cnrfps-ga.jdgames.us:15031")]
+    [InlineData("https://evil.example:15030")]
+    [InlineData("https://front.example")]
+    public void The_gate_accepts_no_front_but_the_literal(string url)
+    {
+        Assert.Throws<ArgumentException>(() => new SendGate(GatePolicy.Probe(null), SyntheticUgc.ParseFront(url)));
+        Assert.Throws<ArgumentException>(() => new SendGate(GatePolicy.Crawl(null, true, true), SyntheticUgc.ParseFront(url)));
+        var g = new SendGate(GatePolicy.Probe(null), ServerTarget.Front);
+        Assert.Equal(Endpoints.FrontDefault, g.Front.Origin);
+        // a ServerCheck to another host is refused even when built by the typed builder
+        Assert.False(g.Allows(OfficialRequests.ServerCheck(SyntheticUgc.ParseFront(url), null), out _));
     }
 
     [Fact]

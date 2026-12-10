@@ -22,8 +22,9 @@ public sealed record ShareItem(ulong Id, int Type, int SubType, string PreviewMd
 /// <summary>One ShadowFileData as served.</summary>
 public sealed record ShadowItem(ulong Id, int Type, string PreviewMd5, byte[] Raw);
 
-/// <summary>A decoded share list page (A1, A2, A3, A6).</summary>
-public sealed record ShareListPage(int NextCursorId, IReadOnlyList<ShareItem> Files);
+/// <summary>A decoded share list page (A1, A2, A3, A6). <see cref="NextMagicNumbers"/> only exists in
+/// GetShareFileRankResponse (field 3, V all.fds); empty otherwise.</summary>
+public sealed record ShareListPage(int NextCursorId, IReadOnlyList<ShareItem> Files, IReadOnlyList<ulong> NextMagicNumbers);
 
 /// <summary>
 /// Parses official answers and is the ONLY writer of <see cref="OfficialEvidence"/> (design §5.2 provenance). It
@@ -43,7 +44,11 @@ public static class ResponseParsers
             {
                 foreach (var a in StrictProto.ReadLenient(f.Bytes!))
                 {
-                    if (a.Number == 1 && a.Wire == 2) typeUrl = new UTF8Encoding(false, true).GetString(a.Bytes!);
+                    if (a.Number == 1 && a.Wire == 2)
+                    {
+                        try { typeUrl = new UTF8Encoding(false, true).GetString(a.Bytes!); }
+                        catch (DecoderFallbackException e) { throw new FormatException("Any.type_url is not UTF-8", e); }
+                    }
                     else if (a.Number == 2 && a.Wire == 2) value = a.Bytes!;
                 }
             }
@@ -62,8 +67,9 @@ public static class ResponseParsers
         catch (FormatException) { return null; }
     }
 
-    /// <summary>Decode a share list answer (GetShareFileRank / GetShareFileBySystemTags: {1 nextCursorId, 2 files};
-    /// GetRecommends / GetShareFile: {1 files}) and record its ids, tags, subTypes, creators and next position.</summary>
+    /// <summary>Decode a share list answer (GetShareFileRank: {1 nextCursorId, 2 files, 3 nextMagicNumbers};
+    /// GetShareFileBySystemTags: {1 nextCursorId, 2 files}; GetRecommends / GetShareFile: {1 files}) and record its
+    /// ids, tags, subTypes, creators and next position (with the magicNumbers the next page must echo).</summary>
     public static ShareListPage ShareList(OfficialEvidence ev, OfficialResponse resp, ApiAnswer answer)
     {
         var shape = resp.Shape ?? throw new ArgumentException("not an /api answer");
@@ -75,11 +81,13 @@ public static class ResponseParsers
 
         int next = 0;
         var items = new List<ShareItem>();
-        foreach (var f in StrictProto.ReadLenient(answer.Value))
+        var fields = StrictProto.ReadLenient(answer.Value);
+        foreach (var f in fields)
         {
             if (cursorList && f.Number == 1 && f.Wire == 0) StrictProto.TryInt32(f.Varint, out next);
             else if (f.Number == filesField && f.Wire == 2) items.Add(ParseShare(f.Bytes!));
         }
+        IReadOnlyList<ulong> magic = shape.Method == ApiMethod.GetShareFileRank ? StrictProto.Varints(fields, 3) : [];
 
         foreach (var it in items)
         {
@@ -90,8 +98,8 @@ public static class ResponseParsers
             foreach (var tag in it.SystemTags) ev.AddTag(t, tag);
             ev.AddAvatar(it.CreatorId);
         }
-        RecordPosition(ev, shape, next, items.Count);
-        return new ShareListPage(next, items);
+        RecordPosition(ev, shape, next, items.Count, magic);
+        return new ShareListPage(next, items, magic);
     }
 
     /// <summary>Decode a shadow list answer (GetSystemRecommends / GetShadowRank: {1 files}).</summary>
@@ -128,10 +136,11 @@ public static class ResponseParsers
         return ids;
     }
 
-    private static void RecordPosition(OfficialEvidence ev, QueryShape shape, int nextCursor, int itemCount)
+    private static void RecordPosition(OfficialEvidence ev, QueryShape shape, int nextCursor, int itemCount,
+        IReadOnlyList<ulong>? nextMagic = null)
     {
         if (shape.ListKey == null) return;
-        if (shape.PositionKind == PositionKind.Cursor) ev.AddPosition(shape.ListKey, nextCursor);
+        if (shape.PositionKind == PositionKind.Cursor) ev.AddPosition(shape.ListKey, nextCursor, nextMagic);
         else if (shape.PositionKind == PositionKind.Start && itemCount >= shape.Count) ev.AddPosition(shape.ListKey, shape.Position + shape.Count);
     }
 

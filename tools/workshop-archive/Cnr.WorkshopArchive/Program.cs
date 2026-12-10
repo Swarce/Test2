@@ -35,13 +35,12 @@ public static class Cli
     public const string Usage = """
         usage: cnr-workshop-archive probe [options]
 
-        Step 1 of the read-only workshop archive: one router check and one workshop list page, with no login and
-        no token. Writes probe-decision.json (no personal data) into the output folder.
+        Step 1 of the read-only workshop archive: exactly two requests, one router check at
+        https://cnrfps-ga.jdgames.us:15030 and one workshop list page, with no login and no token. Writes
+        probe-decision.json (no personal data) into the output folder.
 
           --out <dir>              output folder (default: workshop-work)
           --dry-run                print every request the probe would send, send nothing
-          --front <url>            override the router front (default https://cnrfps-ga.jdgames.us:15030);
-                                   must be https and a public host
           --router-language <n>    send this LanguageCode (1-13, 1 = English) in the router check; only if a
                                    previous probe said ROUTER_FAILED with Param_Error
           --reprobe                probe again within 24 hours of a REJECTED / EMPTY result
@@ -57,7 +56,7 @@ public static class Cli
         options = null; exitCode = ExitCodes.Usage;
         if (args.Length == 0 || args[0] is "--help" or "-h" or "help") { output.WriteLine(Usage); exitCode = args.Length == 0 ? ExitCodes.Usage : 0; return false; }
         if (args[0] != "probe") { output.WriteLine($"unknown command '{args[0]}'"); output.WriteLine(Usage); return false; }
-        string outDir = "workshop-work", front = Endpoints.FrontDefault;
+        string outDir = "workshop-work";
         int? lang = null; bool reprobe = false, dry = false;
         for (int i = 1; i < args.Length; i++)
         {
@@ -66,7 +65,6 @@ public static class Cli
             switch (a)
             {
                 case "--out": outDir = Next() ?? ""; if (outDir.Length == 0) return Fail(output, "--out needs a folder"); break;
-                case "--front": front = Next() ?? ""; break;
                 case "--router-language":
                     if (!int.TryParse(Next(), NumberStyles.None, CultureInfo.InvariantCulture, out int l)
                         || l < Endpoints.MinLanguageCode || l > Endpoints.MaxLanguageCode)
@@ -78,8 +76,7 @@ public static class Cli
                 default: return Fail(output, $"unknown option '{a}'");
             }
         }
-        if (!ServerTarget.TryParseFront(front, out var frontTarget, out var why)) return Fail(output, "--front: " + why);
-        options = new ProbeOptions(outDir, frontTarget!, lang, reprobe, dry);
+        options = new ProbeOptions(outDir, lang, reprobe, dry);
         exitCode = 0;
         return true;
     }

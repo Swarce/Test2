@@ -17,8 +17,8 @@ public sealed record OutboundRequest(
 
 /// <summary>
 /// A send target: scheme, normalised host, port and (S3 only) a path prefix. Instances for FRONTEND and S3 are
-/// created only by <see cref="RouterReply"/> from an official router answer; the front comes from the constant or
-/// the --front override.
+/// created only by <see cref="RouterReply"/> from an official router answer; the front is the constant
+/// <see cref="Endpoints.FrontDefault"/> (there is no override; <see cref="SendGate"/> refuses any other front).
 /// </summary>
 public sealed class ServerTarget
 {
@@ -44,7 +44,10 @@ public sealed class ServerTarget
 
     public override string ToString() => Origin + PathPrefix;
 
-    /// <summary>Parse the front literal or a --front override: https only, a public host, an optional port, no path.</summary>
+    /// <summary>The front literal (design §4 row A0), the only front the tool and its gate accept.</summary>
+    public static ServerTarget Front { get; } = TryParseFront(Endpoints.FrontDefault, out var t, out _) ? t! : throw new InvalidOperationException();
+
+    /// <summary>Parse an https front URL: https only, a public host, an optional port, no path.</summary>
     public static bool TryParseFront(string url, out ServerTarget? target, out string reason)
     {
         target = null;
