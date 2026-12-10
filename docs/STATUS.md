@@ -1443,3 +1443,15 @@ per type, local writes with the overlay, every ugc method with marker values tha
 GameServer wiring) and IL scans (no crypto, no outbound client, no socket, no P/Invoke, no request built outside the
 library; Cnr.Services references neither Cnr.Official nor Cnr.WorkshopLive). No live call anywhere; this container
 cannot reach the official FRONTEND or KBE. Expected; to be confirmed on a device (LD4-LD12, LD-C3/C4/C7/C8/C13).
+
+**Live official workshop, part (d): docs (2026-12-10).** New behaviour-level page
+[design/workshop-live.md](design/workshop-live.md): the four binding decisions, what the player sees (merged lists,
+previews through the cache, creator pages, search local unless `LiveWorkshop.Search`, "use" = a local copy, rate /
+follow / report local), when traffic happens (nothing at start, lazy session, budgets, end-of-list rules), the guest
+and its token (random id, reuse, at most 3 logins per 24 h, one guest ever), the exact list of what leaves the phone and
+what never does, what is stored in `workshop-live/`, the off switches (status page, marker, `online.json`), the
+shutdown rules (2027-01-16 / 2027-02-01), the open points (GB1, LU1) and the **device checklist** (18 items: LD1-LD12
+with the checker's changes LD-C3/C4/C7/C8/C13; LD2 answered from the manifest). `workshop-archive.md` is trimmed to the
+PC probe tool (`probe`, and the optional `login` / `guest-check` with their exit codes) with a pointer to live mode;
+the archive crawl / pack / import is dropped. PLAYER-SETUP step 0 now points to the live workshop; MODULES links the
+page. Docs only; no code changed. Expected; to be confirmed on a device.

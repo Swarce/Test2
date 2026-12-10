@@ -12,11 +12,14 @@
   and .NET 10 to build the tools from this repository (`scripts/build.sh build`). Later releases will ship
   ready-made tools.
 
-## 0. Before 16 January 2027: the workshop probe (PC only, seconds)
+## 0. The official workshop (live until 16 January 2027)
 
-If you want the public workshop (other players' shared weapons, skins, maps...) to stay available offline, run the
-read-only probe on your PC **now** and send back the one file it writes: see
-[workshop-archive.md](workshop-archive.md). It never logs in and never sends anything about you or your game.
+Builds with the live workshop show the official public workshop (other players' shared weapons, skins, maps...) next
+to your own shares while you browse, until the official servers close; anything you download becomes your own local
+copy that keeps working afterwards. It uses one throwaway guest made by the patched game itself with a random id (never
+your account or your phone's real id), only reads, and can be switched off on the status page. Details:
+[design/workshop-live.md](design/workshop-live.md). Expected; to be confirmed on a device. The earlier PC probe tool
+is described in [workshop-archive.md](workshop-archive.md); you do not need it.
 
 ## 1. Before you change anything
 

@@ -1,26 +1,20 @@
-# Workshop archive: step 1, the probe
+# Workshop probe tool (PC)
 
-The official Cops N Robbers servers close on **16 January 2027**. After that, the public workshop (the weapons,
-skins, maps, armors and other creations players shared) is gone. The plan is a **one-time, read-only copy of the
-public workshop on your PC**, made before the shutdown, which the patched game can later show offline.
+`cnr-workshop-archive` is a small, read-only PC tool for the official Cops N Robbers workshop. It has three commands:
+`probe` (no login at all), and the optional guest pre-flight `login` / `guest-check`.
 
-This page covers **step 1 only: the probe**. It takes a few seconds and finds out whether the official server lets
-anyone read the workshop lists without logging in. Everything else depends on that answer, so please **run it now**
-and send the result back (see [What to send back](#what-to-send-back)). The full archive run comes in a later release
-of the tool; it can only be built once we know the probe's answer.
+> **The official workshop is now shown live on the phone.** The probe answered REJECTED_AUTH (listing needs a login),
+> and you decided: one throwaway **guest** login like a fresh install's guest start (never your Google account, never
+> your account, never your phone's real device id: a random id, one guest per install), the workshop shown **live on
+> the phone** by the patched game's own built-in server until the shutdown on 16 January 2027, and strictly read-only
+> beyond that login. The **PC archive (crawl, pack, import) is dropped** and will not be built. How the live workshop
+> behaves, what it sends and stores, and how to switch it off: [design/workshop-live.md](design/workshop-live.md).
+> Expected; to be confirmed on a device.
 
-Expected; to be confirmed by your probe result. Nobody on the project can run the probe for you: the official port
-is blocked from our build machines.
+You do not need this tool for the live workshop. It stays for the record (`probe`) and as an optional way to try the
+very same guest-login code on a PC first (`login`, `guest-check`).
 
-> **Update (10 December 2026): the plan changed.** The probe answered REJECTED_AUTH (listing needs a login), and you
-> decided: (1) one throwaway **guest** login is allowed, made exactly like a fresh install's guest start (never your
-> Google account, never your account, never your phone's real device id: a random id, one guest per install);
-> (2) the workshop will be shown **live on the phone**: the patched game's own built-in server asks the official
-> workshop while you browse, until the shutdown; (3) strictly read-only beyond that login. So the **PC archive
-> (crawl, pack, import) is dropped** and will not be built. This tool keeps the `probe` command unchanged and gains
-> `login` and `guest-check` (see [The guest commands](#the-guest-commands-optional-pre-flight)): they run the very
-> same guest-login code the phone will use, so you can try it on a PC first if you like. The live phone feature comes
-> in a later build. Expected; to be confirmed on a device.
+Nobody on the project can run it for you: the official ports are blocked from our build machines.
 
 ## What the probe does
 
@@ -32,13 +26,12 @@ It sends **at most two requests**, in this order, and stops at the first problem
 2. `POST {FRONTEND}/api/ugc/GetShareFileRank` — the first page of the **Weapon / Hot** list, 12 items, exactly as
    the game's workshop tab asks for it, but **with no login token at all**.
 
-Nothing else: the probe downloads no file (no preview picture, no creation). Whether downloads from `S3` work is
-expected (they need no login in the game; expected; to be confirmed) and is tested by the full archive run.
-The router address is fixed in the tool; there is no option to change it.
+Nothing else: the probe downloads no file (no preview picture, no creation). The router address is fixed in the
+tool; there is no option to change it.
 
 Run `--dry-run` first if you want to see every request, header and body byte before anything is sent.
 
-### What it never sends
+### What the probe never sends
 
 - no login, no account, no guest account, no game session, no token, no password;
 - no device id, Android id, PC name, user name, language or region;
@@ -48,8 +41,9 @@ Run `--dry-run` first if you want to see every request, header and body byte bef
 
 This is enforced in the code, not only promised: every request passes one **send gate** that checks the final
 bytes against a short allow list (host from the router answer only, method and path, the exact message type,
-token absent, every field within bounds, every id taken from an earlier official answer). The tool has no login or
-upload code to begin with, and tests check that none of the 47 kinds of workshop write can be sent in any form.
+token absent, every field within bounds, every id taken from an earlier official answer). The probe has no login
+step, the tool has no upload code to begin with, and tests check that none of the 47 kinds of workshop write can be
+sent in any form.
 
 What cannot be avoided: like any visit to a website, the official server (and Amazon, which hosts it) sees your
 PC's public IP address, and your DNS resolver sees the server names.
@@ -130,7 +124,7 @@ without the proxy, the result is UNREACHABLE.
 
 ## The guest commands (optional pre-flight)
 
-`login` and `guest-check` use the same shared code as the phone (`server/Official` in the repository):
+`login` and `guest-check` use the same shared code as the phone's live workshop (`server/Official` in the repository):
 
 - `login`: the router check and, only when no valid reading pass is stored, **one** guest login: the account login
   (`POST {FRONTEND}/api/account/ReqLogin`, byte for byte the shape a fresh install sends, with a random 32-character id
@@ -155,13 +149,17 @@ by your run.
 
 | result | exit code | meaning | what to do |
 | --- | --- | --- | --- |
-| ACCEPTED | 0 | the workshop answered a list without any login | send `probe-decision.json`; the full archive should be possible (expected) |
+| ACCEPTED | 0 | the workshop answered a list without any login | send `probe-decision.json` |
 | ACCEPTED_EMPTY | 15 | accepted without a token, but no usable item came back | send `probe-decision.json` |
 | REJECTED_AUTH | 10 | the server wants a login session for listing. The tool will not log in; nothing else was sent | send `probe-decision.json`; any further step needs your explicit decision |
 | REJECTED_OTHER | 14 | refused, or an unexpected answer | send `probe-decision.json` |
 | ROUTER_FAILED | 11 | the router answer could not be used | try again later; send `probe-decision.json` if it repeats |
 | MAINTENANCE | 13 | the servers report maintenance | try again later |
 | UNREACHABLE | 12 | no answer at all (port 15030 blocked, DNS, TLS, timeout) | try a home network or a phone hotspot |
+
+`login` / `guest-check` add: 0 OK, 16 GUEST_REFUSED or ACCOUNT_NAME_MISMATCH, 17 the game-session login failed
+(KBE_*), 18 NO_TOKEN, 19 TOKEN_REJECTED, 20 GUEST_UNUSABLE, 21 LOGIN_BUDGET (the 3-per-24-hours rule), 22
+SETUP_NEEDED (the Greetings constant is missing); 11-13 as above.
 
 Other exit codes: 2 a mistyped option, 3 refused before sending anything (the 24-hour rule, or the date guard
 below), 4 an internal error caught by the send gate (nothing was sent; please report it), 30 cancelled with Ctrl-C.
@@ -171,9 +169,10 @@ anything: the official certificate expires then, and the address could later bel
 
 ## What to send back
 
-Send **only `workshop-work/probe-decision.json`** to the project (attach it to an issue or a message).
+If the project asks for a result, send **only the decision file** (attach it to an issue or a message):
+`workshop-work/probe-decision.json` from `probe`, `workshop-work/guest-decision.json` from `guest-check`.
 
-It holds **no personal data**: no IP address, no PC or user name, no account and no token. It contains the tool
+Neither holds **personal data** (and `guest-decision.json` holds no guest id and no token): no IP address, no PC or user name, no account and no token. `probe-decision.json` contains the tool
 version, the time, the router's answer code, the server group names and the official FRONTEND and S3 addresses,
 for each request its URL, size, a hash of the tool's own constant body and the HTTP status, the decision, how many
 items the list held and which fields the items carried. If a request failed, only the kind of failure is written
@@ -181,13 +180,12 @@ items the list held and which fields the items carried. If a request failed, onl
 shown on the screen only.
 
 **Keep the other files to yourself**: `router_reply.bin` and `probe_reply.bin` are raw answers of the official
-server. They are only for you; the project does not want or host
-them, and they must not be committed anywhere.
+server, and `guest/` holds the throwaway guest and its reading pass. They are only for you; the project does not want
+or host them, and they must not be committed anywhere.
 
 ## Timeline
 
-- **Now:** run the probe (seconds) and send `probe-decision.json`.
-- **Then:** the probe answered REJECTED_AUTH; the PC archive run is dropped (see the update at the top). The
-  workshop will be shown live on the phone by a later build, until the shutdown.
+- **10 December 2026:** the probe answered REJECTED_AUTH; the PC archive was dropped in favour of the live workshop on
+  the phone ([design/workshop-live.md](design/workshop-live.md)).
 - **16 January 2027:** the official servers close.
-- **1 February 2027:** the tool refuses to run.
+- **1 February 2027:** the tool refuses to send anything.
