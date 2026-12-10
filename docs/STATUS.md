@@ -1611,3 +1611,15 @@ data copied here):
   and 1 is skipped; without them 1008 pass and 23 are skipped. libcnrsrv.so rebuilt with build-srv13.sh (generators OK,
   no warnings), sha256 b25098b8…; libcnrboot.so rebuilt with build-boot.sh (all host self-tests pass), sha256
   d658989f…. Both are needed for R1; with the previous libcnrboot a paused app still counts by its scene.
+
+**embLIVE3 build (2026-12-10)** — config split `cnr-b01embLIVE3-config.arm64_v8a.apk`.
+- libcnrsrv b25098b8…; libcnrboot d658989f…, which adds the scene-change and app-pause signal.
+- Install it with the unchanged no-PAD base `cnr-b01embONL1b-base.apk`.
+- Signer bfa12fc0…4928.
+- Contains the fixes from 3681a95 and 5e782d5:
+  - extraData is always present (this fixes the 209 client NullReferenceExceptions);
+  - the session stays open while the player is in a workshop scene;
+  - a 60 s settle after a close, and a backoff on KBE code 8/10;
+  - stale pages are served instead of empty lists.
+- Tests: 1031 total, 1030 pass, 1 skipped (real-game env vars set).
+- Expected; to be confirmed on a device: device checklist items 24-30 in docs/design/workshop-live.md.
