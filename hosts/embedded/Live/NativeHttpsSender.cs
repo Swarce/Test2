@@ -7,7 +7,7 @@ namespace Cnr.Embedded.Live;
 /// <summary>
 /// The phone's HTTPS transport (design §L.2.4-§L.2.6): an <see cref="IHttpSender"/> over libcnrboot's JNI bridge
 /// (Java HttpsURLConnection, platform TLS). It is a dumb pipe BELOW the gate: the only way to get one in production
-/// is <see cref="TryCreateGated"/>, which wraps it in a <see cref="GatedTransport"/> at once, so the managed
+/// is <see cref="CreateGated"/> (called by LiveWiring.Create), which wraps it in a <see cref="GatedTransport"/> at once, so the managed
 /// <see cref="SendGate"/> stays the authority on every byte that leaves the phone (design §L.4.4). The PC tool's
 /// HttpClientSender is the .NET HttpClient transport for desktop and tests; it is never linked into libcnrsrv.
 ///

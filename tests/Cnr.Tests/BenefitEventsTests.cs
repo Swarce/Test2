@@ -182,6 +182,23 @@ public sealed class BenefitEventsTests
         Assert.Equal(1u, k.Acc.Records[6]);
     }
 
+    /// <summary>The non-ad custom actions (moved here from the old AvatarProfileHandlers case): 200 with no rewards, and
+    /// the record the client writes for the action is persisted (none for 27).</summary>
+    [Fact]
+    public void Custom_actions_reply_200_and_persist_the_client_record()
+    {
+        var k = new OnlineKit();
+        // action 27 (FinishCustomBtnLayout), str "", extra 0 -> no record
+        var p = Assert.Single(k.Method(AvatarDef.Req.NotifyCustomAction, w => { w.I32(27); w.Unicode(""); w.I32(0); w.I32(0); w.I32(0); }).Pushes);
+        Assert.Equal((AvatarDef.Method_onCustomActionResultNew, "c8000000" + "1b000000" + "00000000" + "00000000"), (p.Alias, Hex(p.Args)));
+        Assert.Empty(k.Acc.Records);
+        // action 0 (rookie guide) -> records[3] = extra; action 31 -> records[0x13] = 1
+        k.Method(AvatarDef.Req.NotifyCustomAction, w => { w.I32(0); w.Unicode(""); w.I32(5); w.I32(0); w.I32(0); });
+        k.Method(AvatarDef.Req.NotifyCustomAction, w => { w.I32(31); w.Unicode("hi"); w.I32(0); w.I32(0); w.I32(0); });
+        Assert.Equal(5u, k.Acc.Records[3]);
+        Assert.Equal(1u, k.Acc.Records[0x13]);
+    }
+
     // ---- chests ----------------------------------------------------------------------------------------------------
 
     [Fact]

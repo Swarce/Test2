@@ -275,6 +275,80 @@ public sealed class KbeHandshakeTests
         Assert.Equal(555u, sk.U32());
     }
 
+    /// <summary>Log into the world on a fresh listener; returns the stream after the four login-complete messages.</summary>
+    private static async Task<NetworkStream> EnterWorld(TcpClient c, int port, string account)
+    {
+        await c.ConnectAsync("127.0.0.1", port);
+        var s = c.GetStream();
+        await SendVar(s, KbeMsg.Baseapp_hello, b => { b.Str("1.1.10"); b.Str("0.1.0"); b.Blob(Array.Empty<byte>()); });
+        await ReadVar(s);                                   // onHelloCB
+        await SendVar(s, KbeMsg.Baseapp_loginBaseapp, b => { b.Str(account); b.Str(""); });
+        for (int i = 0; i < 4; i++) await ReadVar(s);       // proxies, propertys, enterWorld, onConnectInitSuccessNew
+        return s;
+    }
+
+    /// <summary>reqBuyTexturePkg persists the grant before it replies, like the other buys: while the save is held, no
+    /// reply goes out; once it completes, the reply arrives and the package is owned.</summary>
+    [Fact]
+    public async Task Texture_pack_buy_is_persisted_before_the_reply()
+    {
+        KbeListener.GuildInitDelayMs = 60_000; // keep the delayed guild-init push out of this test's frames
+        var store = new AccountStore(TestData.TempDir(), new SystemClock());
+        await using var kbe = new KbeListener(store);
+        int port = kbe.Start("127.0.0.1", 0);
+        using var c = new TcpClient();
+        var s = await EnterWorld(c, port, "Riovox");
+        ulong accountId = store.ForWorld("Riovox").AccountId;
+
+        using var saving = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        Cnr.Services.Storage.AtomicFile.BeforeFlushForTests = _ => { saving.Set(); release.Wait(TimeSpan.FromSeconds(10)); };
+        try
+        {
+            await SendVar(s, KbeMsg.Base_onRemoteMethodCall, b => { b.I32(1); b.U16(AvatarDef.Req.BuyTexturePkg); b.U32(31u); });
+            var reply = ReadVar(s);
+            Assert.True(saving.Wait(TimeSpan.FromSeconds(10)), "the buy was not saved");
+            await Task.Delay(200);
+            Assert.False(reply.IsCompleted, "the reply went out before the purchase was saved");
+            release.Set();
+            var (id, r) = await reply.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(KbeMsg.Client_onRemoteMethodCall, id);
+            r.I32();
+            Assert.Equal(AvatarDef.Res.BuyTexturePkgResult, r.U8());
+            Assert.Equal(AvatarDef.SuccessCode, r.I32());
+            Assert.Equal(31u, r.U32());
+        }
+        finally
+        {
+            Cnr.Services.Storage.AtomicFile.BeforeFlushForTests = null;
+            release.Set();
+        }
+        Assert.Contains(31u, store.Get(accountId)!.TexturePkgs);
+    }
+
+    /// <summary>A message id we cannot frame closes the connection, and the closed connection leaves the live-session
+    /// registry (it used to stay registered until the next login).</summary>
+    [Fact]
+    public async Task Unknown_id_after_login_closes_and_unregisters_the_session()
+    {
+        KbeListener.GuildInitDelayMs = 60_000;
+        var store = new AccountStore(TestData.TempDir(), new SystemClock());
+        await using var kbe = new KbeListener(store);
+        int port = kbe.Start("127.0.0.1", 0);
+        using var c = new TcpClient();
+        var s = await EnterWorld(c, port, "Riovox");
+        ulong accountId = store.ForWorld("Riovox").AccountId;
+        Assert.True(kbe.IsLive(accountId));
+
+        await s.WriteAsync(new byte[] { 0xff, 0xff, 0x01, 0x00, 0x00 });  // id 65535: no framing rule
+        var buf = new byte[16];
+        int n;
+        try { n = await s.ReadAsync(buf).AsTask().WaitAsync(TimeSpan.FromSeconds(10)); }
+        catch (IOException) { n = 0; }
+        Assert.Equal(0, n);                                                // the server closed the connection
+        Assert.False(kbe.IsLive(accountId));
+    }
+
     [Fact]
     public async Task Heartbeat_tick_is_answered_with_a_bare_onAppActiveTickCB()
     {

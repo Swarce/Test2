@@ -18,9 +18,10 @@ namespace Cnr.Services.Kbe;
 /// answered with onAppActiveTickCB(47) so the client does not time out and close itself. Shortly after
 /// login-complete we also push onEnterGuildResult(-105) once, which sets the client's guild-init state to
 /// Inited and releases the lobby (without it the lobby's ~30 s watchdog shows a "network error" even though the
-/// link is up). Once in the world, the client's store "buy" requests arrive as Base::onRemoteMethodCall(301); we
-/// answer each with result=200 so the client grants the item locally, letting the player spend the (effectively
-/// infinite) currency offline with no server-side inventory.
+/// link is up). Once in the world, the client's requests arrive as Base::onRemoteMethodCall(301): the online
+/// registry (KbeMethodRegistry) is asked first, then the store buys and the other explicit cases below. A buy is
+/// persisted in <see cref="AccountStore"/> first and then answered with result=200 (the client grants the item
+/// locally); the owned items come back at the next login in onConnectInitSuccessNew (AvatarDataBuilder).
 /// Unknown messages are logged as hex and stop that connection's parse (we cannot frame an id whose length rule
 /// we do not know). See docs/research/04-kbengine.md.
 /// </summary>
@@ -82,8 +83,7 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
         if (OperatingSystem.IsWindows()) _listener.ExclusiveAddressUse = true;
         else _listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
         _listener.Start(16);
-        Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-        Ports.Kbe = (ushort)Port; // advertised to the client as the baseapp address in onLoginSuccessfully
+        Port = ((IPEndPoint)_listener.LocalEndpoint).Port; // also advertised as the baseapp port in onLoginSuccessfully
         Log.Info("kbe", $"listening on tcp://{bindAddress}:{Port} (loginapp handshake)");
         _loop = Task.Run(Accept);
         return Port;
@@ -97,7 +97,12 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
             try { c = await _listener!.AcceptTcpClientAsync(_cts.Token); }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
-            catch (Exception e) { Log.Warn("kbe", $"accept failed: {e.Message}"); await Task.Delay(200); continue; }
+            catch (Exception e)
+            {
+                Log.Warn("kbe", $"accept failed: {e.Message}");
+                try { await Task.Delay(200, _cts.Token); } catch (OperationCanceledException) { break; }
+                continue;
+            }
             _ = Task.Run(() => Serve(c));
         }
     }
@@ -121,16 +126,23 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                 while (TryFrame(acc, out var id, out var body, out var consumed))
                 {
                     acc.RemoveRange(0, consumed);
-                    if (!await Dispatch(s, conn, id, body)) { acc.Clear(); return; }
+                    if (!await Dispatch(s, conn, id, body)) return; // the finally still unregisters and logs
                 }
-                if (acc.Count > 64 * 1024) { Log.Warn("kbe", "buffer overflow; closing"); break; }
+                // A whole frame is at most 4 + MaxPayload bytes; more buffered without a frame is not this protocol.
+                if (acc.Count > 4 + MaxPayload) { Log.Warn("kbe", "buffer overflow; closing"); break; }
             }
         }
         catch (Exception e) when (e is IOException or OperationCanceledException or SocketException) { }
         catch (Exception e) { Log.Warn("kbe", $"serve error: {e.Message}"); }
-        if (conn.Live is { } live) _live.TryRemove(new KeyValuePair<ulong, Session>(conn.AccountId, live));
-        Log.Info("kbe", $"client disconnected ({conn.App})");
+        finally
+        {
+            if (conn.Live is { } live) _live.TryRemove(new KeyValuePair<ulong, Session>(conn.AccountId, live));
+            Log.Info("kbe", $"client disconnected ({conn.App})");
+        }
     }
+
+    /// <summary>True while a baseapp connection of <paramref name="accountId"/> is registered (tests).</summary>
+    internal bool IsLive(ulong accountId) => _live.ContainsKey(accountId);
 
     private sealed class Conn
     {
@@ -265,7 +277,8 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
 
     /// <summary>
     /// Parse and route one <c>CommonRequest{CallId, Method, Content:Any}</c> from the generic reqCommonRequest
-    /// channel. Equip/unequip mutate the account's loadout, then we reply onCommonResponse (so the client's
+    /// channel: the online registry (CommonRegistry) first, then the explicit kinds of <see cref="ExplicitCommonKinds"/>.
+    /// For example equip/unequip mutate the account's loadout, then we reply onCommonResponse (so the client's
     /// per-CallId callback resolves with success) and push onEquippedListChanged (so the loadout updates
     /// in-session). The parse is synchronous (no ProtoReader held across an await); only the sends are async.
     /// A malformed body is logged and ignored, like a short KBE frame.
@@ -564,8 +577,9 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                 string user = r.Str();
                 r.Str();                        // password (unused offline)
                 var account = string.IsNullOrEmpty(user) ? "10000001" : user;
-                Log.Info("kbe", $"<- loginapp login ctype={ctype} user={account} -> onLoginSuccessfully baseapp=127.0.0.1:{Ports.Kbe}");
-                await Send(conn, s, KbeMsg.Client_onLoginSuccessfully, KbeMsg.LoginSuccess(account, "127.0.0.1", Ports.Kbe));
+                // The baseapp is this same listener: advertise its own bound port.
+                Log.Info("kbe", $"<- loginapp login ctype={ctype} user={account} -> onLoginSuccessfully baseapp=127.0.0.1:{Port}");
+                await Send(conn, s, KbeMsg.Client_onLoginSuccessfully, KbeMsg.LoginSuccess(account, "127.0.0.1", (ushort)Port));
                 return true;
             }
             case KbeMsg.Baseapp_loginBaseapp:
@@ -708,10 +722,11 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                 // A base entity method call from the client: int32 entityID, uint16 methodUtype, then the args.
                 // We answer the store "buy" requests so the player can spend the (effectively infinite) currency
                 // offline. Every onBuy*Result in the client treats result==200 as success and then adds the id
-                // to its own owned-collection, so we reply 200 and echo the id(s); there is no server-side
-                // inventory to keep. Arg layouts and result method aliases are in AvatarDef (recovered from the
-                // live entitydef; success code confirmed by disassembly). A call we do not model, or a short/
-                // malformed body, is logged and ignored — the connection stays up. See docs/research/04-kbengine.md.
+                // to its own owned-collection, so we reply 200 and echo the id(s). The grant is persisted in the
+                // AccountStore before the reply and comes back in the next login's AvatarData. Arg layouts and
+                // result method aliases are in AvatarDef (recovered from the live entitydef; success code confirmed
+                // by disassembly). A call we do not model, or a short/malformed body, is logged and ignored — the
+                // connection stays up. See docs/research/04-kbengine.md.
                 try
                 {
                     var r = new KbeReader(body, 0, body.Length);
@@ -719,7 +734,7 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                     ushort utype = r.U16();
                     const int ok = AvatarDef.SuccessCode;
                     // The online wave first (KbeMethodRegistry: guild, single mode, equip, upgrades), so a feature step
-                    // can take over a utype answered below by registering it.
+                    // can take over a utype answered below by registering it. Registered utypes never reach the switch.
                     if (utype != AvatarDef.Req.ReqCommonRequest && _online.Methods.Handles(utype))
                     {
                         await HandleOnlineMethod(conn, s, eid, utype, r);
@@ -821,17 +836,9 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                         {
                             uint itemId = r.U32();
                             var a = new KbeWriter(); a.I32(ok); a.U32(itemId);
+                            bool added = _store.AddOwned(conn.AccountId, OwnedKind.TexturePkg, itemId); // persist, then reply
                             await SendResult(conn, s, eid, AvatarDef.Res.BuyTexturePkgResult, a);
-                            bool added = _store.AddOwned(conn.AccountId, OwnedKind.TexturePkg, itemId);
                             Log.Info("kbe", $"<- reqBuyTexturePkg(id={itemId}) -> result=200 granted{(added ? " +owned" : "")}");
-                            break;
-                        }
-                        case AvatarDef.Req.BuyGuildItem:
-                        {
-                            uint itemId = r.U32();
-                            var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.Blob(Array.Empty<byte>());
-                            await SendResult(conn, s, eid, AvatarDef.Res.BuyGuildItemResult, a);
-                            Log.Info("kbe", $"<- reqBuyGuildItem(id={itemId}) -> result=200 granted");
                             break;
                         }
                         case AvatarDef.Req.BuyLimitedPurchase:
@@ -842,25 +849,10 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                             Log.Info("kbe", $"<- reqBuyLimitedPurchase(id={itemId}) -> result=200 granted");
                             break;
                         }
-                        case AvatarDef.Req.ReqLoadSingleGame:
-                        {
-                            // Single/story mode (offline-matches P1b). SingleplayModeWindow's difficulty buttons call
-                            // reqLoadSingleGame(useRecord, level); the client then WAITS on onLoadSingleGameResult and,
-                            // on success==200, sets the jump map and fires eGameEvent_IntoSingleplay -> loads the fully
-                            // LOCAL PvE scene (GS_Singleplay, no Photon, no server). Device logs showed this request
-                            // (utype 80) arriving and being dropped as unhandled, so single mode silently never started.
-                            // One echoing success reply is the whole handshake. Ids from the runtime EntityDef extraction.
-                            byte useRecord = r.U8();
-                            int level = r.I32();
-                            var rw = new KbeWriter(); rw.I32(AvatarDef.SuccessCode); rw.U8(useRecord); rw.I32(level);
-                            await SendResult(conn, s, eid, AvatarDef.Method_onLoadSingleGameResult, rw);
-                            Log.Info("kbe", $"<- reqLoadSingleGame(useRecord={useRecord}, level={level}) -> onLoadSingleGameResult(200) [single/story mode -> local scene]");
-                            break;
-                        }
                         case AvatarDef.Req.ReqCommonRequest:
                         {
                             // Generic request channel (reqCommonRequest): a CommonRequest{CallId, Method, Content}
-                            // wrapped in a KBE blob. Used for equip/unequip. Parse + route + reply in a helper.
+                            // wrapped in a KBE blob, for every CommonRequest kind. Parse + route + reply in a helper.
                             byte[] reqBlob = r.Blob();
                             await HandleCommonRequest(conn, s, eid, reqBlob);
                             break;
@@ -870,8 +862,8 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                             await _profile.Handle(new ConnOut(conn, s), conn.AccountId, eid, utype, r);
                             break;
                         case var p when AvatarStoreHandlers.Handles(p):
-                            // Wave 6 rest-of-table rows (store/armor/custom weapon/inlay echoes, fail-closed event rows,
-                            // createGuild): table-driven, one reply each.
+                            // Wave 6 rest-of-table rows (store/armor/custom weapon/inlay echoes, fail-closed event rows):
+                            // table-driven, one reply each.
                             await _storeRows.Handle(new ConnOut(conn, s), conn.AccountId, eid, utype, r);
                             break;
                         default:
@@ -906,6 +898,3 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
         _cts.Dispose();
     }
 }
-
-/// <summary>Where the KBE listener advertises baseapp. Set by the host when the listener binds.</summary>
-public static class Ports { public static ushort Kbe = 20013; }

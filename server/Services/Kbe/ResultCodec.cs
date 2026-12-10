@@ -12,8 +12,6 @@ namespace Cnr.Services.Kbe;
 public static class ResultCodec
 {
     public const string ResultResponseType = EquipCodec.TypeUrlPrefix + "CompetitionResultResponse";
-    public const string WeaponRelationResponseType = EquipCodec.TypeUrlPrefix + "TryAddWeaponRelationResponse";
-    public const string BattlePassExpResponseType = EquipCodec.TypeUrlPrefix + "TryReceiveBattlePassExtraRewardsResponse";
 
     public const uint RatingS = 1;   // GameRatingTag.S
     public const uint RatingC = 4;   // GameRatingTag.C

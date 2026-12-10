@@ -239,7 +239,7 @@ public static class AvatarDataBuilder
         // The properties share a fixed login budget; types over it are logged (the client then fetches them itself).
         var leftOut = AvatarProfileCodec.WriteUgcItems(w, a.UgcLimits, a.Online?.Ugc, ugcBudget);
         if (leftOut.Count > 0 && ugcBudget > 0)
-            Cnr.Core.Log.Warn("login", $"ugcItems: properties of type(s) {string.Join(",", leftOut)} left out (over the {Online.Ugc.UgcCodec.LoginPropertyBudget} B login budget)");
+            Cnr.Core.Log.Warn("login", $"ugcItems: properties of type(s) {string.Join(",", leftOut)} left out (over the {ugcBudget} B login budget)");
 
         // field 10: systemArmors map<uint32 armorId, SystemArmorExtraData{properties, tempProperties, maxItemNum}>: the
         // armor's attributes (initial or stored, Online/Equip/ArmorReforge). An empty value left a rinseable armor without

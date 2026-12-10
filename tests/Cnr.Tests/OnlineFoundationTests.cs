@@ -43,8 +43,6 @@ public sealed class OnlineFoundationTests
         Assert.Equal(Day0, Periods.DayStart((ulong)T0));
         Assert.Equal(Monday0, Periods.WeekStart((ulong)T0));
         Assert.Equal(DayOfWeek.Monday, DateTimeOffset.FromUnixTimeSeconds((long)Monday0).DayOfWeek);
-        Assert.Equal(LoginExtraDataBuilder.DayStart((ulong)T0), Periods.DayStart((ulong)T0));   // the old helpers call through
-        Assert.Equal(LoginExtraDataBuilder.WeekStart((ulong)T0), Periods.WeekStart((ulong)T0));
         Assert.Equal(Monday0 + Periods.Week, Periods.WeekStart(Monday0 + Periods.Week));         // Monday 00:00 starts a week
         Assert.Equal(Monday0, Periods.WeekStart(Monday0 + Periods.Week - 1));                     // Sunday 23:59:59 does not
     }

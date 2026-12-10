@@ -217,7 +217,7 @@ public sealed class WeaponsOnlineTests
             w.LenField(2, [0x08, 0x2d, 0x10, 0x05]);                                        // {45: +5}: no relations
         });
         Assert.Equal("0a06" + "088004" + "108c01", Hex(r.Value));                          // {512: 140}
-        Assert.Equal(ResultCodec.WeaponRelationResponseType, r.TypeUrl);
+        Assert.Equal("type.googleapis.com/riovox.protocol.kbe.client.TryAddWeaponRelationResponse", r.TypeUrl);
         k.Common("TryAddWeaponRelationRequest", w => w.LenField(2, [0x08, 0x80, 0x04, 0x10, 0xff, 0xff, 0x03]));
         Assert.Equal(5500u, k.Acc.Online.Weapons.Relations[512].Value);                   // clamped at the top threshold
         // No relation table at all: an empty map (the answer before this step).

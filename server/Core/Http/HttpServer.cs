@@ -160,7 +160,7 @@ public sealed class HttpServer : IAsyncDisposable
         }
 
         byte[] body = [];
-        if (headers.TryGetValue("Transfer-Encoding", out var te) && te.Contains("chunked", StringComparison.OrdinalIgnoreCase))
+        if (chunked)
         {
             body = await ReadChunked(r, ct);
         }

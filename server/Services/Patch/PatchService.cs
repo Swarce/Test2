@@ -17,6 +17,10 @@ namespace Cnr.Services.Patch;
 /// fabricates a patch or a manifest: authoring a real InjectFix patch needs the InjectFix toolchain against the
 /// game's own assembly (or runtime-decoded method bodies), and the exact version/config format is confirmed
 /// from a device log -- until then this only transports files we actually have.
+///
+/// Unreachable today: <c>CodeUpdate::DefineServerUri</c> hard-codes <c>https://</c> on the bare RESOURCE address the
+/// router hands out (RouterService.AddressOnlyKeys), so the fetch is refused on port 443 and never reaches this plain-HTTP
+/// server; the game keeps its shipped code. Kept for a RESOURCE setup that does reach it.
 /// </summary>
 public sealed class PatchService
 {
@@ -57,8 +61,7 @@ public sealed class PatchService
         catch (Exception e) { Log.Error("patch", $"read failed for {full}: {e.Message}"); return HttpResponse.Empty(500); }
 
         Log.Info("patch", $"serving {req.Path} from {rel} ({body.Length} bytes)");
-        if (req.Method == "HEAD") return new HttpResponse { ContentType = "application/octet-stream" };
-        return HttpResponse.Bytes(body);
+        return HttpResponse.Bytes(body); // HEAD too: Content-Length is the file size, HttpServer leaves the body out
     }
 
     /// <summary>

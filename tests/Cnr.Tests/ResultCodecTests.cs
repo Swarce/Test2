@@ -110,7 +110,5 @@ public sealed class ResultCodecTests
     public void Response_type_urls_name_the_client_messages()
     {
         Assert.Equal("type.googleapis.com/riovox.protocol.kbe.client.CompetitionResultResponse", ResultCodec.ResultResponseType);
-        Assert.Equal("type.googleapis.com/riovox.protocol.kbe.client.TryAddWeaponRelationResponse", ResultCodec.WeaponRelationResponseType);
-        Assert.Equal("type.googleapis.com/riovox.protocol.kbe.client.TryReceiveBattlePassExtraRewardsResponse", ResultCodec.BattlePassExpResponseType);
     }
 }

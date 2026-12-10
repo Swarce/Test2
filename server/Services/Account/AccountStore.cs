@@ -51,7 +51,7 @@ public sealed class LocalAccount
     public List<uint> ChatBubbles { get; set; } = [];       // bubbles the player equipped (AvatarData.chatBubbles, field 18)
     public List<UserFlag> UserFlags { get; set; } = [];     // OperateUserFlagsRequest state; emitted at login as LoginExtraData.clientRecord
     // The period the stored daily (FlagType 1) / weekly (FlagType 2) flags belong to: the unix second of that UTC day's
-    // 00:00 / that week's Monday 00:00 (LoginExtraDataBuilder.DayStart / WeekStart). 0 (a save written before these
+    // 00:00 / that week's Monday 00:00 (Periods.DayStart / WeekStart). 0 (a save written before these
     // existed) never matches a real period, so such flags count as stale: the next daily/weekly write clears them first
     // and the login does not emit them, which is what the client itself does with a stale bucket.
     public ulong DailyFlagsStamp { get; set; }
@@ -317,7 +317,20 @@ public sealed class AccountStore
         _file = data != null ? TryParse(data)! : new AccountFile();
         if (data == null && File.Exists(_path))
             throw new InvalidOperationException($"{_path} exists but neither it nor its backups can be read; refusing to overwrite it");
+        DeleteStaleTempFiles(saveDir);
         Log.Info("account", $"{_file.Accounts.Count} local account(s)");
+    }
+
+    /// <summary>Remove temp files a crashed or failed earlier write left behind (AtomicFile names them
+    /// accounts.json.&lt;pid&gt;-&lt;guid&gt;.tmp). One store owns the folder, so none of them is in use.</summary>
+    private static void DeleteStaleTempFiles(string saveDir)
+    {
+        if (!Directory.Exists(saveDir)) return;
+        foreach (var tmp in Directory.EnumerateFiles(saveDir, "accounts.json.*.tmp"))
+        {
+            try { File.Delete(tmp); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Warn("account", $"cannot delete {Path.GetFileName(tmp)}: {e.Message}"); }
+        }
     }
 
     private static AccountFile? TryParse(byte[] d)
@@ -418,7 +431,7 @@ public sealed class AccountStore
                 };
                 acc.AvatarId = acc.AccountId;
                 _file.Accounts.Add(acc);
-                Save();
+                SaveOrWarn();
                 Log.Info("account", $"created local account {acc.AccountId} (world login)");
             }
             // Bring the online state to the current schema and run the per-login upkeep (coupon refill, epoch roll).
@@ -471,8 +484,8 @@ public sealed class AccountStore
     }
 
     /// <summary>Equip <paramref name="weaponId"/> into loadout slot <paramref name="slot"/> (replacing whatever
-    /// was there), persisting immediately. Returns false only for an unknown account id. The caller verifies
-    /// ownership before calling.</summary>
+    /// was there), persisting immediately. Returns false only for an unknown account id. Ownership is not checked (the
+    /// client only offers owned weapons).</summary>
     public bool SetEquippedWeapon(ulong accountId, int slot, uint weaponId, bool isSystem)
     {
         lock (_gate)
@@ -484,7 +497,7 @@ public sealed class AccountStore
             e.WeaponId = weaponId;
             e.IsSystem = isSystem;
             acc.EquippedWeapons.Sort((x, y) => x.Slot.CompareTo(y.Slot));
-            Save();
+            SaveOrWarn();
             return true;
         }
     }
@@ -534,7 +547,7 @@ public sealed class AccountStore
             var acc = _file.Accounts.FirstOrDefault(a => a.AccountId == accountId);
             if (acc == null) return false;
             int n = acc.EquippedWeapons.RemoveAll(x => x.Slot == slot);
-            if (n > 0) Save();
+            if (n > 0) SaveOrWarn();
             return n > 0;
         }
     }

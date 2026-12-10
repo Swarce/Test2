@@ -57,7 +57,6 @@ public sealed class WireMessage
     public byte[] Bytes(int number) => First(number)?.Bytes ?? [];
     public IEnumerable<WireField> All(int number) => Fields.Where(f => f.Number == number);
 
-    /// <summary>Compact one-line rendering for logs: field numbers with values, nested messages guessed.</summary>
     /// <summary>Field numbers, wire types and sizes only, without values: safe to log for sensitive messages.</summary>
     public static string Outline(byte[] data)
     {
@@ -66,6 +65,7 @@ public sealed class WireMessage
         return "{ " + string.Join(' ', parts) + " }";
     }
 
+    /// <summary>Compact one-line rendering for logs: field numbers with values, nested messages guessed.</summary>
     public static string Describe(byte[] data, int maxLen = 600, int depth = 0)
     {
         if (data.Length == 0) return "{}";

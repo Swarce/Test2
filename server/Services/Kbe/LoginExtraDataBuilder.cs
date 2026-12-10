@@ -31,17 +31,9 @@ public static class LoginExtraDataBuilder
     /// permanent.</summary>
     public static int NormalizeFlagType(int flagType) => flagType is Daily or Weekly ? flagType : Permanent;
 
-    /// <summary>The client's GetStartServerTime(0) on a non-CN build (IsCNVersion is false): 00:00 UTC of
-    /// <paramref name="now"/>'s day, in unix seconds. Unsigned arithmetic, as in the client.</summary>
-    public static ulong DayStart(ulong now) => Periods.DayStart(now);
-
-    /// <summary>The client's GetStartWeekTime(0) on a non-CN build: Monday 00:00 UTC of <paramref name="now"/>'s week
-    /// (offset 259200 = 3 days, because unix day 0 is a Thursday).</summary>
-    public static ulong WeekStart(ulong now) => Periods.WeekStart(now);
-
-    /// <summary>The period stamp the client compares a bucket with: <see cref="DayStart"/> for daily,
-    /// <see cref="WeekStart"/> for weekly.</summary>
-    public static ulong PeriodStart(int flagType, ulong now) => flagType == Daily ? DayStart(now) : WeekStart(now);
+    /// <summary>The period stamp the client compares a bucket with: <see cref="Periods.DayStart(ulong)"/> for daily,
+    /// <see cref="Periods.WeekStart(ulong)"/> for weekly.</summary>
+    public static ulong PeriodStart(int flagType, ulong now) => flagType == Daily ? Periods.DayStart(now) : Periods.WeekStart(now);
 
     /// <summary>
     /// The <c>extra</c> blob for this account at <paramref name="now"/> (the same unix seconds sent as alias 23's
@@ -83,8 +75,8 @@ public static class LoginExtraDataBuilder
 
         var cr = new ProtoWriter();
         WriteEntries(cr, FCustomFlags, buckets[Permanent]);
-        WriteBucket(cr, FDailyFlags, buckets[Daily], a.DailyFlagsStamp, DayStart(now));
-        WriteBucket(cr, FWeeklyFlags, buckets[Weekly], a.WeeklyFlagsStamp, WeekStart(now));
+        WriteBucket(cr, FDailyFlags, buckets[Daily], a.DailyFlagsStamp, Periods.DayStart(now));
+        WriteBucket(cr, FWeeklyFlags, buckets[Weekly], a.WeeklyFlagsStamp, Periods.WeekStart(now));
         if (cr.Length == 0) return [];
 
         var w = new ProtoWriter();

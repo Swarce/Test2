@@ -78,8 +78,8 @@ public static class KbeArgs
     }
 }
 
-/// <summary>What a row answers: an echo with 200, a fail-closed non-200, or the guild "name exists" code.</summary>
-public enum StoreOutcome { Echo, FailClosed, GuildNameExists }
+/// <summary>What a row answers: an echo with 200 or a fail-closed non-200.</summary>
+public enum StoreOutcome { Echo, FailClosed }
 
 /// <summary>What an answer function can touch: the store, the caller's account, the weapon config lookup and the game
 /// config (empty when none is attached).</summary>
@@ -105,7 +105,7 @@ public sealed record StoreRow(
 
 /// <summary>
 /// Wave 6 (design "avatar track"): table-driven answers for the LIVE rest-of-table Avatar base methods (store,
-/// armor, custom weapon, inlay cards, event and promo rows, createGuild).
+/// armor, custom weapon, inlay cards, event and promo rows). reqCreateGuild (10) is answered by Online/Guild.
 /// <list type="bullet">
 /// <item>Echo rows: the client edits its own cache on 200, so the reply is 200 plus the request arguments. 105 and 107
 /// also persist ownership and mirror the client's debris deduction (props 13 / 14 / 17), 106 the equipped skin, 98 the weapon grade, 103/104 the inlay card per slot (and move it out of /
@@ -116,7 +116,6 @@ public sealed record StoreRow(
 /// <item>Fail-closed rows: an empty success would wipe client state, or there is no server data to give. They answer
 /// -1. In every one of them the client's CommonCtrl handler calls RequestServerResultCtrl::Exit before any result test
 /// (spinner closes) and the Avatar handler skips its 200 branch straight to fireOut (cache untouched).</item>
-/// <item>createGuild (10) answers -103 ("Guild_NameExist"), the only guild call reachable without a guild.</item>
 /// </list>
 /// The 11 DEAD utypes (29, 40, 44, 52, 90, 100, 102, 112, 115, 120, 123) and the guild-only rows are not here, nor 99 / 101
 /// (inlay-card exchange and chest: they draw from the game config, Online/Weapons/WeaponKbeMethods.cs).
@@ -129,8 +128,6 @@ public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint gra
     private const int Ok = AvatarDef.SuccessCode;
     /// <summary>The non-200 code the fail-closed rows send. Any non-200 works (the client tests == 200 only).</summary>
     public const int FailClosedCode = -1;
-    /// <summary>GuildCtrl::OnCreateGuildResult shows "Guild_NameExist" for -103.</summary>
-    public const int GuildNameExistCode = -103;
     /// <summary>GradeType.GradeSs, the highest grade in the enum; the client UI caps at the weapon's own maxGrade.</summary>
     public const uint MaxGrade = 6;
     /// <summary>Bound on the persisted equipped weapon-skin list.</summary>
@@ -159,9 +156,6 @@ public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint gra
     public static readonly StoreRow[] Rows =
     [
         // utype, name, request args (table line) | alias, reply name, reply args (table line)
-        new(10, "reqCreateGuild", "UNICODE,UNICODE",                         // avatar_table.txt:26
-            24, "onCreateGuildResult", "INT32",                              // avatar_table.txt:129
-            StoreOutcome.GuildNameExists, (_, a) => ([N(GuildNameExistCode)], "no offline guilds (Guild_NameExist)")),
         new(41, "reqReplaceArmorReforge", "UINT32,UINT8,UINT8",              // avatar_table.txt:43
             49, "onReplaceArmorReforgeResult", "INT32,UINT32,UINT8,BLOB",    // avatar_table.txt:154
             StoreOutcome.Echo, ReplaceArmorReforge),

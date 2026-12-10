@@ -64,9 +64,8 @@ public static class NativeEntry
                 Log.Info("embedded", server.OfficialGallery is { } g
                     ? $"live workshop: {g.Status().State}"
                     : "live workshop: not available (no HTTPS bridge); the gallery shows own shares only");
-                server.Start();
+                server.Start(); // logs the "ready" line with the bound ports
                 _server = server;
-                Log.Info("embedded", $"ready: http={settings.HttpPort} kbe={settings.KbePort}");
             }
             return 0;
         }

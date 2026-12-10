@@ -2,6 +2,7 @@ using System.Net.Sockets;
 using Cnr.Core;
 using Cnr.Services.Account;
 using Cnr.Services.Kbe;
+using Cnr.Services.Online.Common;
 
 namespace Cnr.Tests;
 
@@ -146,13 +147,13 @@ public sealed class UgcLimitAndUserFlagTests
     [Fact]
     public void Period_starts_match_the_client_formulas()
     {
-        Assert.Equal(1796774400UL, LoginExtraDataBuilder.DayStart(T0));
-        Assert.Equal(1796601600UL, LoginExtraDataBuilder.WeekStart(T0));
+        Assert.Equal(1796774400UL, Periods.DayStart(T0));
+        Assert.Equal(1796601600UL, Periods.WeekStart(T0));
         Assert.Equal(DayOfWeek.Monday, DateTimeOffset.FromUnixTimeSeconds(1796601600).DayOfWeek);
-        Assert.Equal(1797379200UL, LoginExtraDataBuilder.DayStart(T0 + 7 * 86400));
-        Assert.Equal(1797206400UL, LoginExtraDataBuilder.WeekStart(T0 + 7 * 86400));
-        Assert.Equal(1796601600UL, LoginExtraDataBuilder.WeekStart(1796601600));          // Monday 00:00 is its own week
-        Assert.Equal(1795996800UL, LoginExtraDataBuilder.WeekStart(1796601599));          // Sunday 23:59:59 is the week before
+        Assert.Equal(1797379200UL, Periods.DayStart(T0 + 7 * 86400));
+        Assert.Equal(1797206400UL, Periods.WeekStart(T0 + 7 * 86400));
+        Assert.Equal(1796601600UL, Periods.WeekStart(1796601600));          // Monday 00:00 is its own week
+        Assert.Equal(1795996800UL, Periods.WeekStart(1796601599));          // Sunday 23:59:59 is the week before
     }
 
     [Theory]

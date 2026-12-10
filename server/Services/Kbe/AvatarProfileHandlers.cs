@@ -11,9 +11,10 @@ public interface IKbeOut
 }
 
 /// <summary>
-/// Avatar profile base methods (rename, signature, icon frame, chat bubble, records, custom actions, slot messages,
-/// private-chat echo, weapon-slot unlock, the daily login reward claim, quiet drops) and the two profile CommonRequests (OperateUserFlags,
-/// NewExtendUgcItemLimit). Time comes from the store's <see cref="IClock"/>, the same clock alias 23's <c>now</c> uses. Same shape as KbeListener's CommonRequest handling: the arguments are parsed
+/// Avatar profile base methods (rename, signature, icon frame, chat bubble, records, slot messages, private-chat echo,
+/// weapon-slot unlock, the daily login reward claim, quiet drops) and the two profile CommonRequests (OperateUserFlags,
+/// NewExtendUgcItemLimit). Custom actions (54) and props expiry (53) are online handlers (Online/Benefit,
+/// Online/Weapons), which the listener asks first. Time comes from the store's <see cref="IClock"/>, the same clock alias 23's <c>now</c> uses. Same shape as KbeListener's CommonRequest handling: the arguments are parsed
 /// synchronously (before the first await), then the replies are awaited in order through <see cref="IKbeOut"/>.
 /// Persisted state lives in <see cref="AccountStore"/> and comes back at login (AvatarDataBuilder, the login 511).
 /// Every handled request logs one line "&lt;- name(args) -&gt; result"; device checks grep for it.
@@ -31,11 +32,6 @@ public sealed class AvatarProfileHandlers(AccountStore store)
     public const int MaxUserFlags = 256;
     /// <summary>Icon frames / chat bubbles listed for the login; the oldest drops out (the current one is the newest).</summary>
     public const int MaxIconFrames = 256, MaxChatBubbles = 256;
-
-    /// <summary>CustomAction.WatchAdsForGem.</summary>
-    public const int CustomActionWatchAdsForGem = 1;
-    /// <summary>The code notifyCustomAction(WatchAdsForGem) gets; any non-200 works (the client tests == 200 only).</summary>
-    public const int CustomActionRefusedCode = -1;
 
     /// <summary>Store records[key] = value under the store lock. Key 10 is never stored (D1); a new key over
     /// <see cref="MaxRecords"/> is refused. Returns true when the account changed.</summary>
@@ -61,8 +57,7 @@ public sealed class AvatarProfileHandlers(AccountStore store)
     public static bool Handles(ushort utype) => utype is
         AvatarDef.Req.ModifyAvatarNickName or AvatarDef.Req.ModifyAvatarIconFrame or AvatarDef.Req.ModifyChatBubble or
         AvatarDef.Req.ModifyIntroduction or AvatarDef.Req.UpdateAvatarStateNew or AvatarDef.Req.SendMessage or
-        AvatarDef.Req.UnlockWeaponSlots or AvatarDef.Req.NotifyPropsExpired or AvatarDef.Req.NotifyCustomAction or
-        AvatarDef.Req.ExtendUgcItemLimit or AvatarDef.Req.AddProps or AvatarDef.Req.GetSlotBroadcastMessages or
+        AvatarDef.Req.UnlockWeaponSlots or AvatarDef.Req.ExtendUgcItemLimit or AvatarDef.Req.AddProps or AvatarDef.Req.GetSlotBroadcastMessages or
         AvatarDef.Req.UpdateAvatarRecord or AvatarDef.Req.ReceivePlayerLoginsRewards;
 
     private static Task Method(IKbeOut o, int eid, byte alias, byte[] args)
@@ -165,32 +160,6 @@ public sealed class AvatarProfileHandlers(AccountStore store)
                 Log.Info("kbe", $"<- reqModifyChatBubble({bubbleId}) -> onReqModifyChatBubble(200)");
                 break;
             }
-            case AvatarDef.Req.NotifyCustomAction:
-            {
-                int action = r.I32();
-                string text = r.Unicode();
-                int extra = r.I32();
-                r.I32(); r.I32();                     // a, b (unused by the reply)
-                if (action == CustomActionWatchAdsForGem)
-                {
-                    // CommonCtrl::OnCustomActionResult (0x3F37DF0), action 1 on 200: AdsTimePrefs, then `cbz x19` on the
-                    // RewardList (0x3F3804C), which the Avatar layer passes as null for an empty blob (0x3D69F9C) -> NRE.
-                    // A non-200 still closes the spinner (RequestServerResultCtrl::Exit at 0x3F37FAC, before the 200 test)
-                    // and the Avatar layer skips AddDailyLimitNum. No ads offline, so no gems.
-                    await Method(o, eid, AvatarDef.Method_onCustomActionResultNew,
-                        AvatarProfileCodec.CustomActionResult(CustomActionRefusedCode, action, extra, Array.Empty<byte>()));
-                    Log.Info("kbe", $"<- notifyCustomAction(action={action}, extra={extra}, len={text.Length}) -> onCustomActionResultNew({CustomActionRefusedCode}) (WatchAdsForGem: no ads offline)");
-                    break;
-                }
-                var rec = AvatarProfileCodec.CustomActionRecord(action, extra);
-                if (rec is { } kv && kv.Key != AvatarDef.PinnedRecordKey)
-                    store.MutateIf(accountId, a => SetRecord(a, kv.Key, kv.Value));
-                await Method(o, eid, AvatarDef.Method_onCustomActionResultNew,
-                    AvatarProfileCodec.CustomActionResult(ok, action, extra, Array.Empty<byte>()));
-                Log.Info("kbe", $"<- notifyCustomAction(action={action}, extra={extra}, len={text.Length}) -> onCustomActionResultNew(200, no rewards)" +
-                                (rec is { } p ? $" record[{p.Key}]={p.Value}" : ""));
-                break;
-            }
             case AvatarDef.Req.GetSlotBroadcastMessages:
                 await Method(o, eid, AvatarDef.Method_onReqGetSlotBroadcastMessages, AvatarProfileCodec.SlotBroadcastMessagesResult(Array.Empty<byte>()));
                 Log.Info("kbe", "<- reqGetSlotBroadcastMessages() -> onReqGetSlotBroadcastMessages(empty)");
@@ -263,11 +232,9 @@ public sealed class AvatarProfileHandlers(AccountStore store)
                 break;
             }
             case AvatarDef.Req.UpdateAvatarStateNew:
-            case AvatarDef.Req.NotifyPropsExpired:
             case AvatarDef.Req.ExtendUgcItemLimit:
             case AvatarDef.Req.AddProps:
-                // Fire-and-forget: the client has no reply method for these (5 presence, 53 try-card expiry) or no
-                // live caller (65, 77). Debug level: utype 5 alone arrives dozens of times per session.
+                // Fire-and-forget: the client has no reply method for these (5 presence) or no live caller (65, 77). Debug level: utype 5 alone arrives dozens of times per session.
                 Log.Debug("kbe", $"<- utype {utype} (no reply method) -> dropped");
                 break;
             default:

@@ -268,7 +268,6 @@ public sealed class AvatarProfileTests
         var (store, acc) = NewStore();
         var h = new AvatarProfileHandlers(store);
         Assert.Empty(await Call(h, acc.AccountId, "010000000500" + "12000000" + "08011a0e434e524650535f7631382e362e30")); // 5
-        Assert.Empty(await Call(h, acc.AccountId, "010000003500" + "06000000" + "07000000"));                              // 53
         Assert.Empty(await Call(h, acc.AccountId, "010000004100" + "01000000"));                                           // 65
         Assert.Empty(await Call(h, acc.AccountId, "010000004d00" + "00000000000000000100000002000000"));                   // 77
     }
@@ -334,23 +333,6 @@ public sealed class AvatarProfileTests
         var frames = await Call(new AvatarProfileHandlers(store), acc.AccountId, "010000000300" + "07000000");
         Assert.Equal(["fa010d000100000042c800000007000000"], frames); // V11
         Assert.Equal(7, store.Get(acc.AccountId)!.ChatBubbleId);
-    }
-
-    [Fact]
-    public async Task Custom_action_replies_alias_25_and_persists_the_client_record()
-    {
-        var (store, acc) = NewStore();
-        var h = new AvatarProfileHandlers(store);
-        // action 27 (FinishCustomBtnLayout), str "", extra 0, 0, 0 -> no record
-        var frames = await Call(h, acc.AccountId, "010000003600" + "1b000000" + "00000000" + "00000000" + "00000000" + "00000000");
-        Assert.Equal(["fa0115000100000019c80000001b0000000000000000000000"], frames); // V12
-        Assert.Empty(store.Get(acc.AccountId)!.Records);
-        // action 0 (rookie guide) -> records[3] = extra; action 31 -> records[0x13] = 1
-        await Call(h, acc.AccountId, "010000003600" + "00000000" + "00000000" + "05000000" + "00000000" + "00000000");
-        await Call(h, acc.AccountId, "010000003600" + "1f000000" + "02000000" + "6869" + "00000000" + "00000000" + "00000000");
-        var rec = store.Get(acc.AccountId)!.Records;
-        Assert.Equal(5u, rec[3]);
-        Assert.Equal(1u, rec[0x13]);
     }
 
     [Fact]
@@ -647,21 +629,7 @@ public sealed class AvatarProfileTests
         return w.ToArray();
     }
 
-    // ---- review fixes: WatchAdsForGem refused, size caps, no nickname in the log ------------------------------
-
-    [Fact]
-    public async Task Custom_action_watch_ads_for_gem_is_refused_non_200()
-    {
-        var (store, acc) = NewStore();
-        var h = new AvatarProfileHandlers(store);
-        // action 1 (WatchAdsForGem), str "", extra 5: -1 (a 200 with no RewardList throws in CommonCtrl::OnCustomActionResult).
-        var frames = await Call(h, acc.AccountId, "010000003600" + "01000000" + "00000000" + "05000000" + "00000000" + "00000000");
-        Assert.Equal(["fa0115000100000019ffffffff010000000500000000000000"], frames);
-        Assert.Empty(store.Get(acc.AccountId)!.Records);
-        // The other actions keep their 200 (action 2: no record).
-        frames = await Call(h, acc.AccountId, "010000003600" + "02000000" + "00000000" + "05000000" + "00000000" + "00000000");
-        Assert.Equal(["fa0115000100000019c8000000020000000500000000000000"], frames);
-    }
+    // ---- review fixes: size caps, no nickname in the log ------------------------------
 
     [Fact]
     public async Task Records_are_capped_new_keys_still_answered_but_not_stored()

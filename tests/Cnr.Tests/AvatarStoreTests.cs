@@ -64,7 +64,6 @@ public sealed class AvatarStoreTests
         // utype, request name, request args | alias, reply name, reply args | outcome
         (int, string, string, int, string, string, StoreOutcome)[] pins =
         [
-            (10, "reqCreateGuild", "UNICODE,UNICODE", 24, "onCreateGuildResult", "INT32", StoreOutcome.GuildNameExists),
             (41, "reqReplaceArmorReforge", "UINT32,UINT8,UINT8", 49, "onReplaceArmorReforgeResult", "INT32,UINT32,UINT8,BLOB", StoreOutcome.Echo),
             (42, "reqExchangeArmorProperties", "UINT32,UINT8,UINT32,UINT8,UINT8", 32, "onExchangeArmorPropertiesResult", "INT32,UINT32,UINT8,UINT32,UINT8,UINT8", StoreOutcome.Echo),
             (43, "reqArmorInlay", "UINT32,UINT8,UINT32,UINT8", 8, "onArmorInlayResult", "INT32,UINT32,UINT8,UINT32,UINT8", StoreOutcome.Echo),
@@ -123,7 +122,6 @@ public sealed class AvatarStoreTests
     // 70 uses armor type 1. 108 (component exchange) needs stored components: WeaponsOnlineTests.
 
     [Theory]
-    [InlineData(10, "010000000a00020000006730020000006731", "fa010900010000001899ffffff")] // reqCreateGuild (table:26) -> onCreateGuildResult alias 24 (table:129) code -103
     [InlineData(41, "010000002900d00700000101", "fa0128000100000031c8000000d007000001160000000a04080618020a060801100718050a06080110031801")] // reqReplaceArmorReforge (table:43; save) -> onReplaceArmorReforgeResult alias 49 (table:154) code 200 + SystemArmorExtraData{the initial attributes of armor 2000 for avatar 10000001: Power/All 2, ReloadTime/SubMachine 5, ReloadTime/Sniper 1}
     [InlineData(42, "010000002a00d007000001d20700000101", "fa0114000100000020c8000000d007000001d20700000101")] // reqExchangeArmorProperties (table:44) -> onExchangeArmorPropertiesResult alias 32 (table:137) code 200
     [InlineData(43, "010000002b00d007000001d207000001", "fa0113000100000008c8000000d007000001d207000001")] // reqArmorInlay (table:45) -> onArmorInlayResult alias 8 (table:113) code 200
@@ -160,18 +158,13 @@ public sealed class AvatarStoreTests
         var f = Bytes(expectedFrame);
         Assert.Equal(row.Alias, f[8]);
         int code = BitConverter.ToInt32(f, 9);
-        Assert.Equal(row.Outcome switch
-        {
-            StoreOutcome.Echo => AvatarDef.SuccessCode,
-            StoreOutcome.FailClosed => AvatarStoreHandlers.FailClosedCode,
-            _ => AvatarStoreHandlers.GuildNameExistCode,
-        }, code);
+        Assert.Equal(row.Outcome == StoreOutcome.Echo ? AvatarDef.SuccessCode : AvatarStoreHandlers.FailClosedCode, code);
     }
 
     // ---- fail-closed rows persist nothing --------------------------------------------------------------------
 
     [Fact]
-    public async Task Fail_closed_and_guild_rows_leave_the_save_untouched()
+    public async Task Fail_closed_rows_leave_the_save_untouched()
     {
         var (_, acc, h, dir) = New();
         var path = Path.Combine(dir, "accounts.json");
@@ -328,7 +321,7 @@ public sealed class AvatarStoreTests
     {
         var (store, acc, h, _) = New();
         await Assert.ThrowsAsync<KbeShort>(() => Call(h, acc.AccountId, Req(105, w => w.U8(1))));
-        await Assert.ThrowsAsync<FormatException>(() => Call(h, acc.AccountId, Req(10, w => { w.U32(0xFFFFFFF0); w.U8(0x41); })));
+        await Assert.ThrowsAsync<FormatException>(() => Call(h, acc.AccountId, Req(110, w => { w.U32(0xFFFFFFF0); w.U8(0x41); })));
         Assert.Empty(store.Get(acc.AccountId)!.SystemWeaponSkins);
     }
 

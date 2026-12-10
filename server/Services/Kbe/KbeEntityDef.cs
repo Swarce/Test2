@@ -19,8 +19,8 @@ public static class AvatarDef
     /// <summary>
     /// onConnectInitSuccessNew(avatarId: uint64, now: uint64, datas: blob, extra: blob) — the Avatar base
     /// method the server calls to finish login; its handler is what makes the game leave the login screen.
-    /// The two blobs carry the avatar's initial state and their format is not yet known (the handler body is
-    /// in the HTProtect-decrypted segment, kept from the extraction for analysis). Alias id 23, methodUtype 146.
+    /// The two blobs carry the avatar's initial state: <c>datas</c> is the AvatarData protobuf (AvatarDataBuilder),
+    /// <c>extra</c> the LoginExtraData protobuf (LoginExtraDataBuilder). Alias id 23, methodUtype 146.
     /// </summary>
     public const byte Method_onConnectInitSuccessNew = 23;
 
@@ -160,8 +160,9 @@ public static class AvatarDef
     /// <summary>
     /// Every buy-result handler in the client branches on <c>result == 200</c> (confirmed by disassembling the
     /// decrypted libil2cpp.so: each onBuy*Result begins with <c>cmp wN, #0xc8</c>). 200 is the KBEngine success
-    /// code; on it the client adds the purchased id to its local owned-collection, so an offline buy needs only
-    /// a 200 reply echoing the id(s) — no server-side ownership store. See docs/research/04-kbengine.md.
+    /// code; on it the client adds the purchased id to its local owned-collection, so an offline buy is a 200 reply
+    /// echoing the id(s). The client reloads its inventory at every login, so the server persists each buy in
+    /// AccountStore before the reply and hands it back in the login AvatarData. See docs/research/04-kbengine.md.
     /// </summary>
     public const int SuccessCode = 200;
 
@@ -179,7 +180,7 @@ public static class AvatarDef
     /// </summary>
     public const byte Method_onEnterGuildResult = 29;
 
-    /// <summary>onCommonResponse(blob) — the ack for the generic reqCommonRequest channel (equip/unequip, ...),
+    /// <summary>onCommonResponse(blob) — the ack for the generic reqCommonRequest channel (every CommonRequest kind),
     /// correlated by the CommonRequest.CallId echoed in the CommonResponse. Alias 21 (methodUtype 227), from the
     /// recovered Avatar idmethods table (same source as the ids above).</summary>
     public const byte Method_onCommonResponse = 21;
@@ -196,16 +197,18 @@ public static class AvatarDef
     /// i.e. load the fully LOCAL single/story PvE scene (GS_Singleplay). The cleanest offline-match path: no Photon.</summary>
     public const byte Method_onLoadSingleGameResult = 39;
     /// <summary>onReqMatchResult(int32 success, uint64 nextMatchTime) — utype 188. Ack of reqMatch (closes the
-    /// requesting spinner; BattleMatchingCtrl shows "matching" on success). NOT answered with success yet: the client
-    /// would then run JoinMathBattle -> a LIVE Photon connect, which hangs offline (see docs/design/offline-matches.md).</summary>
+    /// requesting spinner; BattleMatchingCtrl shows "matching" on success). Answered by the online handler
+    /// Online/Single/ReqMatchMethod (see docs/design/offline-matches.md for why a plain success would start a LIVE
+    /// Photon connect).</summary>
     public const byte Method_onReqMatchResult = 64;
     /// <summary>onMatchResult(int32 success, int32 region, uint64 gameId) — utype 189. success==200 => client joins
-    /// the Photon room `gameId`. Same caveat as onReqMatchResult.</summary>
+    /// the Photon room `gameId`. See onReqMatchResult.</summary>
     public const byte Method_onMatchResult = 41;
     /// <summary>onMatchBattleResult(int32, uint64, int32, int32, uint32, int32, uint8) — utype 190. END-of-match
     /// rewards (coins/exp/rank/score/doubleReward...), not a start signal.</summary>
     public const byte Method_onMatchBattleResult = 40;
-    // Single-mode callbacks (ids from the extraction; recorded for completeness, no handler yet):
+    // Single-mode callbacks (ids from the extraction), sent by Online/Single (SingleModeActionMethod,
+    // SingleModeCashGiftboxMethod):
     /// <summary>onSingleModeActionResult(int32, int32, int32) — utype for notifySingleModeAction(81).</summary>
     public const byte Method_onSingleModeActionResult = 80;
     /// <summary>onSingleModeCashGiftboxResult(int32) — reply to reqSingleModeCashGiftbox(82).</summary>
@@ -245,16 +248,16 @@ public static class AvatarDef
         public const ushort AddProps           = 77;  // (int32, int32, int32, int32) — admin/debug add, no live caller (avatar_table.txt:67); dropped
         public const ushort BuyLimitedPurchase = 88;  // (uint32 id)
         public const ushort BuySpecialStoreItem = 124; // (uint32 id, uint8)
-        public const ushort ReqCommonRequest   = 126; // (blob CommonRequest) — generic request RPC (equip/unequip)
+        public const ushort ReqCommonRequest   = 126; // (blob CommonRequest) — generic CommonRequest channel (every kind)
         // Recovered from the runtime EntityDef extraction (kbe-extract/cnr-entitydef.json): base-method utypes.
         public const ushort ReqLoadSingleGame  = 80;  // (uint8 useRecord, int32 difficulty) — single/story mode entry; HANDLED
         public const ushort ReqMatch           = 91;  // (int32 region, uint32 mode, int32, unicode version) — online matchmaking
         public const ushort ReqCancelMatch     = 95;  // () — reply alias 20 onCancelMatchResult (onl_kbe_misc)
         public const ushort NotifyLeaveMatchBattle = 96; // () — no reply callback
-        public const ushort NotifySingleModeAction = 81; // (int32, int32) — single-mode progress ping; reply alias 80. Seen on
-                                                         // device (×5 per story match) and dropped harmlessly: NOT handled.
-        public const ushort ReqSingleModeCashGiftbox = 82; // () — single-mode reward box; reply alias 81. Dropped today = no
-                                                           // reward granted (implement with the box's content when wanted).
+        public const ushort NotifySingleModeAction = 81; // (int32, int32) — single-mode progress ping; reply alias 80
+                                                         // (Online/Single/SingleModeActionMethod)
+        public const ushort ReqSingleModeCashGiftbox = 82; // () — single-mode reward box; reply alias 81
+                                                           // (Online/Single/SingleModeCashGiftboxMethod)
 
         // Avatar profile base methods (table "## base methods": utype name args; line numbers cited).
         public const ushort ModifyAvatarNickName = 1;   // avatar_table.txt:20  (UNICODE name, UINT8 useCard)  -> alias 43

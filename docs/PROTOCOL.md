@@ -11,7 +11,7 @@ descriptors by `RealGameTests.Server_replies_conform_to_the_games_own_schemas` w
 | Account | frontend service `account` | [protocol/account.md](protocol/account.md) |
 | Gateway (NetworkV2) | `POST {gateway}/{path}`, raw protobuf, `authorization` header | [protocol/frontend.md](protocol/frontend.md#gateway-networkv2) |
 | KBEngine | TCP to the `KBE` server from the router | [protocol/kbe.md](protocol/kbe.md) |
-| Resources / patches | HTTP GET to `RESOURCE` / `STORAGE` | 404: the game keeps its cached copy |
+| Resources / patches | HTTP GET to `RESOURCE` / `STORAGE` | 404: the game keeps its cached copy (the IFix fetch on `RESOURCE` uses `https://` and never reaches the server) |
 
 `{front}` is one of three URLs compiled into the game; the patcher makes all three `http://127.0.0.1:15030`.
 The game allows plain HTTP (`insecureHttpOption = 2`, research note 02).
@@ -22,4 +22,7 @@ The game allows plain HTTP (`insecureHttpOption = 2`, research note 02).
 - Login fields: **high** for field numbers, **medium** for semantics (times in seconds is unverified).
 - Fallback response names: **high** for the 97 endpoints whose response type comes from the client's own
   callback; **high** for the naming rule elsewhere (all non-photon request types pair up).
-- KBEngine: **low**; recorded only. Expected; to be confirmed on a device.
+- KBEngine: **high** for the handshake, the login-complete sequence, the heartbeat and the store buys (device-confirmed,
+  docs/STATUS.md); alias and utype ids come only from the runtime entitydef extraction. **Medium** for the online
+  features: each reply follows the client's disassembly; the paths not yet exercised on a device are expected, to be
+  confirmed on a device.

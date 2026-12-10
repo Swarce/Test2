@@ -1,4 +1,5 @@
 using Cnr.Services.Account;
+using Cnr.Services.Online.Common;
 
 namespace Cnr.Services.Kbe;
 
@@ -16,9 +17,9 @@ namespace Cnr.Services.Kbe;
 /// land in its data (AddRewardsToUserData), so only those are persisted (and come back at login as AvatarPropsData
 /// fields 16 / 15). Coin, the debris types and TreasureBox are display-only.</item>
 /// </list>
-/// The panel opens only when ServerSwitches.playerLoginsStartTime/EndTime (alias 79 config) cover now; that push is not
-/// sent, so in practice utype 117 is not expected to arrive (no static caller of PlayerLoginsCtrl::Enter either). This is
-/// the correct, harmless answer if it ever does. Expected; to be confirmed on a device.
+/// The panel opens only when ServerSwitches.playerLoginsStartTime/EndTime (alias 79 config) cover now. The login's alias 79
+/// ServerSwitches push sets that window (ServerSwitchesBuilder; on by default, OnlineSettings.PushServerSwitches), so the
+/// panel opens and utype 117 is expected to arrive. Expected; to be confirmed on a device.
 /// </summary>
 public static class PlayerLogins
 {
@@ -51,7 +52,7 @@ public static class PlayerLogins
     public static int MaxDays => Table.Length;
 
     /// <summary>UTC 00:00 of <paramref name="now"/>'s day, in unix seconds (the client's GetStartServerTime(0)).</summary>
-    public static uint TodayUtc(DateTimeOffset now) => (uint)LoginExtraDataBuilder.DayStart((ulong)now.ToUnixTimeSeconds());
+    public static uint TodayUtc(DateTimeOffset now) => (uint)Periods.DayStart((ulong)now.ToUnixTimeSeconds());
 
     /// <summary>The client's LocallyRefreshPlayerLogins: a stored year/month other than <paramref name="now"/>'s UTC
     /// year/month resets the state to (0, 0, year, month). Returns true when the account changed.</summary>

@@ -21,9 +21,6 @@ public sealed class ServerSettings
     /// <summary>Root folder for saves, logs and content overrides.</summary>
     public string DataDir { get; set; } = Path.Combine(AppContext.BaseDirectory, "data");
 
-    /// <summary>Optional folder the player can reach, where logs are mirrored.</summary>
-    public string? LogMirrorDir { get; set; }
-
     /// <summary>Seconds between [status] lines.</summary>
     public int StatusIntervalSeconds { get; set; } = 60;
 

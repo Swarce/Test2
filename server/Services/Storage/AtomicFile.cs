@@ -4,26 +4,33 @@ namespace Cnr.Services.Storage;
 
 /// <summary>
 /// Crash-safe file writes: write to a temp file, flush to disk, keep rotating backups, then rename
-/// over the target. Never overwrites a file it could not read back. The rename is not followed by a
-/// directory fsync (not exposed by .NET), so after a power cut the previous version may be the one found;
-/// the backups cover that.
+/// over the target. The temp file is removed whatever fails. Write itself reads nothing: refusing to overwrite a
+/// save that cannot be read back is the caller's job (AccountStore's constructor does it). The rename is not followed
+/// by a directory fsync (not exposed by .NET), so after a power cut the previous version may be the one found; the
+/// backups cover that.
 /// </summary>
 public static class AtomicFile
 {
     public const int Backups = 5;
+
+    /// <summary>Tests only: called with the temp path after the data is written and before the flush; throwing from it
+    /// stands in for a failed write (a full disk).</summary>
+    internal static Action<string>? BeforeFlushForTests;
 
     public static void Write(string path, byte[] data)
     {
         var dir = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(dir);
         var tmp = $"{path}.{Environment.ProcessId}-{Guid.NewGuid():N}.tmp"; // unique: two writers never share a temp file
-        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
-        {
-            fs.Write(data);
-            fs.Flush(flushToDisk: true);
-        }
         try
         {
+            // Inside the try: a failed write or flush (disk full) must not leave the partial temp file behind.
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(data);
+                BeforeFlushForTests?.Invoke(tmp);
+                fs.Flush(flushToDisk: true);
+            }
             if (File.Exists(path)) Rotate(path);
             File.Move(tmp, path, overwrite: true);
         }

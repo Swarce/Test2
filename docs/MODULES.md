@@ -7,7 +7,7 @@
 | `server/Core` | `Cnr.Core` | logging, clock, settings, counters, HTTP/1.1 server, protobuf wire helpers |
 | `server/Services` | `Cnr.Services` | game services: router, frontend API, account, KBE, storage, `GameServer` |
 | `hosts/standalone` | `cnr-server` | the server as a computer process (dev loop) |
-| `hosts/embedded` | (M2) | the server as a native library inside the APK; `Live/` binds libcnrboot's HTTPS bridge (`NativeHttpsSender`, only ever inside a `GatedTransport` of `Cnr.Official`) |
+| `hosts/embedded` | `Cnr.Embedded` (`libcnrsrv.so`) | the server as a NativeAOT native library inside the APK (`NativeEntry`: `cnr_start` / `cnr_stop`); `native/` is the C loader `libcnrboot.so` (DT_NEEDED from `libmain.so`, starts the server, in-memory client patches, HTTPS bridge); `Live/` binds libcnrboot's HTTPS bridge (`NativeHttpsSender`, only ever inside a `GatedTransport` of `Cnr.Official`) |
 | `patcher` | `cnr-patch` | APK patcher: zip I/O, metadata rewrite, asset pack merge, signing |
 | `tests/Cnr.Tests` | xunit v3 | unit tests on synthetic data, plus real-game tests behind `CNR_*` |
 | `tools/research` | Python + `rvamap` | facts derived from the player's copy; output in `build/research` |
@@ -46,7 +46,8 @@
   call). Time comes from `IClock`
   so tests (and later the events calendar) can move it.
 - **Logs**: one file per start in `<data>/logs`, ten kept. Every request is logged with sizes, status and
-  duration; unhandled endpoints are logged as `FALLBACK` / `UNHANDLED` once so they are easy to find.
+  duration; unhandled endpoints are easy to find: `FALLBACK` (frontend API, once per endpoint) and `UNHANDLED`
+  (gateway and other HTTP, every call).
 - **Patcher refuses rather than guesses**: exact byte matches, verification of every output entry, and a
   report of every change.
 

@@ -3,7 +3,7 @@ namespace Cnr.Services.Online.Common;
 /// <summary>
 /// The client's period functions (global build, not CN): the day starts at 00:00 UTC (GetStartServerTime, the CN +8 h
 /// offset is not used) and the week on Monday 00:00 UTC (GetStartWeekTime). All arithmetic in unsigned unix seconds,
-/// as in the client. <see cref="Kbe.LoginExtraDataBuilder"/> calls through these.
+/// as in the client. The login flag buckets (<see cref="Kbe.LoginExtraDataBuilder"/>) and every daily/weekly counter use these.
 /// </summary>
 public static class Periods
 {

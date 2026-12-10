@@ -161,8 +161,8 @@ public class RealGameTests
         const ulong now = 1796849698;
         var a = new Cnr.Services.Account.LocalAccount
         {
-            DailyFlagsStamp = Cnr.Services.Kbe.LoginExtraDataBuilder.DayStart(now),
-            WeeklyFlagsStamp = Cnr.Services.Kbe.LoginExtraDataBuilder.WeekStart(now),
+            DailyFlagsStamp = Cnr.Services.Online.Common.Periods.DayStart(now),
+            WeeklyFlagsStamp = Cnr.Services.Online.Common.Periods.WeekStart(now),
         };
         a.UgcLimits[1] = 10; a.UgcLimits[9] = 300; a.UgcLimits[12] = 2;
         a.SystemArmors.Add(5); a.TexturePkgs.Add(7);

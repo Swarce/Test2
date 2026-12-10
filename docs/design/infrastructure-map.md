@@ -24,8 +24,10 @@ Everything starts from ONE bootstrap call, so redirecting it redirects the whole
 Asset delivery is local: Addressables catalog uses local `AssetBundleProvider` ids, **no** remote catalog host — all 171
 bundles (incl. the 53 `ff_late`) are in base.apk. The one exception is `ff_late` via Play Asset Delivery (native Play
 Core `startDownload` → `-15 APP_NOT_OWNED` loop; the `Application.Quit` is stubbed in boot.c). A second boot fetch,
-IFix `CodeUpdate` (`CodePatch/Android/v18.6.0/version.txt` + `.patch.bytes`), is served 404 by `PatchService` → game
-runs shipped code (device-confirmed non-blocking).
+IFix `CodeUpdate` (`CodePatch/Android/v18.6.0/version.txt` + `.patch.bytes`), never reaches the server:
+`CodeUpdate::DefineServerUri` hard-codes `https://` on the bare RESOURCE address, so the connection is refused on 443
+and the game runs its shipped code (non-blocking on the device). `PatchService` (404 unless a file is dropped in) is
+kept for a setup that does reach it.
 
 ## Transport 2 — HTTP `/api` V1: the 15 services (~217 endpoints)
 

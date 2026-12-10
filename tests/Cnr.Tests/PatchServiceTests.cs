@@ -58,6 +58,11 @@ public sealed class PatchServiceTests
             var ok = svc.Handle(Get(url));
             Assert.Equal(200, ok.Status);
             Assert.Equal(payload, ok.Body);
+
+            // HEAD carries the same body, so Content-Length is the file size; HttpServer drops the body bytes for HEAD.
+            var head = svc.Handle(new HttpRequest { Method = "HEAD", Path = url, Headers = new() });
+            Assert.Equal(200, head.Status);
+            Assert.Equal(payload.Length, head.Body.Length);
         }
         finally { try { Directory.Delete(root, true); } catch { } }
     }

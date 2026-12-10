@@ -1,3 +1,4 @@
+using Cnr.Core.Wire;
 using Cnr.Services.Account;
 using Cnr.Services.Kbe;
 using Cnr.Services.Online.Guild;
@@ -18,7 +19,6 @@ public static class ProfileApiCodec
     public const string RankPkg = "riovox.protocol.rank.client.";
     public const string SocialPkg = "riovox.protocol.social.client.";
     public const string StatsPkg = "riovox.protocol.battle_statistic.client.";
-    private const string AnyPrefix = "type.googleapis.com/";
 
     /// <summary>SetIconErrorCode.Success.</summary>
     public const int SetIconSuccess = 1;
@@ -172,7 +172,7 @@ public static class ProfileApiCodec
     public static byte[] RankContent(int rank, ulong id, string contentType, byte[] content)
     {
         var any = new ProtoWriter();
-        any.OptString(1, AnyPrefix + RankPkg + contentType);
+        any.OptString(1, AnyWire.Prefix + RankPkg + contentType);
         if (content.Length > 0) any.LenField(2, content);
         var w = new ProtoWriter();
         w.OptInt32(1, rank);
