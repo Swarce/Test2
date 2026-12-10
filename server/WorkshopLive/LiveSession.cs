@@ -21,35 +21,42 @@ public readonly record struct BlobRead(BlobOutcome Outcome, byte[]? Body)
 }
 
 /// <summary>
-/// The session of the live gallery (design §L.3.7): nothing at game start; on the first live-capable request, in the
-/// background and single-flight: the one guest (guest.json; created once from a random R, never the phone's id), the
-/// gate (<see cref="GatePolicy.Live"/>, persistent seen ids, the guest's L1 rule and the process login budget of one
-/// login plus one re-login, at most 3 per 24 h), the router check (cached for 6 h, refreshed after a failure), and the
-/// stored token (reused across restarts for 24 h) or one guest login (account L1 + the game-session handshake, sealed
-/// and closed after the token: D5.3). The /api reads then carry exactly that token; an auth rejection deletes a stored
-/// token, logs in once and resends that read once, while this process's own fresh token being refused switches live off
-/// (TOKEN_REJECTED, GB1). Every failure ends in a local-only answer, never an error to the client. The guest id, the
-/// tokens, the account name and the game-session addresses are never logged.
+/// The session of the live gallery (design §L.3.7 as changed by §K, user decision D6): nothing at game start; on the
+/// first live-capable request, in the background and single-flight: the one guest (guest.json; created once from a
+/// random R, never the phone's id), the gate (<see cref="GatePolicy.Live"/>, persistent seen ids, the guest's L1 rule and
+/// the process login budget), the router check (cached for 6 h, refreshed after a failure) and - only for a request that
+/// needs a tokened read - one guest login (account L1 + the game-session handshake) whose baseapp connection is then
+/// HELD OPEN by <see cref="GuestSession"/>, sending nothing but the stock keep-alive, and closed 2 minutes after the last
+/// workshop request. The token lives in memory only, as long as its game session (no session.json; an old one is
+/// deleted unread). S3 GETs never log in (they need the router only). Logins: at least 60 s apart, at most 8 per process
+/// and 16 per 24 hours; a request that would need one sooner is answered local-only. An auth rejection is classified
+/// (<see cref="GuestSession.OnRejected"/>): one fresh login and one resend, or live off only after the same failure twice.
+/// Every failure ends in a local-only answer, never an error to the client. The guest id, the tokens, the account name
+/// and the game-session addresses are never logged.
 /// </summary>
-public sealed class LiveSession
+public sealed class LiveSession : IAsyncDisposable
 {
     public static readonly TimeSpan RouterTtl = TimeSpan.FromHours(6);
+    private static readonly TimeSpan DenialLogEvery = TimeSpan.FromSeconds(15);
 
     private readonly LiveOptions _o;
     private readonly LiveState _state;
     private readonly SeenIdsFile _seen;
     private readonly Func<SendGate, RateLimiter, GatedTransport> _transportFactory;
     private readonly IKbeConnector _connector;
+    private readonly GuestSession _guestSession;
     private readonly object _lock = new();
     private Task<bool>? _ensuring;
+    private bool _ensuringLogin;
     private GuestIdentity? _guest;
-    private SessionStore? _session;
     private RunBudget? _budget;
     private SendGate? _gate;
     private GatedTransport? _transport;
     private RouterResult? _router;
     private DateTimeOffset _routerUtc;
     private string? _boundOrigin;
+    private TimeSpan? _lastDenialLog;
+    private string? _lastDenial;
 
     /// <param name="transportFactory">Wraps the host's sender (the phone: libcnrboot's HTTPS bridge) in a
     /// <see cref="GatedTransport"/> around the gate this session configures; the session never sees the raw sender.</param>
@@ -58,39 +65,71 @@ public sealed class LiveSession
         Func<SendGate, RateLimiter, GatedTransport> transportFactory, IKbeConnector connector)
     {
         _o = options; _state = state; _seen = seen; _transportFactory = transportFactory; _connector = connector;
+        _guestSession = new GuestSession(options, state);
     }
 
     public SendGate? Gate => _gate;
     public RouterTargets? Targets => _router?.Targets;
     public bool GuestPresent => _guest != null || File.Exists(GuestIdentity.PathIn(_o.Dir));
-    public SessionToken? Token => _session?.Current;
+    public SessionToken? Token => _guestSession.CurrentToken;
     public DateTimeOffset? RouterUtc => _router == null ? null : _routerUtc;
     public int LoginsThisProcess => _budget?.LoginsThisRun ?? 0;
+    public GuestSession Guest => _guestSession;
 
     private bool RouterFresh => _router?.Targets != null && _o.Now() - _routerUtc < RouterTtl && _o.Now() >= _routerUtc;
 
     /// <summary>True when router + token are ready now (no wait, no traffic).</summary>
-    public bool Ready => RouterFresh && _session?.Current != null;
+    public bool Ready => RouterFresh && _guestSession.HasToken;
 
-    /// <summary>Make sure the router is accepted and a token is held, waiting at most <paramref name="wait"/>; the work
-    /// itself goes on in the background (single-flight), so the next request can use it.</summary>
-    public async Task<bool> EnsureAsync(TimeSpan wait, CancellationToken ct)
+    /// <summary>The player used the workshop (moves the idle close; never opens or sends).</summary>
+    public void NoteActivity() => _guestSession.NoteActivity();
+
+    /// <summary>The status-page line about logins (no guest value).</summary>
+    public string LoginsLine()
+    {
+        if (_budget is not { } b) return $"guest logins: none in this run (at most {GuestConstants.LoginsPerProcess} per run, {GuestConstants.LoginsPer24h} per 24 hours, 60 s apart)";
+        var denial = b.LoginDenial;
+        string next = denial == null ? "now" : denial.StartsWith("LOGIN_CAP: next login allowed in ", StringComparison.Ordinal)
+            ? denial["LOGIN_CAP: next login allowed ".Length..] : denial == "a token is held" ? "not needed (a token is held)" : denial;
+        return $"guest logins: this run {b.LoginsThisRun} of {b.LoginSlots}, last 24 h {b.Guest.LoginsInLast24h(_o.Now())} of {GuestConstants.LoginsPer24h}, next allowed {next}";
+    }
+
+    /// <summary>Make sure the router is accepted and a token is held (a login only if none is), waiting at most
+    /// <paramref name="wait"/>; the work goes on in the background (single-flight), so the next request can use it.
+    /// Only for requests that need a tokened read.</summary>
+    public Task<bool> EnsureLoginAsync(TimeSpan wait, CancellationToken ct) => EnsureAsync(true, wait, ct);
+
+    /// <summary>Make sure the router is accepted (S3 GETs): never a login (checker C5).</summary>
+    public Task<bool> EnsureRouterAsync(TimeSpan wait, CancellationToken ct) => EnsureAsync(false, wait, ct);
+
+    private async Task<bool> EnsureAsync(bool login, TimeSpan wait, CancellationToken ct)
     {
         if (!_state.Allowed(out _)) return false;
-        if (Ready) return true;
+        if (login ? Ready : RouterFresh) return true;
         Task<bool> t;
         lock (_lock)
         {
-            if (_ensuring == null || _ensuring.IsCompleted) _ensuring = Task.Run(EnsureCoreAsync);
+            if (_ensuring == null || _ensuring.IsCompleted || (login && !_ensuringLogin))
+            {
+                var before = _ensuring;
+                _ensuringLogin = login;
+                _ensuring = Task.Run(async () =>
+                {
+                    if (before != null) { try { await before.ConfigureAwait(false); } catch (Exception) { } }
+                    return await EnsureCoreAsync(login).ConfigureAwait(false);
+                });
+            }
             t = _ensuring;
         }
-        try { return await t.WaitAsync(wait, ct).ConfigureAwait(false); }
+        try { await t.WaitAsync(wait, ct).ConfigureAwait(false); }
         catch (TimeoutException) { Log.Info("live", "the session is still being set up; this request is answered local-only"); return false; }
         catch (OperationCanceledException) { return false; }
+        return login ? Ready : RouterFresh;
     }
 
-    private async Task<bool> EnsureCoreAsync()
+    private async Task<bool> EnsureCoreAsync(bool login)
     {
+        int gen = -1;
         try
         {
             if (!_state.Allowed(out _)) return false;
@@ -98,17 +137,31 @@ public sealed class LiveSession
             if (_gate == null)
             {
                 var gate = new SendGate(GatePolicy.Live(_o.Settings.Search, _o.Settings.CreatorIcons), ServerTarget.Front, _seen);
-                var session = _session!;
-                gate.UseSession(() => session.Current, new GuestLoginRule(_guest!, _budget!));
+                var held = _guestSession;
+                gate.UseSession(() => held.CurrentToken, new GuestLoginRule(_guest!, _budget!));
                 _transport = _transportFactory(gate, new RateLimiter(_o.Now, _o.Delay, apiPerSecond: RateLimiter.ApiHardMaxPerSecond,
                     blobPerSecond: RateLimiter.BlobHardMaxPerSecond));
                 _gate = gate;
             }
             if (!RouterFresh && !await RouterAsync().ConfigureAwait(false)) return false;
-            if (_session!.Current != null) return true;
-            var login = new GuestLogin(_o.Dir, _guest!, _session, _budget!, _transport!, _connector, _o.Now, new LogWriter(), _o.Delay);
-            var result = await login.RunAsync(_router!, new List<RequestRecord>(), CancellationToken.None).ConfigureAwait(false);
-            return OnLogin(result);
+            if (!login || _guestSession.HasToken) return true;
+            if (_budget!.LoginDenial is { } denied)
+            {
+                LogDenial(denied);
+                return false;
+            }
+            (gen, var cancel) = _guestSession.BeginOpening();
+            int g = gen;
+            var guestLogin = new GuestLogin(_o.Dir, _guest!, null, _budget!, _transport!, _connector, _o.Now, new LogWriter(), _o.Delay,
+                hold: true, onGate: kg => _guestSession.RegisterGate(g, kg), monotonic: _o.Monotonic);
+            var result = await guestLogin.RunAsync(_router!, new List<RequestRecord>(), cancel).ConfigureAwait(false);
+            gen = -1;
+            return OnLogin(result, g);
+        }
+        catch (OperationCanceledException)
+        {
+            Log.Info("live", "the guest login was stopped (the live workshop was switched off meanwhile); nothing more is sent");
+            return false;
         }
         catch (GateRefused g)
         {
@@ -121,6 +174,21 @@ public sealed class LiveSession
             _state.RecordFailure($"session setup: {e.GetType().Name}", unreachable: false);
             return false;
         }
+        finally
+        {
+            if (gen >= 0) _guestSession.CompleteOpening(gen, null);       // an exception left the Opening behind
+        }
+    }
+
+    private void LogDenial(string denied)
+    {
+        var now = _o.Monotonic();
+        lock (_lock)
+        {
+            if (_lastDenial == denied && _lastDenialLog is { } l && now - l < DenialLogEvery) return;
+            _lastDenial = denied; _lastDenialLog = now;
+        }
+        Log.Info("live", $"a guest login is needed but not permitted now ({denied}); this request is answered local-only");
     }
 
     /// <summary>guest.json: load it, or create the one guest (R from the random source; written to disk right before the
@@ -129,6 +197,8 @@ public sealed class LiveSession
     {
         if (_guest == null)
         {
+            if (SessionStore.DeleteStoredFile(_o.Dir))
+                Log.Info("live", "old stored token deleted: tokens now live only as long as their game session");
             GuestIdentity? g;
             try { g = GuestIdentity.Load(_o.Dir); }
             catch (GuestFileInvalid e)
@@ -136,10 +206,8 @@ public sealed class LiveSession
                 _state.SetProcessOff($"GUEST_FILE_INVALID: {e.Message} (the file is never replaced automatically)");
                 return false;
             }
-            var session = new SessionStore(_o.Dir, _o.Now);
             if (g == null)
             {
-                session.Invalidate();                       // a token without its guest is never presented
                 var biz = BusinessIdSource.FromCandidates(_o.BusinessIdCandidates());
                 if (biz == null)
                 {
@@ -150,9 +218,10 @@ public sealed class LiveSession
                 Log.Info("live", "guest: created (one throwaway guest for this install; it is saved before the first login)");
             }
             else Log.Info("live", "guest: present");
-            _session = session;
             var guest = g;
-            _budget = new RunBudget(guest, _session, _o.Now, () => guest.Save(_o.Dir), loginSlots: RunBudget.MaxLoginsPerBudget);
+            var held = _guestSession;
+            _budget = new RunBudget(guest, () => held.HasToken, _o.Now, () => guest.Save(_o.Dir),
+                loginSlots: GuestConstants.LoginsPerProcess, minSpacing: GuestConstants.MinLoginSpacing, monotonic: _o.Monotonic);
             _guest = guest;
         }
         if (_guest.Unusable is { } un)
@@ -183,28 +252,40 @@ public sealed class LiveSession
         }
         if (router.Maintenance) { _state.RecordFailure("router check: maintenance (no server group is open)", unreachable: true); return false; }
         if (router.Targets == null) { _state.RecordFailure("router check: " + (router.Failure ?? "unusable answer"), unreachable: true); return false; }
+        string origin = router.Targets.Frontend.Origin;
+        if (_boundOrigin != null && _boundOrigin != origin)
+            _guestSession.Close(HeldCloseReason.LiveOff, "FRONTEND changed");     // a token is presented only to its origin
+        _boundOrigin = origin;
         _gate!.AcceptRouter(router);
         _router = router;
         _routerUtc = _o.Now();
-        string origin = router.Targets.Frontend.Origin;
-        if (_boundOrigin != origin) { _session!.Bind(origin); _boundOrigin = origin; }
         _state.RecordSuccess("router OK");
-        Log.Info("live", $"router OK; {(_session!.Current != null ? "stored " + _session.Current : "no stored token")}");
+        Log.Info("live", "router OK");
         return true;
     }
 
-    private bool OnLogin(GuestLoginResult r)
+    private bool OnLogin(GuestLoginResult r, int generation)
     {
         if (r.Outcome == null)
         {
+            if (!_guestSession.CompleteOpening(generation, r)) return false;
             _state.RecordSuccess("guest login OK");
-            Log.Info("live", $"guest login OK; {r.Token}; game session closed after the token");
+            Log.Info("live", $"guest login OK; {r.Token}; memory only; {LoginsLine()}");
+            Log.Info("live", $"game session held open for the workshop: only the stock keep-alive (bare tick every {GuestConstants.KbeKeepAliveInterval.TotalSeconds:0} s), " +
+                             $"nothing else; closes after {GuestConstants.WorkshopIdleClose.TotalMinutes:0} min without workshop use");
             return true;
         }
+        _guestSession.CompleteOpening(generation, r);
         var o = r.Outcome.Value;
         string what = $"guest login: {o} ({r.Detail})";
         switch (o)
         {
+            case GuestOutcome.CANCELLED:
+                Log.Info("live", what + "; nothing more is sent");
+                break;
+            case GuestOutcome.LOGIN_BUDGET:
+                LogDenial(r.Detail);
+                break;
             case GuestOutcome.UNREACHABLE:
                 _state.RecordFailure(what, unreachable: true);
                 break;
@@ -222,78 +303,98 @@ public sealed class LiveSession
     }
 
     /// <summary>
-    /// One /api read with the current token (design §L.3.7). Null on any failure (the caller answers local-only). An auth
-    /// rejection of a stored token deletes it, logs in once and resends this read once; this process's own new token
-    /// being refused switches live off (TOKEN_REJECTED).
+    /// One /api read with the current token (design §K.4.3). Null on any failure (the caller answers local-only). An auth
+    /// rejection is classified by <see cref="GuestSession.OnRejected"/>: one fresh login (subject to the spacing and the
+    /// caps) and this read resent once, or live off when the same failure repeats.
     /// </summary>
     public async Task<LiveRead?> ApiAsync(ApiMethod method, Func<ServerTarget, SessionToken, OutboundRequest> build, CancellationToken ct)
     {
         for (int attempt = 0; attempt < 2; attempt++)
         {
-            if (!_state.Allowed(out _) || !Ready) return null;
-            var token = _session!.Current!;
+            if (!_state.Allowed(out _) || !RouterFresh) return null;
+            if (!_guestSession.TryGetToken(out var token, out int gen)) return null;
             var req = build(_router!.Targets!.Frontend, token);
             OfficialResponse resp;
+            string? kind = null;
             try { resp = await _transport!.SendAsync(req, _o.Budgets.ApiRead, ct).ConfigureAwait(false); }
             catch (TransportFailure tf) { OnTransportFailure(tf, req.Label); return null; }
+            catch (GateRefused g) when (!_guestSession.IsCurrent(token, gen))
+            {
+                // checker C8: the token was dropped (idle close, a refusal elsewhere) between building and sending
+                Log.Info("live", $"{req.Label}: the token was dropped while this read was being sent (game session {_guestSession.LastCloseReason}); not sent ({g.Reason})");
+                resp = null!;
+                kind = "dropped before the send";
+            }
             catch (GateRefused g) { Log.Warn("live", $"internal: the send gate refused {req.Label} ({g.Reason}); it was not sent"); return null; }
             catch (OperationCanceledException) { _state.RecordFailure($"{req.Label}: no answer within the budget", unreachable: false); return null; }
 
-            var (answer, rejected, why) = Classify(resp, method, req.Label);
-            if (!rejected) return answer == null ? null : new LiveRead(resp, answer);
-
-            bool relogin;
-            lock (_lock)
+            if (kind == null)
             {
-                if (!ReferenceEquals(_session.Current, token)) { relogin = false; }      // already replaced by another request
-                else if (_session.CurrentFromThisRun)
+                var (answer, auth, why) = Classify(resp, method, req.Label);
+                if (auth == null)
                 {
-                    _session.Invalidate();
-                    _state.SetProcessOff($"TOKEN_REJECTED: this run's new guest token was refused on its first read ({why}); expected risk GB1, the user decides what next");
-                    return null;
+                    if (answer == null) return null;
+                    _guestSession.NoteGoodRead(token, gen);
+                    return new LiveRead(resp, answer);
                 }
-                else
-                {
-                    _session.Invalidate();
-                    relogin = true;
-                }
+                var (decision, line) = _guestSession.OnRejected(token, gen, auth, method.ToString());
+                Log.Info("live", line);
+                if (decision.OffReason is { } off) { _state.SetProcessOff(off); return null; }
+                _ = why;
             }
-            if (relogin) Log.Info("live", $"the stored guest token was refused ({why}); it is deleted; one login, then this read once more");
-            if (attempt > 0 || !await EnsureAsync(_o.Budgets.FirstSessionWait, ct).ConfigureAwait(false)) return null;
+            if (attempt > 0) return null;
+            if (!await EnsureLoginAsync(_o.Budgets.FirstSessionWait, ct).ConfigureAwait(false))
+            {
+                var wait = _budget?.SpacingWait ?? TimeSpan.Zero;
+                Log.Info("live", $"{req.Label}: answered local-only (next login allowed in {Math.Ceiling(wait.TotalSeconds):0} s)");
+                return null;
+            }
         }
         return null;
     }
 
-    private (ApiAnswer? Answer, bool Rejected, string Why) Classify(OfficialResponse resp, ApiMethod method, string label)
+    /// <summary>The list methods: errorCode 4 there is an auth rejection; on by-id reads it means "absent" (checker C6).</summary>
+    private static bool IsList(ApiMethod m) => m is ApiMethod.GetShareFileRank or ApiMethod.GetShareFileBySystemTags or ApiMethod.GetRecommends
+        or ApiMethod.GetSystemRecommends or ApiMethod.GetShadowRank or ApiMethod.SearchShareFile;
+
+    /// <summary>The answer, or the auth-rejection kind (HTTP 401, ugc TOKEN_INVALID 5, errorCode 4 on a list method). HTTP
+    /// 403 is an ordinary failure (the stock client maps it to a generic error, not an auth code: checker C6); errorCode 4 on
+    /// a by-id read means "absent" (no token action, no breaker failure).</summary>
+    private (ApiAnswer? Answer, string? Auth, string Why) Classify(OfficialResponse resp, ApiMethod method, string label)
     {
         int st = resp.Http.Status;
-        if (st is 401 or 403) return (null, true, $"HTTP {st}");
+        if (st == 401) return (null, "HTTP 401", "");
         if (st == 429)
         {
             var d = resp.Http.RetryAfter is { } ra && ra > LiveState.RateLimitPause ? ra : LiveState.RateLimitPause;
             _state.Pause(d, $"{label}: HTTP 429 Too Many Requests");
-            return (null, false, "");
+            return (null, null, "");
         }
-        if (st != 200) { _state.RecordFailure($"{label}: HTTP {st}", unreachable: false); return (null, false, ""); }
+        if (st != 200) { _state.RecordFailure($"{label}: HTTP {st}", unreachable: false); return (null, null, ""); }
         ApiAnswer a;
         try { a = ResponseParsers.ParseApiResponse(resp.Http.Body); }
         catch (Exception e) when (e is FormatException or OverflowException or ArgumentException)
         {
             _state.RecordFailure($"{label}: not an APIResponse", unreachable: false);
-            return (null, false, "");
+            return (null, null, "");
         }
         var web = ResponseParsers.UgcWebResponseCode(a);
-        if (web == Endpoints.UgcWebResponseTokenInvalid) return (null, true, "TOKEN_INVALID (5)");
-        if (web == RequestDuplicated) { _state.Pause(LiveState.RateLimitPause, $"{label}: RequestDuplicated"); return (null, false, ""); }
-        if (a.ErrorCode == ApiAnswer.PermissionDenied) return (null, true, "errorCode 4 PermissionDenied");
+        if (web == Endpoints.UgcWebResponseTokenInvalid) return (null, "TOKEN_INVALID (5)", "");
+        if (web == RequestDuplicated) { _state.Pause(LiveState.RateLimitPause, $"{label}: RequestDuplicated"); return (null, null, ""); }
+        if (a.ErrorCode == ApiAnswer.PermissionDenied)
+        {
+            if (IsList(method)) return (null, "errorCode 4", "");
+            Log.Info("live", $"{label}: errorCode 4 PermissionDenied on a by-id read: those ids are treated as absent");
+            return (null, null, "");
+        }
         if (a.ErrorCode != ApiAnswer.Success)
         {
             _state.RecordFailure($"{label}: errorCode {a.ErrorCode} {ApiAnswer.CodeName(a.ErrorCode)}", unreachable: false);
-            return (null, false, "");
+            return (null, null, "");
         }
-        if (a.TypeUrl != Endpoints.ResponseTypeUrl(method)) { _state.RecordFailure($"{label}: unexpected answer type", unreachable: false); return (null, false, ""); }
+        if (a.TypeUrl != Endpoints.ResponseTypeUrl(method)) { _state.RecordFailure($"{label}: unexpected answer type", unreachable: false); return (null, null, ""); }
         _state.RecordSuccess(label);
-        return (a, false, "");
+        return (a, null, "");
     }
 
     /// <summary>ugc.client WebResponse.ErrorCode RequestDuplicated (design §L.3.7, I).</summary>
@@ -305,7 +406,7 @@ public sealed class LiveSession
     public async Task<BlobRead> BlobAsync(Func<ServerTarget, OutboundRequest> build, TimeSpan timeout, CancellationToken ct)
     {
         if (!_state.Allowed(out _)) return BlobRead.Failed;
-        if (!RouterFresh && !await EnsureAsync(_o.Budgets.FirstSessionWait, ct).ConfigureAwait(false)) return BlobRead.Failed;
+        if (!RouterFresh && !await EnsureRouterAsync(_o.Budgets.FirstSessionWait, ct).ConfigureAwait(false)) return BlobRead.Failed;
         var req = build(_router!.Targets!.S3);
         OfficialResponse resp;
         try { resp = await _transport!.SendAsync(req, timeout, ct).ConfigureAwait(false); }
@@ -319,6 +420,9 @@ public sealed class LiveSession
         else if (st >= 500) _state.RecordFailure($"{req.Label}: HTTP {st}", unreachable: false);
         return BlobRead.Failed;
     }
+
+    /// <summary>Close the game session and wait for its pump (app stop; tests).</summary>
+    public ValueTask DisposeAsync() => _guestSession.DisposeAsync();
 
     private void OnTransportFailure(TransportFailure tf, string what)
     {

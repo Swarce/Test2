@@ -8,7 +8,7 @@ namespace Cnr.WorkshopLive;
 /// On / off for the live gallery (design §L.3.7, §L.3.8): the settings switch, the kill-switch markers (stat cached for
 /// 10 s), the end of life (from 2027-01-16 the first unreachable failure writes <c>ended.json</c> and live stays off;
 /// from 2027-02-01 nothing is sent at all, whatever the files say), reasons that switch live off for this process
-/// (TOKEN_REJECTED, NO_BUSINESS_ID, an unusable guest, no bridge, ...), and the circuit breaker (3 consecutive failures:
+/// (TOKEN_REFUSED_FIRST_READ, TOKEN_DIES_WHILE_CONNECTED, NO_BUSINESS_ID, an unusable guest, no bridge, ...), and the circuit breaker (3 consecutive failures:
 /// paused 10 minutes; 429 / RequestDuplicated: paused max(Retry-After, 5 minutes)). Thread-safe.
 /// </summary>
 public sealed class LiveState
@@ -29,6 +29,17 @@ public sealed class LiveState
     private bool _marker;
 
     public LiveState(LiveOptions options) { _o = options; }
+
+    /// <summary>Raised AFTER a switch may have turned live off (player switch, process off, a pause, ended.json), always
+    /// outside this object's lock (checker C7): the held game session closes at once instead of at its next poll.</summary>
+    public event Action? Changed;
+
+    private void RaiseChanged()
+    {
+        var h = Changed;
+        if (h == null) return;
+        try { h(); } catch (Exception e) { Log.Warn("live", $"internal: a switch listener failed ({e.GetType().Name})"); }
+    }
 
     /// <summary>Why live is off for the rest of this process (null while it may run).</summary>
     public string? ProcessOff { get; private set; }
@@ -72,18 +83,21 @@ public sealed class LiveState
     public void RecordFailure(string what, bool unreachable)
     {
         var now = _o.Now();
+        bool changed = false;
         lock (_lock)
         {
             Note(what);
-            if (unreachable && now >= Endpoints.Shutdown && !File.Exists(EndedPath)) WriteEnded(now, what);
+            if (unreachable && now >= Endpoints.Shutdown && !File.Exists(EndedPath)) { WriteEnded(now, what); changed = true; }
             if (++_failures >= BreakerFailures)
             {
                 _failures = 0;
                 _pausedUntil = now + BreakerPause;
                 _pauseReason = $"{BreakerFailures} failures in a row; last: {what}";
                 Log.Warn("live", $"paused for {BreakerPause.TotalMinutes:0} minutes after {BreakerFailures} failures in a row (last: {what}); the gallery is local-only meanwhile");
+                changed = true;
             }
         }
+        if (changed) RaiseChanged();
     }
 
     public void Pause(TimeSpan d, string why)
@@ -95,6 +109,7 @@ public sealed class LiveState
             if (now + d > _pausedUntil) { _pausedUntil = now + d; _pauseReason = why; }
             Log.Warn("live", $"paused for {d.TotalMinutes:0} minutes ({why})");
         }
+        RaiseChanged();
     }
 
     /// <summary>Live off for the rest of this process (a new process tries again, except where a file says otherwise).</summary>
@@ -107,6 +122,7 @@ public sealed class LiveState
             Note(reason);
             Log.Warn("live", $"live workshop off for this run: {reason}; the gallery is local-only");
         }
+        RaiseChanged();
     }
 
     /// <summary>The status-page switch: writes (off) or deletes (on) the internal marker.</summary>
@@ -129,6 +145,7 @@ public sealed class LiveState
         }
         lock (_lock) _markerChecked = DateTimeOffset.MinValue;
         Log.Info("live", on ? "the player switched the live workshop on" : "the player switched the live workshop off");
+        if (!on) RaiseChanged();
     }
 
     private void Note(string what) { LastOutcome = what; LastOutcomeUtc = _o.Now(); }

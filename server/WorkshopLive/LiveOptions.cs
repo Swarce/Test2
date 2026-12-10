@@ -34,8 +34,8 @@ public sealed record LiveBudgets
 /// </summary>
 public sealed record LiveOptions
 {
-    /// <summary><c>&lt;files&gt;/cnr-data/workshop-live</c>: guest.json, session.json, seen.bin, cache/, ended.json,
-    /// state.json (internal storage; never mirrored to the external log folder).</summary>
+    /// <summary><c>&lt;files&gt;/cnr-data/workshop-live</c>: guest.json, seen.bin, cache/, ended.json (internal storage;
+    /// never mirrored to the external log folder). No session.json any more: the token lives in memory only.</summary>
     public required string Dir { get; init; }
     /// <summary>The kill-switch markers (design §L.3.8): the first is the internal one the status page writes.</summary>
     public required IReadOnlyList<string> MarkerPaths { get; init; }
@@ -44,8 +44,16 @@ public sealed record LiveOptions
     public required IRandomSource Random { get; init; }
     /// <summary>Candidate files holding the stock Greetings channel, in order (global-metadata.dat, then base.apk).</summary>
     public Func<IEnumerable<string>> BusinessIdCandidates { get; init; } = () => [];
-    /// <summary>The rate limiter's wait (tests advance a fake clock instead of sleeping).</summary>
+    /// <summary>The rate limiter's and the login's wait (tests advance a fake clock instead of sleeping).</summary>
     public Func<TimeSpan, CancellationToken, Task>? Delay { get; init; }
+    /// <summary>The monotonic clock of the held game session, the idle close and the in-process login spacing (design
+    /// §K, checker C10): a wall-clock jump must not close a session or suppress a tick. Default: Stopwatch.</summary>
+    public Func<TimeSpan> Monotonic { get; init; } = DefaultMonotonic;
+    /// <summary>The held game session's pump wait (default Task.Delay; tests: a virtual timer the test advances).</summary>
+    public Func<TimeSpan, CancellationToken, Task> KeepAliveDelay { get; init; } = (d, ct) => Task.Delay(d, ct);
+
+    private static readonly long Origin = System.Diagnostics.Stopwatch.GetTimestamp();
+    private static TimeSpan DefaultMonotonic() => System.Diagnostics.Stopwatch.GetElapsedTime(Origin);
     public LiveBudgets Budgets { get; init; } = new();
 
     /// <summary>The folder layout and markers of the embedded server: <paramref name="dataDir"/> is

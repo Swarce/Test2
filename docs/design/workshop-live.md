@@ -6,7 +6,8 @@ the player's own shares, while the player browses. Anything the player "uses" (d
 **own local copy**, which keeps working offline and after the shutdown. The rest of the game stays offline.
 
 This page describes the behaviour. The full design, with the reasoning, the byte-level shapes and the review that
-corrected it, lives outside the repository (design §L and the §L checker); the code is in `server/Official`,
+corrected it, lives outside the repository (design §L and the §L checker; the held game session: design §K and the §K
+checker); the code is in `server/Official`,
 `server/WorkshopLive`, `hosts/embedded/Live` and the libcnrboot HTTPS bridge (see
 [embedded-server.md](embedded-server.md), "HTTPS bridge for the live read-only workshop"; module map in
 [MODULES.md](../MODULES.md)). The PC probe tool is described in [workshop-archive.md](../workshop-archive.md).
@@ -25,8 +26,14 @@ or the game-session server, and the tests use only synthetic fakes.
    one guest exists only on the phone).
 3. **Strictly read-only** beyond that guest login: no uploads, no official CopyShareFile / CopyShadowFile, no views,
    ratings, follows, reports, purchases, mail, chat or reward claims, and no game-session call beyond the login
-   handshake (the connection is closed as soon as the token arrives).
+   handshake and the stock keep-alive (decision 5).
 4. **The rest of the game stays offline.**
+5. **Keep the guest's game-session connection open while the workshop is in use** (decision of 10 December 2026, after
+   the first device run; it replaces "close the connection as soon as the token arrives"). On it the phone sends
+   **nothing but the stock client's own keep-alive** (the bare 2-byte tick, every 16 s, exactly as the game does), reads
+   and throws away everything the server pushes without ever answering, and **closes it 2 minutes after the last
+   workshop request**. No extra logins: a **fresh login only** when the token is refused, or when the workshop is used
+   again after such a close (the old token dies with its session).
 
 ## What the player sees
 
@@ -58,8 +65,15 @@ The rookie-rewards tip (the "top five skins" request, count 5) stays local: it i
 - **Nothing at game start.** The game's own login to the local server never waits on anything live; no router call,
   login or socket happens until a workshop list is opened.
 - **The first live-capable request** (normally the first workshop tab; the store's custom-works list counts too) starts
-  the session in the background: the router check, then either the stored guest token or one guest login. That request
-  waits at most 6 s and is otherwise answered from local data; the next request (tab switch, scroll) uses the session.
+  the session in the background: the router check, then one guest login. That request waits at most 6 s and is
+  otherwise answered from local data; the next request (tab switch, scroll) uses the session. Previews and other file
+  GETs need only the router check, never a login.
+- **While the workshop is in use** the game-session connection of that login stays open and the phone sends one 2-byte
+  keep-alive on it every 16 s (the stock client's own heartbeat), nothing else. Every workshop request (a list, a page,
+  a preview, a creator, a download) counts as use. **2 minutes after the last workshop request** the connection is
+  closed and the token forgotten; coming back after that logs in again (one login, about 3-4 s; the first tab may be
+  local-only for that moment). Leaving the game in the background for 2 minutes closes it the same way; if Android
+  freezes the app, the connection is closed when it wakes up (`Stalled`).
 - **Budgets** (expected values; the client's own timeouts are unknown until a device run): a list request 8 s in total,
   an official read 6 s, the router 8 s, a preview or icon 8 s, a file download 20 s, a whole copy 25 s. A request that
   needs several official items at once (a batch download of up to 50 items, a suit of up to 12) has one 25 s deadline
@@ -82,15 +96,35 @@ The rookie-rewards tip (the "top five skins" request, count 5) stays local: it i
   sent with the login are fixed generic values stored in `guest.json`, not the phone's model or OS build.
 - **The login** is the stock fresh-install sequence: the account login (`/api/account/ReqLogin`, the random id as account
   name, password and device id, autoCreate on, the stock platform constants) and the game-session handshake (TCP to the
-  router's game-session address and the baseapp it names; only the handshake messages, each at most once, then the
-  connection is closed). It needs the game's stock Greetings channel, which is read at run time from the player's own
+  router's game-session address and the baseapp it names; only the handshake messages, each at most once). The
+  loginapp connection is closed; the baseapp connection is then **held** (decision 5): from that moment the send gate
+  allows exactly one frame on it, the bare tick `CE 00`, at most once per 15 s. It needs the game's stock Greetings channel, which is read at run time from the player's own
   installed game (Unity's extracted metadata, else the installed APK) and checked against a hash; nothing game-derived
   is in the repository. If it is not found, the live feature is off (`NO_BUSINESS_ID`) and nothing is sent.
-- **Reuse:** the token is stored (`session.json`) and reused across game restarts for up to 24 hours.
-- **Limits:** at most one login per game run plus one re-login, and at most **3 logins per 24 hours** per install.
-- **A refused token:** a stored token from an earlier run that is refused is deleted, followed by one login and one
-  resend of that read. If the token from **this** run's own login is refused, live is off for the rest of the run
-  (`TOKEN_REJECTED`; this is the main open risk GB1, see below).
+- **The token** lives **only in memory and only as long as its game session**. There is no `session.json` any more; a
+  file left by an older build is deleted unread at the first workshop open (log: `old stored token deleted`). After a
+  restart the first workshop open logs in again.
+- **When the server ends the session** (it closes the connection, kicks the guest, stops answering the ticks, or
+  destroys the guest's entity), the token is kept and used until it is refused; the first refusal then costs one login
+  and one resend. Our own closes (2 minutes idle, a switch, the game stopping, a frozen app) drop the token at once.
+- **Limits:** logins happen only when the player uses the workshop (never from a timer), **at least 60 s apart**, at
+  most **8 per game run** and **16 per 24 hours** per install (the stock game itself logs in on every launch, after an
+  app pause and on every reconnect). A request that would need a login sooner is answered local-only
+  (`LOGIN_CAP: next login allowed in N s`); the next request after that logs in. So one local-only answer right after
+  a refusal is expected, not a bug.
+- **A refused token** (HTTP 401, or a "token invalid" / permission-denied answer on a list; HTTP 403 and a
+  permission-denied answer on a by-id read are ordinary failures, not token events) falls in one of three cases, each
+  logged with its class, the token's age and good reads, and the game session's tick / ack counts:
+  - `REFUSED_FIRST_READ`: the token of a login was refused on its very first read while its game session was open: the
+    session is closed and **one** fresh login is made. Only when the next login's token is also refused on its first
+    read, live is off for the run (`TOKEN_REFUSED_FIRST_READ`).
+  - `EXPIRED`: the token's game session had already ended (the server's doing) or a close raced the read: one fresh
+    login and one resend.
+  - `DIED_WHILE_OPEN`: the token had worked and stops working although its game session is open and acking: the
+    session is closed, one fresh login and one resend. Twice within 10 minutes, live is off for the run
+    (`TOKEN_DIES_WHILE_CONNECTED`).
+- If the official server keeps dropping the guest's session within minutes, the log and status page say
+  `SESSION_DROPPED_REPEAT` (a diagnostic only; the login limits above bound the cost and live stays on).
 - **A locked or banned guest** (account codes 3, 5, 17, 18, 19): the guest is marked unusable and live stays off for
   this install. **No second guest is ever made** without a new decision by the player.
 
@@ -98,10 +132,13 @@ The rookie-rewards tip (the "top five skins" request, count 5) stays local: it i
 
 1. The router check (`POST https://cnrfps-ga.jdgames.us:15030/router/ServerCheck`), the stock fresh-install body.
 2. Rarely, the guest login (above): the account login to FRONTEND and the game-session handshake.
-3. Workshop **reads** with the guest token and public parameters only: list type, rank, sub-type, tag, counts, the
+3. While the workshop is in use: the **keep-alive** on the held game-session connection, the 2 bytes `CE 00` to the
+   baseapp every 16 s, nothing else. **Nothing is answered:** everything the game server pushes on that connection is
+   read and thrown away undecoded.
+4. Workshop **reads** with the guest token and public parameters only: list type, rank, sub-type, tag, counts, the
    previous official cursor, ids taken from earlier official answers, and (only with `Search` on) the typed keyword.
-4. **File GETs** from the public file server by path (previews, creator icons, item files); no body.
-5. Fixed headers (the Unity user agent, which also replaces Android's default user agent that would name the phone
+5. **File GETs** from the public file server by path (previews, creator icons, item files); no body.
+6. Fixed headers (the Unity user agent, which also replaces Android's default user agent that would name the phone
    model, the Unity version, the form content type for POSTs, `Accept-Encoding: identity`) plus what the platform adds.
    No cookies.
 
@@ -115,7 +152,9 @@ forwards a client body: it reads the few public fields it needs and builds each 
 typed builder.
 
 **How this is enforced:** every HTTP request passes the send gate of `Cnr.Official` (`GatePolicy.Live`: reads A1-A9
-and file GETs G1-G3 only, with no row for any write) on its final bytes; every game-session frame passes `KbeGate`. The
+and file GETs G1-G3 only, with no row for any write) on its final bytes; every game-session frame passes `KbeGate`
+(while the connection is held it accepts only the bare tick, at most once per 15 s; anything else is refused before the
+socket). The
 live gallery never holds a raw sender or socket, only these gated objects. HTTPS host checks are by name (DNS happens
 inside Java); game-session addresses must be public (a router answer pointing at loopback or a private network is
 refused, so the guest client can never reach the game's own local server). Tests drive every ugc method of the client
@@ -130,18 +169,17 @@ external log mirror):
 | file | contents |
 | --- | --- |
 | `guest.json` | the random id, the fixed generic device strings, the Greetings channel found, login times, last outcome, the unusable mark |
-| `session.json` | the guest token and when it was obtained |
 | `seen.bin` | official ids seen in official answers (ids only, capped), so later reads only use ids that came from the official side |
 | `cache/` | previews, creator icons and item files, 200 MiB by default (`CacheMiB`, 16-1024), oldest unused dropped first; a changed item checksum or version refreshes the entry |
 | `ended.json` | written once the official side is gone after the shutdown (below) |
 
 Logs only ever say `guest: present` / `guest: created` and `token: present (n chars)`; never the random id, the token,
-the account name or the game-session address.
+the account name, the game-session addresses or the guest's entity id.
 
 ## Switching it off
 
-Any one of these stops all live traffic at once (the gallery is then the local gallery, byte for byte as without the
-feature):
+Any one of these stops all live traffic at once and closes the held game-session connection (the gallery is then the
+local gallery, byte for byte as without the feature):
 
 - the status page (`http://127.0.0.1:15030/cnr/status` on the phone): **Switch the live workshop off** / **Switch it back
   on** (writes or deletes the internal marker);
@@ -150,9 +188,12 @@ feature):
 - `online.json` → `LiveWorkshop.Enabled: false`. Other settings there: `Search` (default false), `CreatorIcons`
   (default true), `CacheMiB` (default 200), `Shadows` (official custom-mode maps, default true).
 
-Automatic pauses: after 3 failures in a row live pauses for 10 minutes; a rate-limit or duplicate-request answer pauses
-it for at least 5 minutes. The status page shows the state, the last outcome, the cache size and the guest/token
-presence (never their values). Builds without the HTTPS bridge (an older loader, the desktop server) simply have no
+The status-page switch and the pauses close the connection immediately; the marker file and `online.json` within about
+15 s (the next check). Automatic pauses: after 3 failures in a row live pauses for 10 minutes; a rate-limit or
+duplicate-request answer pauses it for at least 5 minutes. The status page shows the state, the last outcome, the cache
+size, the guest/token presence (never their values), the game session (`game session: open 3 min 12 s (ticks 12, acks
+12, last ack 4 s ago; idle 35 s of 120)` or `game session: closed 2 min ago (Idle, open 6 min 40 s)`) and the logins
+(`guest logins: this run 2 of 8, last 24 h 3 of 16, next allowed now`). Builds without the HTTPS bridge (an older loader, the desktop server) simply have no
 live feature.
 
 ## After the shutdown
@@ -165,10 +206,17 @@ live feature.
 
 ## Open points and risks
 
-- **GB1, the main unknown:** the official reading token may be bound to the live game-session connection. Decision 3
-  says to close it after the token, so every read could be refused. Only a device run can tell (checklist item 9). If
-  it happens, live switches itself off and the status page says `TOKEN_REJECTED`; keeping the connection open or
-  logging in per batch would each need a new decision by the player. Neither is built.
+- **GB1, answered by the first device run:** the token kept working after the connection was closed, but only for a
+  while (accepted about 11-12 s after the close, refused 55 s after it), and the old code then wrongly reported "refused
+  on its first read" and switched live off for the run, so the gallery went empty ("it stops displaying any creations
+  after a while"). Most likely the official server ends the guest's game session soon after its connection closes and
+  the token dies with it. Decision 5 (keep the connection open while browsing) addresses it; the refusal handling no
+  longer switches live off on a single refusal. Expected; to be confirmed on a device (checklist items 7, 9, 19-23).
+- **New risk:** the official server might end a guest that only ticks (the stock client in the hall also sends a
+  once-a-minute timer call, which the guest never sends). It would show as `game session closed: EOF` or `Kicked` and,
+  when repeated, `SESSION_DROPPED_REPEAT`; the cost is bounded by the login limits.
+- The phone's monotonic clock stops while the phone sleeps; after a long sleep the connection is usually gone and shows
+  as a server-ended close (I).
 - **LU1:** may the typed search keyword be sent? Default off.
 - The guest login being accepted at all, risk-control locks, and rate limits on the official side (all I).
 - The Greetings channel must be found in the installed game (checklist item 6).
@@ -186,12 +234,12 @@ Every item: **expected; to be confirmed on a device.** Logs to send: `adb logcat
 | 1 | Game start with the new build: the bridge is handed over and nothing live happens yet; the game's own login is as fast as before | logcat `CNRBOOT https: transport handed to libcnrsrv`; server log `live official workshop ready (nothing is sent until the gallery is opened)`; no `https:` request lines until the workshop is opened | |
 | 2 | `android.permission.INTERNET` in the manifest | answered from the delivered split (present) | done |
 | 3 | Status page **Check the HTTPS bridge** | result `E_IO as expected (the platform refuses plain http)`; logcat names `java.net.UnknownServiceException`; the bridge-echo line lists the request properties (User-Agent = the Unity constant, no Dalvik/model string, X-Unity-Version, Accept-Encoding identity, no Cookie) | |
-| 4 | First workshop open: router and guest | server log `router OK`, `guest: created`, `[L1] ... first-launch shape`, `guest login OK; token: present (n chars); game session closed after the token`; the random id and the token appear nowhere in logcat or the external log mirror | |
+| 4 | First workshop open: router and guest | server log `router OK`, `guest: created`, `[L1] ... first-launch shape`, `guest login OK; token: present (n chars); memory only`, then `game session held open for the workshop: only the stock keep-alive`; the random id and the token appear nowhere in logcat or the external log mirror | |
 | 5 | The first tab shows own shares, then official items, within about 6 s (or on the next tab switch); scrolling pages through several official pages; official-only boards are filled | on screen | |
 | 6 | The Greetings channel is found in the installed game | no `NO_BUSINESS_ID` line in the server log | |
-| 7 | The game-session login works from inside the game process, and its sockets close right after the token | the item 4 log line; `adb shell ss -tn` shows no connection to port 20013 or the baseapp afterwards | |
+| 7 | The game-session connection stays open while browsing and closes about 2 minutes after leaving the workshop | `adb shell ss -tn`: one connection to the baseapp while browsing, none 2-3 min after; server log `game session closed: Idle after ...` | |
 | 8 | Selection window (30 per page): scroll; pages of 30 keep coming | on screen | |
-| 9 | The first read with the token is accepted (the feature works) or refused (`TOKEN_REJECTED` on the status page: risk GB1, report back). Restart the game: no new login (stored token reused) until a refusal or 24 h | server log; status page `guest logins in this run: 0` after the restart | |
+| 9 | Official lists keep working for 10+ minutes of browsing: no `token refused` line; `game session: tick N sent ...; ack N ms` lines every 16 s. Restart the game: a new login on the first workshop open (no stored token) | server log; status page `guest logins: this run 1 of 8` after the restart | |
 | 10 | A board whose length is a multiple of 12 ends cleanly, with no repeated first page | on screen | |
 | 11 | Previews and creator icons load; a second visit loads from the cache (no new `https:` lines); airplane mode mid-browse: tiles fall back, the gallery stays usable, no hang, no crash | on screen, logcat | |
 | 12 | "Use" an official weapon, skin, map, armor, map prefab and suit: they appear in own files, work in game, and keep working in airplane mode and after deleting `workshop-live/cache/`; only file GETs (and a by-id read when the item was not cached) are logged for the copy, never an official copy call | on screen, server log | |
@@ -201,3 +249,8 @@ Every item: **expected; to be confirmed on a device.** Logs to send: `adb logcat
 | 16 | Rate, follow, recommend, report an official item: all local, no outbound line. Soak: 15 min of fast scrolling, no crash, memory stable | server log, logcat | |
 | 17 | Status page **Switch the live workshop off** (or the marker file): the gallery is the local gallery and there are zero outbound connections; **Switch it back on** restores it | status page, `adb shell ss -tn` or a firewall app | |
 | 18 | After 16 January 2027: the first failed attempt writes `ended.json`; later opens are local-only at once | server log `the official workshop is gone` | |
+| 19 | Leave the workshop for 3 minutes, come back: lists work again after one new login | server log `game session closed: Idle`, then a new `[L1]` and `guest login OK` | |
+| 20 | Status page **Switch the live workshop off** while browsing: the connection closes within a second | server log `game session closed: LiveOff`; no baseapp connection in `adb shell ss -tn` | |
+| 21 | Send the app to the background for 3 minutes | server log `game session closed: Idle` (or `Stalled` if Android froze the app) | |
+| 22 | If a `token refused` line appears, send the whole `[live]` block: it carries the class, the token's age and the tick / ack counts, which decide whether the token is tied to the session (H1) or has a fixed lifetime (H2) | server log | |
+| 23 | A 30-minute browse: `guest logins: this run 1 of 8` on the status page; no `SESSION_DROPPED_REPEAT` | status page, server log | |

@@ -12,9 +12,11 @@ public enum GuestOutcome
     KBE_LOGIN_FAILED, KBE_BASEAPP_FAILED, KBE_KICKED, KBE_VERSION, KBE_PROTOCOL, KBE_TIMEOUT,
     /// <summary>alias 23 came without LoginExtraData field 3.</summary>
     NO_TOKEN,
-    /// <summary>A login is needed but this process's slots, the daily cap (3 per 24 h) or an unusable guest stop it;
-    /// nothing was sent.</summary>
+    /// <summary>A login is needed but this process's slots, the 60 s spacing, the daily cap (16 per 24 h) or an unusable
+    /// guest stop it; nothing was sent.</summary>
     LOGIN_BUDGET,
     /// <summary>The account login got no answer.</summary>
     UNREACHABLE,
+    /// <summary>The owner stopped the login (the live workshop was switched off meanwhile); nothing more was sent.</summary>
+    CANCELLED,
 }

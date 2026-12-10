@@ -17,9 +17,10 @@ public interface IKbeConnector
 }
 
 /// <summary>
-/// One game-session connection opened by <see cref="KbeGate"/>. Anyone may read from it; only the gate writes to it
-/// (the stream is private and the write path is the gate's). It tracks what the server said that the gate's order
-/// rules depend on (521 seen, the 502 account name), from the frames it hands out itself.
+/// One game-session connection opened by <see cref="KbeGate"/>. Anyone may read from it (one read at a time); only the
+/// gate writes to it (the stream is private and the write path is the gate's). It tracks what the server said that the
+/// gate's order rules depend on (521 seen, the 502 account name), from the frames it hands out itself, and when the
+/// last tick answer (47) came (the stock <c>_lastTickCBTime</c>).
 /// </summary>
 public sealed class KbeChannel : IDisposable
 {
@@ -30,22 +31,31 @@ public sealed class KbeChannel : IDisposable
     public KbeRole Role { get; }
     public KbeEndpoint Target { get; }
     internal KbeGate Owner { get; }
-    internal bool HelloSent, LoginSent, HelloCbSeen, Closed;
-    internal DateTimeOffset LastTick;
+    internal bool HelloSent, LoginSent, HelloCbSeen;
+    private volatile bool _closed;
+    internal bool Closed => _closed;
+    /// <summary>Monotonic time of the connect and of the last tick answer (47) taken from this connection.</summary>
+    internal TimeSpan ConnectedMono, LastAckMono;
+    private long _bytesRead;
+    /// <summary>All bytes read from the connection so far (handshake included).</summary>
+    public long BytesRead => Interlocked.Read(ref _bytesRead);
+    /// <summary>Bytes buffered in the frame reader that no frame has consumed yet.</summary>
+    public int Buffered => _reader.Buffered;
     /// <summary>The account name from this loginapp connection's 502 (memory only).</summary>
     internal KbeAccountName? LoginSuccessName;
     internal bool LoginSuccessSeen;
 
-    internal KbeChannel(KbeGate owner, KbeRole role, KbeEndpoint target, Stream stream, DateTimeOffset connected)
+    internal KbeChannel(KbeGate owner, KbeRole role, KbeEndpoint target, Stream stream, TimeSpan connectedMono)
     {
-        Owner = owner; Role = role; Target = target; _stream = stream; LastTick = connected;
+        Owner = owner; Role = role; Target = target; _stream = stream; ConnectedMono = LastAckMono = connectedMono;
     }
 
-    /// <summary>A complete buffered frame, or false. The channel notes 521 and parses the 502 account name.</summary>
+    /// <summary>A complete buffered frame, or false. The channel notes 521, 47 and parses the 502 account name.</summary>
     public bool TryTakeFrame(out KbeFrame? frame)
     {
         if (!_reader.TryRead(out frame)) return false;
         if (frame!.Id == KbeFrames.OnHelloCB) HelloCbSeen = true;
+        if (frame.Id == KbeFrames.OnAppActiveTickCB) LastAckMono = Owner.Mono();
         if (frame.Id == KbeFrames.OnLoginSuccessfully && Role == KbeRole.Loginapp)
         {
             LoginSuccessSeen = true;
@@ -59,11 +69,20 @@ public sealed class KbeChannel : IDisposable
         return true;
     }
 
+    /// <summary>The held-connection drain: <see cref="KbeFrameReader.TryReadOrSkip"/> on this connection's reader (frames
+    /// that <paramref name="keep"/> refuses are discarded undecoded, without copying their bodies).</summary>
+    internal bool TryTakeOrSkip(Func<ushort, bool> keep, out KbeFrame? frame, out ushort id, out long bodyLen) =>
+        _reader.TryReadOrSkip(keep, out frame, out id, out bodyLen);
+
     /// <summary>Read more bytes into the frame reader; 0 means the server closed the connection.</summary>
     public async Task<int> FillAsync(CancellationToken ct)
     {
         int n = await _stream.ReadAsync(_rbuf, ct).ConfigureAwait(false);
-        if (n > 0) _reader.Append(_rbuf.AsSpan(0, n));
+        if (n > 0)
+        {
+            _reader.Append(_rbuf.AsSpan(0, n));
+            Interlocked.Add(ref _bytesRead, n);
+        }
         return n;
     }
 
@@ -71,7 +90,7 @@ public sealed class KbeChannel : IDisposable
 
     public void Dispose()
     {
-        Closed = true;
+        _closed = true;
         _stream.Dispose();
     }
 }
@@ -85,12 +104,20 @@ public sealed class KbeChannel : IDisposable
 /// <item>client ids per connection: loginapp {4 hello, 3 login, 10 tick}, baseapp {200 hello, 202 loginBaseapp,
 /// 206 tick}. 4, 3, 200 and 202 at most once per run, in order: login only after the loginapp's 521,
 /// loginBaseapp only after the baseapp's 521; a bare tick only after hello and only when more than 15 s passed since
-/// the connect or the last tick;</item>
+/// the last tick of the RUN (loginapp ticks included; the stock client keeps one tick time per login) or, with no tick
+/// yet, since the loginapp connect (measured on the monotonic clock);</item>
 /// <item>typed sends only: the gate builds every frame itself and re-checks the final bytes against the canonical
 /// frame (the login datas carry exactly this run's account token, the stored guest's id and device strings and this
 /// run's createTime; loginBaseapp carries exactly this run's 502 account name and the fixed password);</item>
-/// <item>after <see cref="Seal"/> (the token arrived, or any outcome) nothing more can be sent on any connection.</item>
+/// <item>the keep-alive phase (design §K.4.2, D6): after <see cref="EnterKeepAlive"/> on this run's baseapp (hello and
+/// loginBaseapp sent, its 521 seen; the loginapp is closed by then) the table shrinks to ONE frame, exactly the bare
+/// stock tick <c>CE 00</c> on that held connection, at most once per 15 s: any other id, length, byte, connection or a
+/// faster tick is refused before the socket;</item>
+/// <item>after <see cref="Seal"/> (the token arrived without holding, the held session closed, or any outcome) nothing
+/// more can be sent on any connection, and a sealed gate never re-opens (a new login builds a new gate).</item>
 /// </list>
+/// Thread-safe: <see cref="Seal"/> may run on another thread than the sender (the held session is closed from HTTP
+/// threads); a write racing it fails with <see cref="ObjectDisposedException"/> / <see cref="IOException"/>.
 /// No entity method can be expressed: the six ids below are the tool's own constants and the only ones it knows. It
 /// has no builder or constant for an entity call, a cell call, position updates, account maintenance or the import
 /// messages, and it does not reference the server's message table.
@@ -106,19 +133,43 @@ public sealed class KbeGate
     private readonly RunBudget _budget;
     private readonly GuestIdentity _guest;
     private readonly IKbeConnector _connector;
-    private readonly Func<DateTimeOffset> _clock;
+    private readonly Func<TimeSpan> _mono;
+    private readonly object _lock = new();
     private AccountToken? _accountToken;
     private ulong _createTime;
-    private KbeChannel? _loginapp, _baseapp;
+    private KbeChannel? _loginapp, _baseapp, _held;
+    private TimeSpan _runLastTick;
+    private volatile bool _sealed;
+    private int _ticks;
 
-    public bool Sealed { get; private set; }
-    /// <summary>Frames that left, in order (ids only; for the decision file and tests).</summary>
-    public IReadOnlyList<ushort> SentIds => _sent;
+    public bool Sealed => _sealed;
+    /// <summary>True after <see cref="EnterKeepAlive"/>: only the stock keep-alive tick can still be sent.</summary>
+    public bool KeepAlive { get { lock (_lock) return _held != null; } }
+    /// <summary>Bare ticks sent by this gate (handshake and keep-alive).</summary>
+    public int TicksSent { get { lock (_lock) return _ticks; } }
+    /// <summary>Monotonic time of the run's last tick, or of the loginapp connect before the first tick.</summary>
+    public TimeSpan RunLastTickMono { get { lock (_lock) return _runLastTick; } }
+    /// <summary>Frames that left, in order (ids only; for the decision file and tests). A snapshot.</summary>
+    public IReadOnlyList<ushort> SentIds { get { lock (_lock) return _sent.ToArray(); } }
     private readonly List<ushort> _sent = new();
 
-    public KbeGate(KbeTargets targets, RunBudget budget, GuestIdentity guest, IKbeConnector connector, Func<DateTimeOffset> clock)
+    /// <param name="clock">Wall clock (kept for the callers' deadlines).</param>
+    /// <param name="monotonic">The clock of the tick spacing (the phone: <c>Stopwatch</c>; a wall-clock jump must not
+    /// allow or suppress a tick). Null: derived from <paramref name="clock"/>.</param>
+    public KbeGate(KbeTargets targets, RunBudget budget, GuestIdentity guest, IKbeConnector connector, Func<DateTimeOffset> clock,
+        Func<TimeSpan>? monotonic = null)
     {
-        _targets = targets; _budget = budget; _guest = guest; _connector = connector; _clock = clock;
+        _targets = targets; _budget = budget; _guest = guest; _connector = connector;
+        _mono = monotonic ?? (() => clock() - DateTimeOffset.UnixEpoch);
+    }
+
+    internal TimeSpan Mono() => _mono();
+
+    /// <summary>How long until the gate allows the next bare tick (negative or zero: allowed now, if the rest holds).
+    /// The handshake client uses this so its own tick can never come early.</summary>
+    public TimeSpan UntilTickAllowed()
+    {
+        lock (_lock) return _runLastTick + GuestConstants.KbeTickMinSpacing - _mono() + TimeSpan.FromTicks(1);
     }
 
     /// <summary>The account token and createTime of THIS run's accepted L1 answer: the only values the login datas
@@ -134,14 +185,24 @@ public sealed class KbeGate
     /// <summary>Connect to the router's KBE loginapp (once per run, only after this run's L1).</summary>
     public async Task<KbeChannel> OpenLoginappAsync(CancellationToken ct)
     {
-        if (Sealed) throw new GateRefused("the game-session gate is sealed");
-        if (_loginapp != null) throw new GateRefused("the loginapp may be connected once per run");
-        if (_accountToken == null) throw new GateRefused("no account login of this run is bound");
-        _budget.ConsumeKbe();
+        lock (_lock)
+        {
+            if (_sealed) throw new GateRefused("the game-session gate is sealed");
+            if (_loginapp != null) throw new GateRefused("the loginapp may be connected once per run");
+            if (_accountToken == null) throw new GateRefused("no account login of this run is bound");
+            _budget.ConsumeKbe();
+        }
         var ep = _targets.Loginapp;
         var stream = await _connector.ConnectAsync(ep, GuestConstants.KbeConnectTimeout, ct).ConfigureAwait(false);
-        _loginapp = new KbeChannel(this, KbeRole.Loginapp, ep, stream, _clock());
-        return _loginapp;
+        var ch = new KbeChannel(this, KbeRole.Loginapp, ep, stream, _mono());
+        lock (_lock)
+        {
+            _loginapp = ch;
+            _runLastTick = ch.ConnectedMono;        // stock: _lastTickTime is reset at the start of the login
+            if (!_sealed) return ch;
+        }
+        ch.Dispose();                               // sealed while connecting
+        throw new GateRefused("the game-session gate is sealed");
     }
 
     /// <summary>The baseapp destination for a 502 address: KBE_PROXY's non-blank host / non-zero port replace it
@@ -159,12 +220,21 @@ public sealed class KbeGate
     /// <summary>Connect to the baseapp (once per run, only after the loginapp's 502).</summary>
     public async Task<KbeChannel> OpenBaseappAsync(KbeEndpoint ep, CancellationToken ct)
     {
-        if (Sealed) throw new GateRefused("the game-session gate is sealed");
-        if (_baseapp != null) throw new GateRefused("the baseapp may be connected once per run");
-        if (_loginapp is not { LoginSuccessSeen: true }) throw new GateRefused("the baseapp comes only after the loginapp's onLoginSuccessfully");
+        lock (_lock)
+        {
+            if (_sealed) throw new GateRefused("the game-session gate is sealed");
+            if (_baseapp != null) throw new GateRefused("the baseapp may be connected once per run");
+            if (_loginapp is not { LoginSuccessSeen: true }) throw new GateRefused("the baseapp comes only after the loginapp's onLoginSuccessfully");
+        }
         var stream = await _connector.ConnectAsync(ep, GuestConstants.KbeConnectTimeout, ct).ConfigureAwait(false);
-        _baseapp = new KbeChannel(this, KbeRole.Baseapp, ep, stream, _clock());
-        return _baseapp;
+        var ch = new KbeChannel(this, KbeRole.Baseapp, ep, stream, _mono());
+        lock (_lock)
+        {
+            _baseapp = ch;
+            if (!_sealed) return ch;
+        }
+        ch.Dispose();
+        throw new GateRefused("the game-session gate is sealed");
     }
 
     // ------------------------------------------------------------------ typed sends
@@ -185,19 +255,50 @@ public sealed class KbeGate
 
     public Task SendTickAsync(KbeChannel ch, CancellationToken ct) => SendAsync(ch, TickFrame(ch.Role), ct);
 
+    /// <summary>The keep-alive phase's only send: the bare stock tick <c>CE 00</c> on the held baseapp connection.</summary>
+    public Task SendKeepAliveTickAsync(KbeChannel held, CancellationToken ct)
+    {
+        lock (_lock) if (_held == null) throw new GateRefused("the keep-alive tick needs the keep-alive phase");
+        return SendAsync(held, TickFrame(KbeRole.Baseapp), ct);
+    }
+
     private async Task SendAsync(KbeChannel ch, byte[] frame, CancellationToken ct)
     {
-        Check(ch, frame);
-        ushort id = (ushort)(frame[0] | frame[1] << 8);
-        // state first: a failed write still used the slot (nothing is ever re-sent)
-        switch (id)
+        lock (_lock)
         {
-            case LoginappHello or BaseappHello: ch.HelloSent = true; break;
-            case LoginappLogin or BaseappLogin: ch.LoginSent = true; break;
-            case LoginappTick or BaseappTick: ch.LastTick = _clock(); break;
+            Check(ch, frame);
+            ushort id = (ushort)(frame[0] | frame[1] << 8);
+            // state first: a failed write still used the slot (nothing is ever re-sent)
+            switch (id)
+            {
+                case LoginappHello or BaseappHello: ch.HelloSent = true; break;
+                case LoginappLogin or BaseappLogin: ch.LoginSent = true; break;
+                case LoginappTick or BaseappTick: _runLastTick = _mono(); _ticks++; break;
+            }
+            _sent.Add(id);
         }
-        _sent.Add(id);
         await ch.WriteFromGateAsync(frame, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Enter the keep-alive phase on this run's baseapp connection (design §K.4.2): only when the gate is not sealed,
+    /// <paramref name="ba"/> is this gate's baseapp, hello and loginBaseapp were sent on it and its 521 was seen, and only
+    /// once. The loginapp is closed here if it is still open. From now on only <see cref="SendKeepAliveTickAsync"/> can
+    /// send, and only <c>CE 00</c>.
+    /// </summary>
+    public void EnterKeepAlive(KbeChannel ba)
+    {
+        KbeChannel? la;
+        lock (_lock)
+        {
+            if (_sealed) throw new GateRefused("the game-session gate is sealed");
+            if (_held != null) throw new GateRefused("the keep-alive phase is entered once per run");
+            if (ba is null || !ReferenceEquals(ba.Owner, this) || ba != _baseapp || ba.Closed) throw new GateRefused("the keep-alive needs this run's open baseapp connection");
+            if (!ba.HelloSent || !ba.HelloCbSeen || !ba.LoginSent) throw new GateRefused("the keep-alive comes only after the baseapp's hello, onHelloCB and loginBaseapp");
+            _held = ba;
+            la = _loginapp is { Closed: false } open ? open : null;
+        }
+        la?.Dispose();
     }
 
     /// <summary>
@@ -206,9 +307,23 @@ public sealed class KbeGate
     /// </summary>
     public void Check(KbeChannel ch, byte[] frame)
     {
-        if (Sealed) throw new GateRefused("the game-session gate is sealed: nothing more may be sent");
+        lock (_lock) CheckLocked(ch, frame);
+    }
+
+    private void CheckLocked(KbeChannel ch, byte[] frame)
+    {
+        if (_sealed) throw new GateRefused("the game-session gate is sealed: nothing more may be sent");
         if (ch is null || frame is null || frame.Length < 2) throw new GateRefused("no frame");
         if (!ReferenceEquals(ch.Owner, this) || ch.Closed || (ch != _loginapp && ch != _baseapp)) throw new GateRefused("not an open connection of this gate");
+        if (_held != null)
+        {
+            // the keep-alive phase: one frame only, exactly CE 00 on the held connection, at the stock pace
+            if (ch != _held) throw new GateRefused("only the held baseapp connection may be used while the game session is held");
+            if (!frame.AsSpan().SequenceEqual(TickFrame(KbeRole.Baseapp)))
+                throw new GateRefused("only the stock keep-alive tick (CE 00) may be sent while the game session is held");
+            if (_mono() - _runLastTick <= GuestConstants.KbeTickMinSpacing) throw new GateRefused("at most one bare tick per 15 s");
+            return;
+        }
         ushort id = (ushort)(frame[0] | frame[1] << 8);
         if (!AllowedIds.Contains(id)) throw new GateRefused($"client message id {id} is not one of the six handshake ids");
         bool login = ch.Role == KbeRole.Loginapp;
@@ -234,18 +349,20 @@ public sealed class KbeGate
                 break;
             case LoginappTick or BaseappTick:
                 if (!ch.HelloSent) throw new GateRefused("a tick only after hello");
-                if (_clock() - ch.LastTick <= GuestConstants.KbeTickInterval) throw new GateRefused("at most one bare tick per 15 s");
+                if (_mono() - _runLastTick <= GuestConstants.KbeTickMinSpacing) throw new GateRefused("at most one bare tick per 15 s");
                 Same(frame, TickFrame(ch.Role), "tick");
                 break;
         }
     }
 
-    /// <summary>Close the gate for good and both connections (after the token, or on any outcome).</summary>
+    /// <summary>Close the gate for good and both connections (after the token, when the held session closes, or on any
+    /// outcome). Idempotent; any thread.</summary>
     public void Seal()
     {
-        Sealed = true;
-        _loginapp?.Dispose();
-        _baseapp?.Dispose();
+        KbeChannel? la, ba;
+        lock (_lock) { _sealed = true; la = _loginapp; ba = _baseapp; }
+        la?.Dispose();
+        ba?.Dispose();
     }
 
     private static void Same(byte[] frame, byte[] canonical, string what)

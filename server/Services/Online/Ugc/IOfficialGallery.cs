@@ -73,8 +73,9 @@ public sealed record OfficialGalleryStatus(bool Active, string State, IReadOnlyL
 /// <see cref="UgcApi"/> (D5.3). A method returns null (or an empty result) for "no official data now": the caller then
 /// answers local-only, exactly as without a gallery. Implementations apply their own time budgets and never throw.
 /// Ids passed in and handed out here are OFFICIAL ids; <see cref="OfficialIds"/> maps them for the client.
+/// Disposing it closes whatever it holds open (the live workshop's guest game session); GameServer does so on stop.
 /// </summary>
-public interface IOfficialGallery
+public interface IOfficialGallery : IAsyncDisposable
 {
     /// <summary>Cheap check: settings, kill-switch markers, end of life and the circuit breaker allow live traffic now.</summary>
     bool IsActive { get; }

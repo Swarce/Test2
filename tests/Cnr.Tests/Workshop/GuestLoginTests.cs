@@ -192,9 +192,9 @@ public sealed class GuestLoginTests : IDisposable
     // ------------------------------------------------------------------ budgets and unusable guests
 
     [Fact]
-    public async Task The_daily_cap_of_three_logins_stops_before_L1()
+    public async Task The_daily_cap_of_sixteen_logins_stops_before_L1()
     {
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < GuestConstants.LoginsPer24h; i++)
         {
             var ok = await Login();
             Assert.Null(ok.R!.Outcome);
@@ -205,6 +205,7 @@ public sealed class GuestLoginTests : IDisposable
         Assert.Equal(GuestOutcome.LOGIN_BUDGET, r.R!.Outcome);
         Assert.Equal(0, L1Count(r.Http));
         Assert.Empty(r.Kbe.Connects);
+        Assert.Contains("LOGIN_CAP", r.R.Detail);
         _time.Advance(TimeSpan.FromHours(22));
         Assert.Null((await Login()).R!.Outcome);
     }
@@ -394,26 +395,29 @@ public sealed class GuestLoginTests : IDisposable
     }
 
     [Fact]
-    public async Task A_phone_budget_allows_one_login_plus_one_re_login_and_never_a_third()
+    public async Task A_phone_budget_allows_eight_logins_and_never_a_ninth()
     {
         var fake = new FakeOfficial();
         var kbe = new FakeKbe();
         Directory.CreateDirectory(GuestDir);
         var guest = GuestIdentity.Create(SyntheticGuest.BusinessId, Today, new CountingRandom());
         var session = new SessionStore(GuestDir, _time.Clock);
-        var budget = new RunBudget(guest, session, _time.Clock, () => guest.Save(GuestDir), loginSlots: 5);
-        Assert.Equal(RunBudget.MaxLoginsPerBudget, budget.LoginSlots);
+        var budget = new RunBudget(guest, session, _time.Clock, () => guest.Save(GuestDir), loginSlots: 50);
+        Assert.Equal(GuestConstants.LoginsPerProcess, budget.LoginSlots);
         var (gate, transport, router) = LiveGate(fake, guest, budget, session);
-        var login = new GuestLogin(GuestDir, guest, session, budget, transport, kbe, _time.Clock, TextWriter.Null, _time.Delay);
-
-        Assert.Null((await login.RunAsync(router, [], CancellationToken.None)).Outcome);
-        session.Invalidate();                   // the stored token went stale
-        Assert.Null((await login.RunAsync(router, [], CancellationToken.None)).Outcome);
-        session.Invalidate();
-        var third = await login.RunAsync(router, [], CancellationToken.None);
-        Assert.Equal(GuestOutcome.LOGIN_BUDGET, third.Outcome);
-        Assert.Equal(2, fake.Requests.Count(q => q.Url.EndsWith(GuestConstants.ReqLoginPath, StringComparison.Ordinal)));
-        Assert.Equal(2, budget.LoginsThisRun);
+        for (int i = 0; i < GuestConstants.LoginsPerProcess; i++)
+        {
+            var k = new FakeKbe();
+            var login = new GuestLogin(GuestDir, guest, session, budget, transport, k, _time.Clock, TextWriter.Null, _time.Delay);
+            Assert.Null((await login.RunAsync(router, [], CancellationToken.None)).Outcome);
+            session.Invalidate();               // the token went stale
+            _time.Advance(TimeSpan.FromMinutes(2));
+        }
+        var ninth = await new GuestLogin(GuestDir, guest, session, budget, transport, kbe, _time.Clock, TextWriter.Null, _time.Delay)
+            .RunAsync(router, [], CancellationToken.None);
+        Assert.Equal(GuestOutcome.LOGIN_BUDGET, ninth.Outcome);
+        Assert.Equal(GuestConstants.LoginsPerProcess, fake.Requests.Count(q => q.Url.EndsWith(GuestConstants.ReqLoginPath, StringComparison.Ordinal)));
+        Assert.Equal(GuestConstants.LoginsPerProcess, budget.LoginsThisRun);
         // and the L1 rule itself refuses a third login even if a caller bypassed GuestLogin
         Assert.False(gate.Allows(GuestRequests.ReqLogin(router.Targets!.Frontend, guest), out var why));
         Assert.Contains("not permitted", why);

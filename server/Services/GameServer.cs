@@ -274,6 +274,8 @@ public sealed class GameServer : IAsyncDisposable
         _cts.Cancel();
         if (_statusLoop != null) { try { await _statusLoop; } catch { } }
         await _http.DisposeAsync();
+        // the live workshop's held guest game session closes here (cnr_stop / tests; a killed process needs nothing)
+        if (OfficialGallery != null) { try { await OfficialGallery.DisposeAsync(); } catch (Exception e) { Log.Warn("live", $"closing the live workshop failed ({e.GetType().Name})"); } }
         await _kbe.DisposeAsync();
         _cts.Dispose();
     }

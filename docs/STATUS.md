@@ -1450,7 +1450,7 @@ previews through the cache, creator pages, search local unless `LiveWorkshop.Sea
 follow / report local), when traffic happens (nothing at start, lazy session, budgets, end-of-list rules), the guest
 and its token (random id, reuse, at most 3 logins per 24 h, one guest ever), the exact list of what leaves the phone and
 what never does, what is stored in `workshop-live/`, the off switches (status page, marker, `online.json`), the
-shutdown rules (2027-01-16 / 2027-02-01), the open points (GB1, LU1) and the **device checklist** (18 items: LD1-LD12
+shutdown rules (2027-01-16 / 2027-02-01), the open points (GB1, LU1) and the **device checklist** (18 items at the time: LD1-LD12
 with the checker's changes LD-C3/C4/C7/C8/C13; LD2 answered from the manifest). `workshop-archive.md` is trimmed to the
 PC probe tool (`probe`, and the optional `login` / `guest-check` with their exit codes) with a pointer to live mode;
 the archive crawl / pack / import is dropped. PLAYER-SETUP step 0 now points to the live workshop; MODULES links the
@@ -1480,3 +1480,51 @@ call. Expected; to be confirmed on a device.
 - Tests: 961 total, 960 pass, 1 skipped, run against the local game copy (CNR_XAPK, CNR_PROTOS, CNR_FF_LATE set). Loader host self-tests pass: https_pure 261 checks, JNI glue 302 checks.
 - Every live-workshop item is expected; to be confirmed on a device. The checklist is in docs/design/workshop-live.md (items 1-18).
 - Risk GB1 is the deciding check: whether the official server accepts the guest token after the game-session socket closes (item 9).
+
+**Live official workshop: the guest's game session is held open while browsing (2026-12-10, design §K + §K checker).**
+The embLIVE1 device run answered GB1: official reads with the guest token kept working after the game-session socket
+closed, but only for a while (accepted about 11-12 s after the close, refused 55 s after it); the code then logged
+"TOKEN_REJECTED: this run's new guest token was refused on its first read" (wrong: it had served reads) and switched
+live off for the run, so the gallery showed no official creations from then on. User decision D6 (binding, replaces
+"disconnect after the token"): keep the connection open while the workshop is in use, sending nothing but the stock
+keep-alive, and close it after 2 minutes without workshop use. Built:
+- `KbeGate` keep-alive phase: after alias 23 on this run's baseapp the gate accepts exactly one frame, the bare stock
+  tick `CE 00` (`Baseapp_onClientActiveTick`, id 206, msglen 0), on the held connection only, at most once per 15 s
+  counted per login (the stock client's one `_lastTickTime`), on a monotonic clock; everything else is refused before
+  the socket; a sealed gate never re-opens. The handshake's own tick uses the same run-level rule.
+- `KbeKeepAlive` (Official): one pump task per held connection, the only reader and writer after the hand-over. Ticks
+  every 16 s (the stock effective interval); reads and discards every pushed frame undecoded (large bodies skipped
+  without allocating them), never answers; closes on 2 min idle, 4 h max lifetime, the switches (polled every 5 s and
+  at once on a switch change), the stock "no 47 for the previous tick" rule (TickTimeout), 517 (Kicked), 512 / 508 for
+  the guest's own entity (EntityDestroyed), 522 / 523 / unknown id / malformed / over-cap frames (Protocol), > 1 MiB in
+  60 s or > 64 MiB (InboundCap), EOF / reset, a frozen app (Stalled) and a gate refusal (Internal, never retried). Waits
+  are >= 50 ms and the losing timer is cancelled.
+- `GuestSession` (WorkshopLive): states Closed / Opening / Open with a generation per login; the token in memory only,
+  bound to its generation with its good-read counts; workshop activity (every live entry point, also cache hits) moves
+  the idle clock and never opens or sends; closes are non-blocking (the gate seal closes the socket at once), a switch
+  off during the handshake cancels it before the next frame; our closes drop the token, server-ended closes keep it
+  until it is refused. Auth rejections are classified (HTTP 401, TOKEN_INVALID, errorCode 4 on lists; HTTP 403 and
+  errorCode 4 on by-id reads are not token events): REFUSED_FIRST_READ (one fresh login; twice in a row ->
+  `TOKEN_REFUSED_FIRST_READ` off), EXPIRED (one login + one resend), DIED_WHILE_OPEN (one login + one resend; twice in
+  10 min -> `TOKEN_DIES_WHILE_CONNECTED` off); each logged with token age, good reads and the session's tick / ack
+  counts. `SESSION_DROPPED_REPEAT` is a diagnostic only.
+- Logins: only from a player request that needs a tokened read (S3 GETs need only the router), at least 60 s apart,
+  at most 8 per process and 16 per rolling 24 h; otherwise local-only with `LOGIN_CAP: ...`. No `session.json` any
+  more (an old one is deleted unread). `IOfficialGallery` is `IAsyncDisposable`; `GameServer.DisposeAsync` (cnr_stop,
+  tests) closes the held session; on the phone a killed process needs nothing.
+- Status page: `game session: open ... (ticks, acks, last ack; idle n s of 120)` / `closed ... ago (reason)` and
+  `guest logins: this run n of 8, last 24 h n of 16, next allowed ...`. The loginapp address is no longer logged.
+- Tests (synthetic, recorded-SHAPE fakes, a virtual monotonic clock; no live call): the keep-alive gate (every other id,
+  byte and pace refused; fuzz), the pump (ticks exactly every 16 s for 10 min, idle close at 120 s with nothing left
+  running, pushes split at every byte and coalesced, push flood, no acks, kick / FIN / reset / protocol / own entity,
+  forced gate refusal without a busy loop, stall, a 4 MiB push skipped without allocating it), the session end to end
+  (10 min browse on one login, idle close and reopen = fresh login, S3 GETs and timers never log in, wall-clock jumps,
+  kick with the orphaned token used until refused, a server that drops every session (8 logins at >= 60 s, no off),
+  token died twice, 4 parallel refusals = one login, a read racing an idle close, a token dropped before the send, 403
+  and errorCode 4 handling, every off switch, switch-off during the handshake, 200 rounds of parallel switch-offs
+  without deadlock, GameServer dispose, the daily cap across restarts, log / status privacy) and NativeAOT reference
+  checks. 1005 tests, all pass (1 skipped with the real-game variables set). libcnrsrv.so rebuilt with build-srv13.sh
+  (no warnings); libcnrboot unchanged; not yet packaged into a config split.
+- Every device claim is expected; to be confirmed on a device: whether the token stays valid while the connection is
+  held (H1) and whether the official server keeps a guest that only ticks. Checklist items 4, 7, 9 changed, 19-23 new
+  in docs/design/workshop-live.md.

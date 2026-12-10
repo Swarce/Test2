@@ -49,10 +49,12 @@ public sealed class LiveGalleryTests : IDisposable
         var files = await e.Rank(type: 1, rank: 1, cursor: 0, count: 12);
         Assert.Equal(12, files.Count);
         Assert.Equal(["POST /router/ServerCheck", "POST /api/account/ReqLogin", "POST /api/ugc/GetShareFileRank"], e.Http.Paths);
-        // the game session: exactly the handshake, then sealed and closed (D5.3)
+        // the game session: exactly the handshake; the loginapp is closed, the baseapp connection is HELD (D6)
         var k = Assert.Single(e.Kbe.Logins);
         Assert.Equal(new ushort[] { 4, 3, 200, 202 }, k.Received.Select(x => x.Id).ToArray());
-        Assert.All(k.Streams, s => Assert.True(s.Disposed));
+        Assert.True(k.Streams[0].Disposed);
+        Assert.False(k.Streams[1].Disposed);
+        Assert.Equal(GuestSessionState.Open, e.Live.Session.Guest.State);
         // the read carries the token from the handshake, and the one guest is on disk with a random R
         Assert.Equal(FakeKbePool.TokenOf(1), LiveEnv.TokenOf(e.Http.Requests[2]));
         var guest = GuestIdentity.Load(e.LiveDir)!;
@@ -66,52 +68,66 @@ public sealed class LiveGalleryTests : IDisposable
     }
 
     [Fact]
-    public async Task A_restart_reuses_the_stored_token_and_the_guest()
+    public async Task A_restart_logs_in_afresh_with_the_same_guest_and_no_token_on_disk()
     {
         var e = Env();
         await e.Rank(1, 1, 0, 12);
         var first = GuestIdentity.Load(e.LiveDir)!;
-        var e2 = Env(reuse: e);
+        Assert.False(File.Exists(Path.Combine(e.LiveDir, SessionStore.FileName)));      // the token is memory only
+        var e2 = Env(reuse: e, now: Today + TimeSpan.FromMinutes(2));
         Assert.Empty(e2.Http.Requests);
         await e2.Rank(1, 1, 0, 12);
-        Assert.Equal(["POST /router/ServerCheck", "POST /api/ugc/GetShareFileRank"], e2.Http.Paths);
-        Assert.Empty(e2.Kbe.Logins);
-        Assert.Equal(FakeKbePool.TokenOf(1), LiveEnv.TokenOf(e2.Http.Requests[1]));
-        Assert.Single(GuestIdentity.Load(e2.LiveDir)!.LoginUtc);
+        Assert.Equal(["POST /router/ServerCheck", "POST /api/account/ReqLogin", "POST /api/ugc/GetShareFileRank"], e2.Http.Paths);
+        Assert.Single(e2.Kbe.Logins);
+        Assert.Equal(2, GuestIdentity.Load(e2.LiveDir)!.LoginUtc.Count);
         Assert.Equal(first.CreatedUtc, GuestIdentity.Load(e2.LiveDir)!.CreatedUtc);   // one guest per install
+        Assert.Equal(first.Id, GuestIdentity.Load(e2.LiveDir)!.Id);
     }
 
     [Fact]
-    public async Task A_stale_stored_token_gets_one_re_login_and_the_read_is_resent_once()
+    public async Task An_old_stored_token_file_is_deleted_unread_and_never_presented()
     {
         var e = Env();
-        await e.Rank(1, 1, 0, 12);
-        var e2 = Env(reuse: e);
-        // the stored token (tok-live-1, from the earlier process) is revoked; the re-login hands out a new one
-        e2.Kbe.Token = n => $"tok-live-{n}-new";
-        e2.Http.Accepted = ["tok-live-1-new"];
-        var files = await e2.Rank(1, 1, 0, 12);
-        Assert.Equal(12, files.Count);
-        Assert.Equal(["POST /router/ServerCheck", "POST /api/ugc/GetShareFileRank", "POST /api/account/ReqLogin", "POST /api/ugc/GetShareFileRank"], e2.Http.Paths);
-        Assert.Equal("tok-live-1-new", LiveEnv.TokenOf(e2.Http.Requests[3]));
-        Assert.True(e2.Live.IsActive);
+        Directory.CreateDirectory(e.LiveDir);
+        Assert.True(SessionToken.TryCreate("tok-from-an-older-build", out var old));
+        new SessionStore(e.LiveDir, () => Today).Save(old!, "https://frontend.example:8443");
+        Assert.True(File.Exists(Path.Combine(e.LiveDir, SessionStore.FileName)));
+        Assert.Equal(12, (await e.Rank(1, 1, 0, 12)).Count);
+        Assert.False(File.Exists(Path.Combine(e.LiveDir, SessionStore.FileName)));
+        Assert.DoesNotContain(e.Http.Requests.Where(q => q.Url.Contains("/api/ugc/", StringComparison.Ordinal)), q => LiveEnv.TokenOf(q) == "tok-from-an-older-build");
+        Assert.Equal(1, e.Http.Count(GuestConstants.ReqLoginPath));
     }
 
     [Fact]
-    public async Task This_runs_own_token_refused_switches_live_off_for_the_process()
+    public async Task A_first_read_refusal_gets_one_fresh_login_and_only_two_in_a_row_switch_live_off()
     {
+        // checker C3: (a) once -> one more login (after the 60 s spacing; until then local-only); its first read OK -> on
+        var ok = Env();
+        ok.Http.Accepted = ["tok-live-2"];
+        Assert.Empty(await ok.Rank(1, 1, 0, 12));
+        Assert.True(ok.Live.IsActive);
+        Assert.Equal(1, ok.Http.Count(GuestConstants.ReqLoginPath));               // the re-login waits for the spacing
+        ok.Run(TimeSpan.FromSeconds(61));
+        Assert.Equal(12, (await ok.Rank(1, 1, 0, 12)).Count);
+        Assert.Equal(2, ok.Http.Count(GuestConstants.ReqLoginPath));
+        Assert.True(ok.Live.IsActive);
+        Assert.Null(ok.Live.State.ProcessOff);
+
+        // both first reads refused -> off for the process, the connection closed, zero traffic from then on
         var e = Env();
         e.Http.Accepted = [];
-        var files = await e.Rank(1, 1, 0, 12);
-        Assert.Empty(files);                                       // local-only: no own shares, nothing official
+        Assert.Empty(await e.Rank(1, 1, 0, 12));
+        Assert.True(e.Live.IsActive);
+        e.Run(TimeSpan.FromSeconds(61));
+        Assert.Empty(await e.Rank(1, 1, 0, 12));
         Assert.False(e.Live.IsActive);
-        Assert.Contains("TOKEN_REJECTED", e.Live.Status().State);
+        Assert.Contains("TOKEN_REFUSED_FIRST_READ", e.Live.Status().State);
+        Assert.Equal(2, e.Http.Count(GuestConstants.ReqLoginPath));
+        Assert.All(e.Kbe.Logins.SelectMany(k => k.Streams), st => Assert.True(st.Disposed));
         int before = e.Http.Requests.Count;
         await e.Rank(1, 1, 0, 12);
         await e.Get($"/Share/Preview/UserFileWeapon/{B + 10001}");
-        Assert.Equal(before, e.Http.Requests.Count);              // zero traffic from now on
-        Assert.Equal(1, e.Http.Count(GuestConstants.ReqLoginPath));
-        Assert.False(new SessionStore(e.LiveDir, () => Today).HasFreshStoredToken);
+        Assert.Equal(before, e.Http.Requests.Count);
     }
 
     [Fact]
@@ -298,7 +314,7 @@ public sealed class LiveGalleryTests : IDisposable
     {
         var e = Env();
         await e.Rank(1, 1, 0, 12);
-        var e2 = Env(reuse: e);
+        var e2 = Env(reuse: e, now: Today + TimeSpan.FromMinutes(2));
         var r = await e2.Dispatch("GetShareFile", w => w.LenField(1, Packed(B + FakeCatalogue.ShareId(1, 3), B + FakeCatalogue.ShareId(1, 39))));
         // 3 was seen (seen.bin) and is read with one A6; 39 was never seen: absent, and never asked for
         var f = Assert.Single(LiveEnv.Items(r, 1));
@@ -609,7 +625,7 @@ public sealed class LiveGalleryTests : IDisposable
     {
         var e = Env();
         await e.Rank(1, 1, 0, 12);
-        e.Http.Override = q => q.Verb == "POST" ? new RawHttpResponse(503, []) : null;
+        e.Http.Override = q => q.Url.Contains("/api/ugc/", StringComparison.Ordinal) ? new RawHttpResponse(503, []) : null;
         for (int i = 0; i < 3; i++) await e.Rank(2, 1, 0, 12);
         Assert.False(e.Live.IsActive);
         Assert.Contains("paused", e.Live.Status().State);
@@ -617,7 +633,7 @@ public sealed class LiveGalleryTests : IDisposable
         await e.Rank(2, 1, 0, 12);
         Assert.Equal(before, e.Http.Requests.Count);
         e.Clock.Advance(TimeSpan.FromMinutes(11));
-        e.Http.Override = q => q.Verb == "POST" ? new RawHttpResponse(429, []) : null;
+        e.Http.Override = q => q.Url.Contains("/api/ugc/", StringComparison.Ordinal) ? new RawHttpResponse(429, []) : null;
         Assert.True(e.Live.IsActive);
         await e.Rank(2, 1, 0, 12);
         Assert.False(e.Live.IsActive);
@@ -792,11 +808,15 @@ internal sealed class LiveEnv : IDisposable
             Random = new CountingRandom(),
             BusinessIdCandidates = () => [MetadataFile],
             Delay = Clock.Delay,
+            Monotonic = Clock.Monotonic,
+            KeepAliveDelay = Clock.Sleep,
             Budgets = budgets ?? new LiveBudgets
             {
                 FirstSessionWait = TimeSpan.FromSeconds(10), List = TimeSpan.FromSeconds(10), ApiRead = TimeSpan.FromSeconds(5),
             },
         }, (gate, limiter) => new GatedTransport(gate, Http, limiter), Kbe);
+        Kbe.Configure = k => k.Mono = Clock.Monotonic;
+        Clock.AfterAdvance = Settle;
         Blobs = new UgcStore(K.Dir);
         _online = OnlineServices.Create(K.Config, K.Settings);
         Ugc = UgcApi.Register(Fe, K.Store, _online, Blobs, Live);
@@ -804,7 +824,30 @@ internal sealed class LiveEnv : IDisposable
         K.Edit(a => { for (uint t = 1; t <= 12; t++) a.UgcLimits[t] = 20; });
     }
 
-    public void Dispose() { }
+    public void Dispose()
+    {
+        Clock.AfterAdvance = null;
+        Assert.True(Live.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(10)), "the live workshop did not close");
+    }
+
+    /// <summary>Wait (real time, bounded) until the held session's pump has processed everything the virtual clock and
+    /// the fake server gave it: parked with its timer pending and the stream quiet, or ended.</summary>
+    public void Settle()
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            var pump = Live.Session.Guest.Pump;
+            if (pump == null || pump.Completion.IsCompleted) return;
+            var st = Kbe.HeldStream;
+            if (st != null && pump.IsSettled(processed => st.Pending == 0 && st.Delivered == processed)) return;
+            if (sw.Elapsed > TimeSpan.FromSeconds(10)) throw new TimeoutException("the keep-alive pump did not settle");
+            Thread.Sleep(1);
+        }
+    }
+
+    /// <summary>Move the virtual clock in steps (the pump wakes at every step; a single big jump would read as a stall).</summary>
+    public void Run(TimeSpan total, TimeSpan? step = null) => Clock.Run(total, step);
 
     public void AddOwnShares(uint type, int n) => K.Edit(a =>
     {

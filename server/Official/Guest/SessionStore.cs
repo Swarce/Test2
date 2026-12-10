@@ -8,9 +8,24 @@ namespace Cnr.Official.Guest;
 /// 24 hours; and it is presented only to the FRONTEND origin it was obtained for. A rejected, expired or
 /// foreign-origin token is deleted at once. The file lives in the guest folder (the phone's internal app storage; the PC
 /// tool has no login and no guest folder), and its value is never printed (logs say <c>token: present (n chars)</c>).
+/// The phone no longer writes it (design §K.4.4: a token dies with its game session, so a stored token is useless after
+/// a restart); <see cref="DeleteStoredFile"/> removes a file left by an older build, unread.
 /// </summary>
 public sealed class SessionStore
 {
+    /// <summary>Delete <c>session.json</c> in <paramref name="guestDir"/> without reading it; true when one was there.</summary>
+    public static bool DeleteStoredFile(string guestDir)
+    {
+        var path = Path.Combine(guestDir, FileName);
+        try
+        {
+            if (!File.Exists(path)) return false;
+            File.Delete(path);
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     public const string FileName = "session.json";
     public const string Format = "cnr-workshop-session";
     public const int FormatVersion = 1;
@@ -110,55 +125,117 @@ public sealed class SessionStore
 }
 
 /// <summary>
-/// The run's shared login budget, passed to both gates (design §6A.5, §L.3.7). <see cref="LoginPermitted"/> is true
-/// only when no valid token is stored, this budget's login slots are not used up, the guest is usable and the rolling
-/// daily cap (3 per 24 hours per guest) allows it. A PC run has ONE slot. The phone's process budget may have two
-/// (one login plus one re-login after a stale stored token, design §L.3.7); never more. L1 and the game-session
-/// handshake each consume their slot BEFORE the send (the L1 slot also records the login time in guest.json and saves
-/// it first), so a failure after the send still counts and nothing can loop. One handshake per L1, never more.
+/// The run's shared login budget, passed to both gates (design §6A.5, §L.3.7, §K.4.4). <see cref="LoginPermitted"/> is
+/// true only when no token is held, this budget's login slots are not used up, the guest is usable, the rolling daily
+/// cap (<see cref="GuestConstants.LoginsPer24h"/> per guest) allows it and, where a minimum spacing is set (the phone:
+/// 60 s), the previous L1 is long enough ago (in-process on the monotonic clock, across restarts from guest.json). A PC
+/// run has ONE slot; the phone's process budget has <see cref="GuestConstants.LoginsPerProcess"/>; never more. L1 and the
+/// game-session handshake each consume their slot BEFORE the send (the L1 slot also records the login time in
+/// guest.json and saves it first), so a failure after the send still counts and nothing can loop. One handshake per L1.
 /// </summary>
 public sealed class RunBudget
 {
     /// <summary>The most logins one budget (one PC run, one phone process) may ever hold.</summary>
-    public const int MaxLoginsPerBudget = 2;
+    public const int MaxLoginsPerBudget = GuestConstants.LoginsPerProcess;
 
-    private readonly SessionStore _session;
+    private readonly Func<bool> _tokenHeld;
     private readonly Func<DateTimeOffset> _clock;
+    private readonly Func<TimeSpan>? _mono;
+    private readonly TimeSpan _minSpacing;
     private readonly Action _persist;
+    private readonly object _sync = new();
+    private TimeSpan? _lastL1Mono;
     private int _l1, _kbe;
 
-    /// <param name="loginSlots">1 (PC run, the default) or 2 (a phone process); clamped to 1..<see cref="MaxLoginsPerBudget"/>.</param>
+    /// <param name="loginSlots">1 (PC run, the default) up to <see cref="MaxLoginsPerBudget"/> (a phone process).</param>
     public RunBudget(GuestIdentity guest, SessionStore session, Func<DateTimeOffset> clock, Action persist, int loginSlots = 1)
+        : this(guest, () => session.Current != null, clock, persist, loginSlots) { }
+
+    /// <param name="tokenHeld">True while a token is held (no login is needed then).</param>
+    /// <param name="minSpacing">The least time between two L1 sends (the phone: <see cref="GuestConstants.MinLoginSpacing"/>).</param>
+    /// <param name="monotonic">The in-process clock of the spacing (null: the wall clock from guest.json only).</param>
+    public RunBudget(GuestIdentity guest, Func<bool> tokenHeld, Func<DateTimeOffset> clock, Action persist, int loginSlots = 1,
+        TimeSpan minSpacing = default, Func<TimeSpan>? monotonic = null)
     {
-        Guest = guest; _session = session; _clock = clock; _persist = persist;
+        Guest = guest; _tokenHeld = tokenHeld; _clock = clock; _persist = persist; _minSpacing = minSpacing; _mono = monotonic;
         LoginSlots = Math.Clamp(loginSlots, 1, MaxLoginsPerBudget);
     }
 
     public GuestIdentity Guest { get; }
     public int LoginSlots { get; }
-    public int LoginsThisRun => _l1;
-    public bool L1Used => _l1 > 0;
+    public int LoginsThisRun { get { lock (_sync) return _l1; } }
+    public bool L1Used => LoginsThisRun > 0;
 
     /// <summary>The daily cap allows one more login now.</summary>
     public bool DailyCapAllows => Guest.LoginsInLast24h(_clock()) < GuestConstants.LoginsPer24h;
 
-    public bool LoginPermitted => _session.Current == null && _l1 < LoginSlots && _kbe == _l1 && Guest.Unusable == null && DailyCapAllows;
+    public bool LoginPermitted => LoginDenial == null;
+
+    /// <summary>Why a login is not permitted now (null: permitted). Cap reasons start with <c>LOGIN_CAP:</c>.</summary>
+    public string? LoginDenial
+    {
+        get
+        {
+            lock (_sync)
+            {
+                if (_tokenHeld()) return "a token is held";
+                if (Guest.Unusable != null) return "the guest is unusable";
+                if (_kbe != _l1) return "the previous login's game-session step has not run";
+                if (_l1 >= LoginSlots) return $"LOGIN_CAP: all {LoginSlots} logins of this run are used";
+                var now = _clock();
+                if (!DailyCapAllows)
+                {
+                    var inWindow = Guest.LoginUtc.Where(t => t <= now && now - t < TimeSpan.FromHours(24)).OrderBy(t => t).ToList();
+                    var next = inWindow[inWindow.Count - GuestConstants.LoginsPer24h] + TimeSpan.FromHours(24) - now;
+                    return $"LOGIN_CAP: {GuestConstants.LoginsPer24h} logins in the last 24 hours (next allowed in {Math.Ceiling(next.TotalMinutes):0} min)";
+                }
+                var wait = SpacingWaitLocked(now);
+                if (wait > TimeSpan.Zero) return $"LOGIN_CAP: next login allowed in {Math.Ceiling(wait.TotalSeconds):0} s";
+                return null;
+            }
+        }
+    }
+
+    /// <summary>How long until the minimum spacing allows the next L1 (zero: now).</summary>
+    public TimeSpan SpacingWait { get { lock (_sync) return SpacingWaitLocked(_clock()); } }
+
+    private TimeSpan SpacingWaitLocked(DateTimeOffset now)
+    {
+        if (_minSpacing <= TimeSpan.Zero) return TimeSpan.Zero;
+        TimeSpan elapsed;
+        if (_lastL1Mono is { } m && _mono != null) elapsed = _mono() - m;      // in-process: monotonic (checker C10)
+        else
+        {
+            if (Guest.LoginUtc.Count == 0) return TimeSpan.Zero;
+            var last = Guest.LoginUtc[^1];
+            if (now < last) return TimeSpan.Zero;                            // the wall clock went back: no basis to wait
+            elapsed = now - last;
+        }
+        return elapsed >= _minSpacing ? TimeSpan.Zero : _minSpacing - elapsed;
+    }
 
     /// <summary>Called by the L1 gate rule right before the send. Throws when the slot is not available.</summary>
     internal void ConsumeL1()
     {
-        if (!LoginPermitted) throw new GateRefused("L1 is not permitted now (a token is stored, this run's login slots are used, the daily cap is used or the guest is unusable)");
-        _l1++;
-        Guest.RecordLogin(_clock());
+        lock (_sync)
+        {
+            if (LoginDenial is { } why) throw new GateRefused($"L1 is not permitted now ({why})");
+            _l1++;
+            _lastL1Mono = _mono?.Invoke();
+            Guest.RecordLogin(_clock());
+        }
         _persist(); // the login time is on disk before the request leaves
     }
 
     /// <summary>The game-session handshake: only after an L1 of this budget, once per L1.</summary>
-    public bool KbePermitted => _kbe < _l1;
+    public bool KbePermitted { get { lock (_sync) return _kbe < _l1; } }
 
     internal void ConsumeKbe()
     {
-        if (!KbePermitted) throw new GateRefused("the game-session handshake is allowed once per account login, and only after it");
-        _kbe++;
+        lock (_sync)
+        {
+            if (_kbe >= _l1) throw new GateRefused("the game-session handshake is allowed once per account login, and only after it");
+            _kbe++;
+        }
     }
 }

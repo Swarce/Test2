@@ -256,6 +256,10 @@ internal sealed class FakeKbePool : IKbeConnector
     public Func<int, string> Token { get; set; } = TokenOf;
 
     public static string TokenOf(int login) => $"tok-live-{login}";
+    /// <summary>Applied to every new login's fake (ack behaviour, frame hooks, the tick clock).</summary>
+    public Action<FakeKbe>? Configure { get; set; }
+    /// <summary>The baseapp stream of the last login (the held connection), or null.</summary>
+    public FakeKbeStream? HeldStream { get { lock (_lock) return Logins.Count == 0 ? null : Logins[^1].Streams.LastOrDefault(st => st.Role == KbeRole.Baseapp); } }
 
     public Task<Stream> ConnectAsync(KbeEndpoint target, TimeSpan timeout, CancellationToken ct)
     {
@@ -265,6 +269,7 @@ internal sealed class FakeKbePool : IKbeConnector
             if (target.Host == "kbe.example" || Logins.Count == 0)
             {
                 k = new FakeKbe { BaseappBurst = FakeKbe.DefaultBurst(Token(Logins.Count + 1)), ConnectFails = ConnectFails };
+                Configure?.Invoke(k);
                 Logins.Add(k);
             }
             else k = Logins[^1];

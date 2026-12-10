@@ -65,8 +65,38 @@ public static class GuestConstants
     public static readonly TimeSpan KbeConnectTimeout = TimeSpan.FromSeconds(10);
     /// <summary>The overall deadline from the loginapp connect to the token (I, guest_kbe §8).</summary>
     public static readonly TimeSpan KbeDeadline = TimeSpan.FromSeconds(30);
-    /// <summary>A bare tick only after more than 15 s without one (V client rule; the value is a scene value, I).</summary>
-    public static readonly TimeSpan KbeTickInterval = TimeSpan.FromSeconds(15);
+    /// <summary>The gate's floor: a bare tick only after more than 15 s without one, counted per LOGIN (the stock
+    /// client keeps one <c>_lastTickTime</c> for the whole login, loginapp ticks included; V client rule
+    /// <c>TimeSpan.Seconds &gt; serverHeartbeatTick</c>, the value 15 is the ctor default, the scene value is I).</summary>
+    public static readonly TimeSpan KbeTickMinSpacing = TimeSpan.FromSeconds(15);
+    /// <summary>The stock effective keep-alive interval on a held baseapp connection: <c>.Seconds &gt; 15</c> polled at
+    /// 10 Hz is reached 16 s after the previous tick (V, design §K.1.1). The pump ticks exactly this often.</summary>
+    public static readonly TimeSpan KbeKeepAliveInterval = TimeSpan.FromSeconds(16);
+    /// <summary>The stock "Receive appTick timeout!" rule: the previous tick must have been answered (47) by the time
+    /// the next tick is due, within the 1 s of the <c>.Seconds</c> truncation (V).</summary>
+    public static readonly TimeSpan KbeTickAckSlack = TimeSpan.FromSeconds(1);
+    // ------------------------------------------------------------------ the held game session (design §K, D6)
+
+    /// <summary>D6: the held game session closes this long after the last workshop request.</summary>
+    public static readonly TimeSpan WorkshopIdleClose = TimeSpan.FromMinutes(2);
+    /// <summary>Safety bound: a held game session never lives longer than this, whatever the activity (I).</summary>
+    public static readonly TimeSpan SessionMaxLifetime = TimeSpan.FromHours(4);
+    /// <summary>Inbound bytes on a held connection: more than <see cref="KbeInboundWindowCap"/> in one
+    /// <see cref="KbeInboundWindow"/>, or more than <see cref="KbeInboundSessionCap"/> in all, closes it (I: hall
+    /// pushes are small; a flood means something is wrong).</summary>
+    public static readonly TimeSpan KbeInboundWindow = TimeSpan.FromSeconds(60);
+    public const long KbeInboundWindowCap = 1L << 20;
+    public const long KbeInboundSessionCap = 64L << 20;
+    /// <summary>The pump wakes at least this often to look at the switches (kill switch, settings, end of life).</summary>
+    public static readonly TimeSpan KbePumpPoll = TimeSpan.FromSeconds(5);
+    /// <summary>Every computed pump wait is at least this long (no spinning, checker C10).</summary>
+    public static readonly TimeSpan KbePumpMinWait = TimeSpan.FromMilliseconds(50);
+    /// <summary>A pump that wakes later than max(2 x its planned wait, this) was frozen (cached-app freezer, Doze): the
+    /// session closes as Stalled (checker C10; I).</summary>
+    public static readonly TimeSpan KbeStallMin = TimeSpan.FromSeconds(10);
+    /// <summary>How long a clean shutdown waits for the pump to finish.</summary>
+    public static readonly TimeSpan KbeCloseWait = TimeSpan.FromSeconds(2);
+
     /// <summary>One server-to-client frame may not be larger than this (I).</summary>
     public const int KbeFrameCap = 4 << 20;
     /// <summary>The 502 account name the baseapp login echoes: printable ASCII, at most this long (I).</summary>
@@ -76,8 +106,22 @@ public static class GuestConstants
 
     /// <summary>At most one account login per run.</summary>
     public const int LoginsPerRun = 1;
-    /// <summary>At most three logins in a rolling 24 hours per output folder (I: bounds the footprint).</summary>
-    public const int LoginsPer24h = 3;
+    /// <summary>At most 16 logins in a rolling 24 hours per install (design §K.4.4: the stock client logs in on every
+    /// launch, after an app pause and on every reconnect, so 10-20 a day is an ordinary player's footprint; the guest
+    /// logs in only when the player opens the workshop). Below <see cref="LoginHistory"/>, so the cap stays exact.</summary>
+    public const int LoginsPer24h = 16;
+    /// <summary>At most 8 guest logins per phone process (design §K.4.4: one browsing visit = one login with the
+    /// keep-alive, plus a few re-logins after a refusal).</summary>
+    public const int LoginsPerProcess = 8;
+    /// <summary>At least this long between two account logins (L1 sends), in-process on the monotonic clock and across
+    /// restarts from guest.json (design §K.4.4).</summary>
+    public static readonly TimeSpan MinLoginSpacing = TimeSpan.FromSeconds(60);
+    /// <summary>A second "token died while its game session was open" within this window switches live off for the
+    /// run (design §K.4.3 (c)).</summary>
+    public static readonly TimeSpan TokenDeathRepeatWindow = TimeSpan.FromMinutes(10);
+    /// <summary>Two consecutive held sessions that the server ended sooner than this after they opened are reported
+    /// as SESSION_DROPPED_REPEAT (a diagnostic only, checker C2).</summary>
+    public static readonly TimeSpan SessionDropRepeatWindow = TimeSpan.FromMinutes(5);
     /// <summary>A stored /api token older than this is not presented (I; overridable only downwards).</summary>
     public static readonly TimeSpan TokenMaxAge = TimeSpan.FromHours(24);
     /// <summary>The /api token: 1..4096 printable ASCII characters (I).</summary>

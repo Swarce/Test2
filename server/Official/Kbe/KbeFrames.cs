@@ -78,8 +78,11 @@ public sealed class KbeFrameReader(int cap = Guest.GuestConstants.KbeFrameCap)
 
     private byte[] _buf = new byte[4096];
     private int _len;
+    private long _skip;
 
     public int Buffered => _len;
+    /// <summary>Body bytes of a discarded frame that are still to come (they are dropped as they arrive).</summary>
+    public long Skipping => _skip;
 
     /// <summary>The most bytes ever buffered: one unfinished frame at the cap (header included) plus one read.</summary>
     private long Limit => (long)cap + MaxHeader + ReadChunk;
@@ -87,6 +90,13 @@ public sealed class KbeFrameReader(int cap = Guest.GuestConstants.KbeFrameCap)
     public void Append(ReadOnlySpan<byte> data)
     {
         if (data.Length > ReadChunk) throw new ArgumentOutOfRangeException(nameof(data), $"at most {ReadChunk} bytes per append");
+        if (_skip > 0)
+        {
+            int k = (int)Math.Min(_skip, data.Length);
+            _skip -= k;
+            data = data[k..];
+            if (data.IsEmpty) return;
+        }
         if (_len + data.Length > _buf.Length)
         {
             long need = (long)_len + data.Length;
@@ -97,14 +107,14 @@ public sealed class KbeFrameReader(int cap = Guest.GuestConstants.KbeFrameCap)
         _len += data.Length;
     }
 
-    /// <summary>The next complete frame, or false when more bytes are needed.</summary>
-    public bool TryRead(out KbeFrame? frame)
+    /// <summary>The header of the next frame: id, header length and body length; false when more bytes are needed.
+    /// Throws <see cref="KbeProtocolError"/> for an id outside the table or a body over the cap.</summary>
+    private bool TryHeader(out ushort id, out int header, out long bodyLen)
     {
-        frame = null;
-        if (_len < 2) return false;
-        ushort id = (ushort)(_buf[0] | _buf[1] << 8);
+        id = 0; header = 2; bodyLen = 0;
+        if (_skip > 0 || _len < 2) return false;
+        id = (ushort)(_buf[0] | _buf[1] << 8);
         if (!KbeFrames.Length.TryGetValue(id, out short rule)) throw new KbeProtocolError($"message id {id} is not in this client's table; it cannot be framed");
-        int header = 2; long bodyLen;
         if (rule >= 0) bodyLen = rule;
         else
         {
@@ -120,12 +130,49 @@ public sealed class KbeFrameReader(int cap = Guest.GuestConstants.KbeFrameCap)
             else bodyLen = l;
         }
         if (bodyLen > cap) throw new KbeProtocolError($"message {id} ({KbeFrames.Name(id)}) of {bodyLen} bytes is over the {cap} byte cap");
+        return true;
+    }
+
+    private void Consume(int n)
+    {
+        Buffer.BlockCopy(_buf, n, _buf, 0, _len - n);
+        _len -= n;
+    }
+
+    /// <summary>The next complete frame, or false when more bytes are needed.</summary>
+    public bool TryRead(out KbeFrame? frame)
+    {
+        frame = null;
+        if (!TryHeader(out var id, out int header, out long bodyLen)) return false;
         if (_len < header + bodyLen) return false;
         var body = _buf.AsSpan(header, (int)bodyLen).ToArray();
-        int consumed = header + (int)bodyLen;
-        Buffer.BlockCopy(_buf, consumed, _buf, 0, _len - consumed);
-        _len -= consumed;
+        Consume(header + (int)bodyLen);
         frame = new KbeFrame(id, body);
+        return true;
+    }
+
+    /// <summary>
+    /// The held-connection drain (design §K.4.1, checker C11): a frame whose id <paramref name="keep"/> accepts comes
+    /// back whole in <paramref name="frame"/> once complete; any other frame is DISCARDED as soon as its header is
+    /// here - its body is never copied out and the bytes still to come are dropped by <see cref="Append"/> as they
+    /// arrive, so a large legal push costs no allocation of its size. True when a frame was returned or discarded
+    /// (<paramref name="id"/> and <paramref name="bodyLen"/> name it either way).
+    /// </summary>
+    public bool TryReadOrSkip(Func<ushort, bool> keep, out KbeFrame? frame, out ushort id, out long bodyLen)
+    {
+        frame = null;
+        if (!TryHeader(out id, out int header, out bodyLen)) return false;
+        if (keep(id))
+        {
+            if (_len < header + bodyLen) return false;
+            var body = _buf.AsSpan(header, (int)bodyLen).ToArray();
+            Consume(header + (int)bodyLen);
+            frame = new KbeFrame(id, body);
+            return true;
+        }
+        long here = Math.Min(_len - header, bodyLen);
+        Consume(header + (int)here);
+        _skip = bodyLen - here;
         return true;
     }
 }

@@ -28,6 +28,15 @@ internal sealed class FakeKbe : IKbeConnector
     public int Chunk { get; set; }
     /// <summary>Throw this from the connect of the given role (null: connect fine).</summary>
     public Func<KbeRole, Exception?>? ConnectFails { get; set; }
+    /// <summary>Answer ticks with 47 (false: a server that stops acking).</summary>
+    public bool AnswerTicks { get; set; } = true;
+    /// <summary>Called inside the client's write for every complete client frame (after it is recorded, before the
+    /// answer is queued).</summary>
+    public Action<KbeRole, ushort>? OnClientFrame { get; set; }
+    /// <summary>The clock that stamps <see cref="TickTimes"/> (the test's virtual monotonic clock).</summary>
+    public Func<TimeSpan>? Mono { get; set; }
+    /// <summary>When each client tick (10 / 206) arrived, on <see cref="Mono"/>.</summary>
+    public List<TimeSpan> TickTimes { get; } = new();
 
     /// <summary>The loginapp's answer to login(3). Default: 502 with <see cref="SyntheticGuest.KbeAccountName"/> and
     /// the baseapp at <see cref="BaseappHost"/>:<see cref="BaseappPort"/>.</summary>
@@ -58,7 +67,9 @@ internal sealed class FakeKbe : IKbeConnector
             case 4 or 200: return HelloReply;
             case 3: return LoginReply;
             case 202: return BaseappBurst;
-            case 10 or 206: return [Bare(KbeMsg.Client_onAppActiveTickCB)];
+            case 10 or 206:
+                if (Mono != null) lock (TickTimes) TickTimes.Add(Mono());
+                return AnswerTicks ? [Bare(KbeMsg.Client_onAppActiveTickCB)] : [];
             default: return [];
         }
     }
@@ -110,16 +121,24 @@ internal sealed class FakeKbeStream(FakeKbe server, KbeRole role) : Stream
     private readonly List<byte> _toClient = new();
     private readonly List<byte> _fromClient = new();
     private TaskCompletionSource? _waiter;
-    private bool _serverClosed, _broken;
+    private bool _serverClosed, _broken, _reset;
+    private long _delivered;
 
     public KbeRole Role { get; } = role;
     public bool Disposed { get; private set; }
+    /// <summary>Bytes queued for the client that it has not read yet.</summary>
+    public int Pending { get { lock (_lock) return _toClient.Count; } }
+    /// <summary>All bytes the client has read so far.</summary>
+    public long Delivered { get { lock (_lock) return _delivered; } }
 
     /// <summary>Server-side push (outside any client request).</summary>
     public void Push(byte[] bytes) { lock (_lock) { _toClient.AddRange(bytes); Wake(); } }
 
     /// <summary>The server closes its side: the client reads 0 after the buffered bytes.</summary>
     public void CloseFromServer() { lock (_lock) { _serverClosed = true; Wake(); } }
+
+    /// <summary>A connection reset: the client's next read fails with an IOException.</summary>
+    public void Reset() { lock (_lock) { _reset = true; Wake(); } }
 
     private void Wake() { var w = _waiter; _waiter = null; w?.TrySetResult(); }
 
@@ -146,6 +165,7 @@ internal sealed class FakeKbeStream(FakeKbe server, KbeRole role) : Stream
                 var frame = _fromClient.GetRange(0, len).ToArray();
                 _fromClient.RemoveRange(0, len);
                 server.Received.Add((Role, id, frame));
+                server.OnClientFrame?.Invoke(Role, id);
                 foreach (var answer in server.Answer(Role, id)) _toClient.AddRange(answer);
             }
             Wake();
@@ -172,12 +192,14 @@ internal sealed class FakeKbeStream(FakeKbe server, KbeRole role) : Stream
             lock (_lock)
             {
                 if (Disposed) throw new ObjectDisposedException(nameof(FakeKbeStream));
+                if (_reset) throw new IOException("synthetic connection reset");
                 if (_toClient.Count > 0)
                 {
                     int n = Math.Min(buffer.Length, server.Chunk > 0 ? server.Chunk : _toClient.Count);
                     n = Math.Min(n, _toClient.Count);
                     for (int i = 0; i < n; i++) buffer.Span[i] = _toClient[i];
                     _toClient.RemoveRange(0, n);
+                    _delivered += n;
                     return n;
                 }
                 if (_serverClosed) return 0;
@@ -206,11 +228,81 @@ internal sealed class FakeKbeStream(FakeKbe server, KbeRole role) : Stream
     public override void SetLength(long value) => throw new NotSupportedException();
 }
 
-/// <summary>A fake clock whose delays advance time instantly (no real sleeping).</summary>
+/// <summary>
+/// A fake clock: a wall clock (<see cref="Now"/>) and a monotonic clock (<see cref="Mono"/>). <see cref="Delay"/>
+/// advances both instantly (the rate limiter and the login's waits: no real sleeping); <see cref="Sleep"/> is a
+/// VIRTUAL timer that completes only when the test moves the clock past it (the held game session's pump);
+/// <see cref="JumpWall"/> moves the wall clock alone (an NTP or user change).
+/// </summary>
 internal sealed class FakeTime(DateTimeOffset start)
 {
-    public DateTimeOffset Now { get; private set; } = start;
+    private readonly object _lock = new();
+    private readonly List<(TimeSpan Due, TaskCompletionSource Tcs)> _timers = new();
+    private DateTimeOffset _now = start;
+    private TimeSpan _mono = TimeSpan.FromHours(1);
+    private int _sleeps;
+
+    public DateTimeOffset Now { get { lock (_lock) return _now; } }
+    public TimeSpan Mono { get { lock (_lock) return _mono; } }
     public DateTimeOffset Clock() => Now;
-    public Task Delay(TimeSpan d, CancellationToken ct) { if (d > TimeSpan.Zero) Now += d; return Task.CompletedTask; }
-    public void Advance(TimeSpan d) => Now += d;
+    public TimeSpan Monotonic() => Mono;
+    /// <summary>How many virtual timers were started.</summary>
+    public int Sleeps => Volatile.Read(ref _sleeps);
+    /// <summary>Called after every explicit <see cref="Advance"/> / <see cref="JumpWall"/> (LiveEnv: settle the pump).</summary>
+    public Action? AfterAdvance { get; set; }
+
+    public Task Delay(TimeSpan d, CancellationToken ct) { if (d > TimeSpan.Zero) Move(d, d); return Task.CompletedTask; }
+
+    public void Advance(TimeSpan d) { Move(d, d); AfterAdvance?.Invoke(); }
+
+    public void JumpWall(TimeSpan d) { lock (_lock) _now += d; AfterAdvance?.Invoke(); }
+
+    private void Move(TimeSpan wall, TimeSpan mono)
+    {
+        List<TaskCompletionSource> due;
+        lock (_lock)
+        {
+            _now += wall; _mono += mono;
+            due = _timers.Where(t => t.Due <= _mono).Select(t => t.Tcs).ToList();
+            _timers.RemoveAll(t => t.Due <= _mono);
+        }
+        foreach (var t in due) t.TrySetResult();
+    }
+
+    public Task Sleep(TimeSpan d, CancellationToken ct)
+    {
+        Interlocked.Increment(ref _sleeps);
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_lock)
+        {
+            if (d <= TimeSpan.Zero) return Task.CompletedTask;
+            _timers.Add((_mono + d, tcs));
+        }
+        if (ct.CanBeCanceled)
+            ct.Register(() =>
+            {
+                lock (_lock) _timers.RemoveAll(t => t.Tcs == tcs);
+                tcs.TrySetCanceled();
+            });
+        return tcs.Task;
+    }
+
+    public int PendingTimers { get { lock (_lock) return _timers.Count; } }
+    public TimeSpan? NextDue { get { lock (_lock) return _timers.Count == 0 ? null : _timers.Min(t => t.Due); } }
+
+    /// <summary>Advance by <paramref name="total"/> in steps of at most <paramref name="maxStep"/> (1 s), landing exactly
+    /// on every virtual timer due on the way, so a pump wakes exactly when it planned to.</summary>
+    public void Run(TimeSpan total, TimeSpan? maxStep = null)
+    {
+        var end = Mono + total;
+        var step = maxStep ?? TimeSpan.FromSeconds(1);
+        while (Mono < end)
+        {
+            var now = Mono;
+            var next = now + step;
+            if (NextDue is { } d && d > now && d < next) next = d;
+            if (next > end) next = end;
+            Advance(next - now);
+        }
+    }
 }

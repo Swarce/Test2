@@ -5,7 +5,9 @@ using Cnr.Official;
 namespace Cnr.Official.Kbe;
 
 /// <summary>How the game-session step ended (design §6A.9).</summary>
-public enum KbeOutcome { OK, KBE_LOGIN_FAILED, KBE_BASEAPP_FAILED, KBE_KICKED, KBE_VERSION, KBE_PROTOCOL, KBE_TIMEOUT, NO_TOKEN }
+public enum KbeOutcome { OK, KBE_LOGIN_FAILED, KBE_BASEAPP_FAILED, KBE_KICKED, KBE_VERSION, KBE_PROTOCOL, KBE_TIMEOUT, NO_TOKEN,
+    /// <summary>The owner stopped the handshake (the live workshop was switched off meanwhile): nothing more was sent.</summary>
+    CANCELLED }
 
 /// <summary>The result of the game-session step. Holds the /api token only on OK; nothing else of the session
 /// (account name, entity id, avatar id, AvatarData, other LoginExtraData fields, properties) is kept.</summary>
@@ -19,23 +21,31 @@ public sealed class KbeResult
     /// <summary>504 never came before alias 23 (accepted, noted).</summary>
     public bool CreatedProxiesMissing { get; init; }
     public int TicksSent { get; init; }
-    /// <summary>When the connections were closed (UTC), for "seconds since the disconnect" in the decision file.</summary>
+    /// <summary>When the connections were closed (UTC), for "seconds since the disconnect" in the decision file; null
+    /// when the baseapp connection is held.</summary>
     public DateTimeOffset? ClosedUtc { get; init; }
+    /// <summary>Hold mode (design §K, D6): the baseapp connection, still open, in the gate's keep-alive phase.</summary>
+    public KbeHeldConnection? Held { get; init; }
 }
 
 /// <summary>
 /// The guest's game-session handshake (design §6A.3 steps 4-7; guest_kbe §9.2):
 /// <c>connect loginapp -> hello(4) -> 521 -> login(3) -> 502 -> close -> connect baseapp -> hello(200) -> 521 ->
-/// loginBaseapp(202) -> [504] [511 ...] -> 506 alias 23 -> token -> seal and close</c>.
+/// loginBaseapp(202) -> [504] [511 ...] -> 506 alias 23 -> token -> seal and close</c>; with <c>hold</c> (the phone,
+/// design §K, D6) the baseapp connection is NOT closed at alias 23: the gate enters its keep-alive phase (only the
+/// stock tick can be sent from then on) and the connection is handed over (<see cref="KbeResult.Held"/>) to
+/// <see cref="KbeKeepAlive"/>. A cancelled <c>ct</c> or a gate sealed by the owner ends the step as CANCELLED.
 /// Every server frame is framed by the 63-entry table and skipped undecoded unless it is 521, 502, 503, 504 (only the
 /// entity id is kept), 505, 517, 522, 523 or a 506 whose alias is 23; 511 and AvatarData are never decoded. Only
-/// LoginExtraData field 3 is read, with a minimal protobuf scan. A bare tick is sent only when more than 15 s pass
-/// without one; the whole step has a 30 s deadline from the loginapp connect. There is no retry and no reconnect.
+/// LoginExtraData field 3 is read, with a minimal protobuf scan. A bare tick is sent only when the gate's run-level
+/// spacing allows one (more than 15 s since the run's last tick or the loginapp connect); the whole step has a 30 s
+/// deadline from the loginapp connect. There is no retry and no reconnect.
 /// All sends go through <see cref="KbeGate"/>, which can express only the six handshake ids.
 /// </summary>
 public sealed class KbeGuestClient(KbeGate gate, Func<DateTimeOffset> clock, TextWriter log,
-    Func<TimeSpan, CancellationToken, Task>? delay = null)
+    Func<TimeSpan, CancellationToken, Task>? delay = null, bool hold = false)
 {
+    private KbeHeldConnection? _held;
     private const byte AliasOnConnectInitSuccessNew = 23; // Avatar client method utype 146 (V, avatar table)
     private readonly Func<TimeSpan, CancellationToken, Task> _delay = delay ?? ((d, ct) => Task.Delay(d, ct));
     private DateTimeOffset _deadline;
@@ -53,6 +63,13 @@ public sealed class KbeGuestClient(KbeGate gate, Func<DateTimeOffset> clock, Tex
         try
         {
             return await RunCore(ct).ConfigureAwait(false);
+        }
+        catch (Exception e) when (gate.Sealed && _held == null || ct.IsCancellationRequested)
+        {
+            // the owner sealed the gate or cancelled (live switched off during the handshake): nothing more is sent
+            gate.Seal();
+            log.WriteLine($"      game session: CANCELLED: stopped by the owner ({e.GetType().Name})");
+            return new KbeResult { Outcome = KbeOutcome.CANCELLED, Detail = "stopped by the owner during the handshake", TicksSent = _ticks, ClosedUtc = clock() };
         }
         catch (Stop s)
         {
@@ -75,7 +92,7 @@ public sealed class KbeGuestClient(KbeGate gate, Func<DateTimeOffset> clock, Tex
         }
         finally
         {
-            gate.Seal();
+            if (_held == null) gate.Seal();
             foreach (var t in _pending.Values) _ = t.ContinueWith(x => _ = x.Exception, TaskScheduler.Default);
         }
     }
@@ -87,7 +104,7 @@ public sealed class KbeGuestClient(KbeGate gate, Func<DateTimeOffset> clock, Tex
         try { la = await gate.OpenLoginappAsync(ct).ConfigureAwait(false); }
         catch (KbeConnectFailed e) { throw new Stop(KbeOutcome.KBE_TIMEOUT, "loginapp: " + e.Message); }
         _deadline = clock() + GuestConstants.KbeDeadline;
-        log.WriteLine($"      game session: loginapp {la.Target} connected; hello");
+        log.WriteLine("      game session: loginapp connected (address from the router, not shown); hello");
         await gate.SendHelloAsync(la, ct).ConfigureAwait(false);
         await ExpectHelloCb(la, ct).ConfigureAwait(false);
         log.WriteLine("      game session: loginapp onHelloCB; login (clientType 7, LoginReq, fixed user)");
@@ -152,6 +169,16 @@ public sealed class KbeGuestClient(KbeGate gate, Func<DateTimeOffset> clock, Tex
                     r.Blob();           // AvatarData: skipped undecoded, never stored
                     var extra = r.Blob(); // LoginExtraData: only field 3 is read
                     var token = TokenField(extra);
+                    if (token != null && hold)
+                    {
+                        // D6: keep the connection; from here only the stock keep-alive tick can be sent on it
+                        gate.EnterKeepAlive(ba);
+                        _pending.Remove(ba, out var pendingRead);
+                        _held = new KbeHeldConnection(gate, ba, pendingRead, eid);
+                        log.WriteLine($"      game session: onConnectInitSuccessNew; {token}; connection held open (keep-alive only)");
+                        return new KbeResult { Outcome = KbeOutcome.OK, Detail = "token received; connection held", Token = token,
+                            CreatedProxiesMissing = eid == null, TicksSent = _ticks, Held = _held };
+                    }
                     gate.Seal();        // nothing more can be sent; both connections are closed now
                     var closed = clock();
                     if (token == null)
@@ -217,7 +244,7 @@ public sealed class KbeGuestClient(KbeGate gate, Func<DateTimeOffset> clock, Tex
             if (!_pending.TryGetValue(ch, out var read)) _pending[ch] = read = ch.FillAsync(ct);
             var now = clock();
             if (now >= _deadline) throw new Stop(KbeOutcome.KBE_TIMEOUT, $"no token within {GuestConstants.KbeDeadline.TotalSeconds:0} s");
-            var untilTick = ch.LastTick + GuestConstants.KbeTickInterval - now;
+            var untilTick = gate.UntilTickAllowed();
             if (untilTick < TimeSpan.Zero && !read.IsCompleted)
             {
                 await gate.SendTickAsync(ch, ct).ConfigureAwait(false);

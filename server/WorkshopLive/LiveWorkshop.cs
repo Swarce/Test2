@@ -14,6 +14,8 @@ namespace Cnr.WorkshopLive;
 /// copy call). Writes never leave the phone: there is no write builder anywhere, and the gate has no row for one.
 /// Nothing is sent at construction (design §L.3.7); every answer falls back to local-only on any failure within its
 /// budget, and the kill switch, the settings and the end-of-life dates stop all traffic (cache hits still serve).
+/// Every entry point the player's workshop use reaches notes activity at its start and end (design §K.4.1): the held
+/// game session closes 2 minutes after the last one. Activity never opens a session or sends anything.
 /// Expected; to be confirmed on a device.
 /// </summary>
 public sealed class LiveWorkshop : IOfficialGallery
@@ -48,14 +50,29 @@ public sealed class LiveWorkshop : IOfficialGallery
 
     public bool IsActive => _state.Allowed(out _);
 
+    /// <summary>Notes workshop activity now and again when disposed (start and end of an entry point), only while live
+    /// is on.</summary>
+    private Activity Use() => new(IsActive ? _session : null);
+
+    private readonly struct Activity : IDisposable
+    {
+        private readonly LiveSession? _s;
+        public Activity(LiveSession? s) { _s = s; s?.NoteActivity(); }
+        public void Dispose() => _s?.NoteActivity();
+    }
+
+    /// <summary>Close the held game session and wait for it (bounded): GameServer.DisposeAsync / cnr_stop, tests.</summary>
+    public ValueTask DisposeAsync() => _session.DisposeAsync();
+
     // ------------------------------------------------------------------ lists
 
     public async Task<OfficialSlice?> ListAsync(OfficialListQuery q, int offset, int count, CancellationToken ct)
     {
         if (count <= 0 || offset < 0 || !IsActive || !Valid(q)) return null;
+        using var use = Use();
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(_o.Budgets.List);
-        if (!await _session.EnsureAsync(_o.Budgets.FirstSessionWait, budget.Token).ConfigureAwait(false)) return null;
+        if (!await _session.EnsureLoginAsync(_o.Budgets.FirstSessionWait, budget.Token).ConfigureAwait(false)) return null;
         var list = _lists.GetOrAdd(q.Key, () => new LiveList());
         try { await list.Lock.WaitAsync(budget.Token).ConfigureAwait(false); }
         catch (OperationCanceledException) { return null; }
@@ -196,6 +213,7 @@ public sealed class LiveWorkshop : IOfficialGallery
 
     public async Task<IReadOnlyList<byte[]>> SharesAsync(IReadOnlyList<ulong> officialIds, CancellationToken ct)
     {
+        using var use = Use();
         var found = new Dictionary<ulong, byte[]>();
         var missing = new List<ulong>();
         foreach (var id in officialIds.Distinct())
@@ -207,7 +225,7 @@ public sealed class LiveWorkshop : IOfficialGallery
         {
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             budget.CancelAfter(_o.Budgets.List);
-            if (await _session.EnsureAsync(_o.Budgets.FirstSessionWait, budget.Token).ConfigureAwait(false))
+            if (await _session.EnsureLoginAsync(_o.Budgets.FirstSessionWait, budget.Token).ConfigureAwait(false))
             {
                 var ev = _session.Gate!.Evidence;
                 var seen = missing.Where(id => ev.HasShare(id)).Take(Endpoints.MaxIdsPerRequest).ToList();
@@ -235,6 +253,7 @@ public sealed class LiveWorkshop : IOfficialGallery
 
     public async Task<IReadOnlyList<byte[]>> UserInfosAsync(IReadOnlyList<ulong> officialIds, CancellationToken ct)
     {
+        using var use = Use();
         var found = new Dictionary<ulong, byte[]>();
         var missing = new List<ulong>();
         foreach (var id in officialIds.Distinct())
@@ -246,7 +265,7 @@ public sealed class LiveWorkshop : IOfficialGallery
         {
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             budget.CancelAfter(_o.Budgets.List);
-            if (await _session.EnsureAsync(_o.Budgets.FirstSessionWait, budget.Token).ConfigureAwait(false))
+            if (await _session.EnsureLoginAsync(_o.Budgets.FirstSessionWait, budget.Token).ConfigureAwait(false))
             {
                 var ev = _session.Gate!.Evidence;
                 var seen = missing.Where(ev.HasAvatar).Take(Endpoints.MaxIdsPerRequest).ToList();
@@ -279,9 +298,10 @@ public sealed class LiveWorkshop : IOfficialGallery
     public async Task<byte[]?> VersionInfoAsync(ulong officialId, bool increasing, uint cursor, int count, CancellationToken ct)
     {
         if (!IsActive || count is < 1 or > Endpoints.MaxCount) return null;
+        using var use = Use();
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(_o.Budgets.List);
-        if (!await _session.EnsureAsync(_o.Budgets.FirstSessionWait, budget.Token).ConfigureAwait(false)) return null;
+        if (!await _session.EnsureLoginAsync(_o.Budgets.FirstSessionWait, budget.Token).ConfigureAwait(false)) return null;
         var ev = _session.Gate!.Evidence;
         if (!ev.HasShare(officialId) || !ev.AllowsPosition($"A8|{officialId}|{(increasing ? 1 : 0)}", cursor)) return null;
         var read = await _session.ApiAsync(ApiMethod.GetShareFileVersionInfo,
@@ -294,6 +314,7 @@ public sealed class LiveWorkshop : IOfficialGallery
     public async Task<byte[]?> BlobAsync(OfficialBlob blob, CancellationToken ct)
     {
         if (blob.OfficialId == 0 || OfficialIds.ToLocal(blob.OfficialId) == 0) return null;
+        using var use = Use();                       // also a disk-cache hit is the player browsing the workshop
         if (blob.Family == OfficialBlobFamily.CreatorIcon && !_o.Settings.CreatorIcons) return null;
         if (blob.Family is OfficialBlobFamily.ShadowData or OfficialBlobFamily.ShadowPreview && !_o.Settings.Shadows) return null;
         bool data = blob.Family is OfficialBlobFamily.ShareData or OfficialBlobFamily.ShadowData;
@@ -371,6 +392,7 @@ public sealed class LiveWorkshop : IOfficialGallery
 
     public async Task<OfficialCopySource?> CopySourceAsync(bool shadow, ulong officialId, CancellationToken ct)
     {
+        using var use = Use();
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(_o.Budgets.Copy);
         byte[]? item;
@@ -407,14 +429,16 @@ public sealed class LiveWorkshop : IOfficialGallery
         var lines = new List<string>
         {
             "guest: " + (_session.GuestPresent ? "present (one throwaway guest for this install; never your account)" : "not created yet"),
-            _session.Token is { } t ? t.ToString() : "token: none",
+            (_session.Token is { } t ? t.ToString() : "token: none") + " (memory only; it lives as long as its game session)",
+            _session.Guest.StatusLine(),
+            _session.LoginsLine(),
             "router: " + (_session.RouterUtc is { } r ? $"OK at {LiveFiles.Iso(r)}" : "not asked yet"),
-            $"guest logins in this run: {_session.LoginsThisProcess}",
             $"official items seen: {_items.Shares.Count} shares, {_items.Shadows.Count} maps, {_items.Users.Count} creators; lists {_lists.Count}",
             $"disk cache: {_cache.TotalBytes / (1 << 20)} of {_cache.CapBytes / (1 << 20)} MiB ({_cache.Count} objects)",
             "last outcome: " + (_state.LastOutcome is { } o ? $"{o} ({LiveFiles.Iso(_state.LastOutcomeUtc!.Value)})" : "none yet"),
             "live search (your typed keyword sent to the official server): " + (_o.Settings.Search ? "on" : "off"),
         };
+        if (_session.Guest.DroppedRepeat is { } dr) lines.Add(dr + " (diagnostic only)");
         return new OfficialGalleryStatus(active, active ? "on (read-only; nothing of yours is sent)" : "off: " + why, lines);
     }
 
