@@ -11,6 +11,8 @@ using Cnr.Services.Online.BattlePass;
 using Cnr.Services.Online.Benefit;
 using Cnr.Services.Online.Common;
 using Cnr.Services.Online.Config;
+using Cnr.Services.Online.Mail;
+using Cnr.Services.Online.Social;
 using Cnr.Services.Patch;
 using Cnr.Services.Profile;
 using Cnr.Services.Router;
@@ -69,6 +71,8 @@ public sealed class GameServer : IAsyncDisposable
         BenefitApi.Register(Api, Accounts, _kbe, Online);         // benefit/* (weekly retain, codes)
         RecallApi.Register(Api);                                   // recall/* (typed refusals)
         BattlePassApi.Register(Api, Accounts, _kbe, Online);      // battle-pass/* (season, tiers, extra gifts)
+        SocialApi.Register(Api, Accounts, _kbe, Online);          // social/* friends + guilds, push/UploadDeviceToken
+        MessageApi.Register(Api, Accounts, _kbe, Online);         // message/* (mailbox, welcome mail)
         LoadEmbeddedEndpointTable();                                                      // base layer, shipped in the assembly
         LoadEndpointTable(Path.Combine(settings.DataDir, "content", "endpoints.json"));   // local additions/overrides
         LoadEndpointTable(Path.Combine(AppContext.BaseDirectory, "content", "endpoints.json"));

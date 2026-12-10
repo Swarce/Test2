@@ -31,6 +31,8 @@ public static class OnlineMigration
         new Events.EventDailySeeder(),
         new BattlePass.BattlePassSeeder(),
         new Homeland.HomelandSeeder(),
+        new Mail.WelcomeMailSeeder(),
+        new Guild.GuildDailySeeder(),
     ];
 
     /// <summary>Migrate <paramref name="a"/>; true when anything changed (the caller saves).</summary>

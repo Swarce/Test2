@@ -149,7 +149,7 @@ public sealed class OnlineFoundationTests
             Assert.True(OnlineMigration.Run(a, now, new OnlineSettings()));
             Assert.False(OnlineMigration.Run(a, now, new OnlineSettings()));
             Assert.Equal(2, seeder.Calls);
-            Assert.Equal(["test-1"], a.Online.Mail.SeededKeys);
+            Assert.Single(a.Online.Mail.SeededKeys, k => k == "test-1");
         }
         finally { OnlineMigration.Seeders.Remove(seeder); }
     }

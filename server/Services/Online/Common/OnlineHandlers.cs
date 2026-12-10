@@ -20,6 +20,8 @@ public static class OnlineHandlers
         new BattlePass.BattlePassHandlers(),
         new Tasks.TaskHandlers(),
         new Homeland.HomelandHandlers(),
+        new Guild.GuildHandlers(),
+        new Social.AddressHandlers(),
     ];
 
     /// <summary>Avatar base-method handlers (Base::onRemoteMethodCall 301), by utype.</summary>
@@ -37,6 +39,18 @@ public static class OnlineHandlers
         new Single.ReqMatchMethod(),
         new Single.CustomModeResultMethod(),
         new Benefit.CustomActionMethod(),
+        new Guild.CreateGuildMethod(),
+        new Guild.QuitGuildMethod(),
+        new Guild.KickGuildMethod(),
+        new Guild.AppointGuildAvatarMethod(),
+        new Guild.DisbandGuildMethod(),
+        new Guild.UpdateGuildTextMethod(bulletin: false),
+        new Guild.UpdateGuildTextMethod(bulletin: true),
+        new Guild.UpgradeGuildMethod(),
+        new Guild.AddGuildFundsMethod(),
+        new Guild.GuildSignInMethod(),
+        new Guild.BuyGuildItemMethod(),
+        new Social.ChatMethod(),
     ];
 
     /// <summary>Hooks run once per newly recorded match (CompetitionResultRequest), after the alias 42 push.</summary>

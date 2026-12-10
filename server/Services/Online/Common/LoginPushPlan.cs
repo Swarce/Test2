@@ -49,6 +49,7 @@ public static class LoginPushPlan
         new Events.RechargeConfigSource(),
         new Tasks.TaskLoginSource(),
         new Homeland.HomelandLoginSource(),
+        new Guild.GuildLoginSource(),
     ];
 
     public static List<KbePush> Build(LocalAccount a, LoginContext ctx) => Build(a, ctx, Sources);

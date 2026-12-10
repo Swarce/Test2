@@ -317,14 +317,15 @@ public sealed class AvatarStoreTests
         await KbeHandshakeTests.SendVar(s, KbeMsg.Base_onRemoteMethodCall, b => { b.I32(1); b.U16(71); b.U32(2000); b.I32(5); });
         Assert.Equal("fa0111000100000013c8000000d007000005000000", await Next());
 
-        // Dead (29 reqGuildDonate) and guild-only (15 reqQuitGuild) utypes get no reply ...
+        // The dead utype 29 reqGuildDonate gets no reply; 15 reqQuitGuild outside a guild answers onQuitGuildResult(-1, 0) ...
         await KbeHandshakeTests.SendVar(s, KbeMsg.Base_onRemoteMethodCall, b => { b.I32(1); b.U16(29); b.I32(1); b.I32(2); });
         await KbeHandshakeTests.SendVar(s, KbeMsg.Base_onRemoteMethodCall, b => { b.I32(1); b.U16(15); });
-        // ... so the next frame answers this row (105 reqActiveSystemWeaponSkin(2000, 1)).
+        Assert.Equal("fa010d00010000002fffffffff00000000", await Next());
+        // ... and the next frame answers this row (105 reqActiveSystemWeaponSkin(2000, 1)).
         await KbeHandshakeTests.SendVar(s, KbeMsg.Base_onRemoteMethodCall, b => { b.I32(1); b.U16(105); b.U32(2000); b.U8(1); });
         Assert.Equal("fa010e000100000033c8000000d007000001", await Next());
-        // createGuild -> -103.
-        await KbeHandshakeTests.SendVar(s, KbeMsg.Base_onRemoteMethodCall, b => { b.I32(1); b.U16(10); b.Unicode("g0"); b.Unicode("g1"); });
+        // createGuild with an NPC guild's name -> -103 (Guild_NameExist).
+        await KbeHandshakeTests.SendVar(s, KbeMsg.Base_onRemoteMethodCall, b => { b.I32(1); b.U16(10); b.Unicode("Harbor Watch"); b.Unicode("g1"); });
         Assert.Equal("fa010900010000001899ffffff", await Next());
 
         var saved = new AccountStore(dir, new SystemClock()).ForWorld("tester");
