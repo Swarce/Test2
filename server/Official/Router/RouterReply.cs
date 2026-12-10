@@ -1,6 +1,7 @@
 using System.Text;
+using Cnr.Official.Kbe;
 
-namespace Cnr.WorkshopArchive.Official;
+namespace Cnr.Official;
 
 /// <summary>FRONTEND (/api base) and S3 (UGC bytes) of the chosen server group. Created only by
 /// <see cref="RouterReply.Parse"/>.</summary>
@@ -25,6 +26,11 @@ public sealed class RouterResult
     public bool Maintenance { get; }
     /// <summary>Why the answer is unusable (null when <see cref="Targets"/> is set or for maintenance).</summary>
     public string? Failure { get; }
+    /// <summary>The chosen group's game-session entries (design §8, D4), or null. Only the game-session gate uses
+    /// them; they are never an HTTP target. A missing or invalid entry is not a router failure for the probe.</summary>
+    public KbeTargets? SessionTargets { get; internal init; }
+    /// <summary>Why <see cref="SessionTargets"/> is null (when the group was usable otherwise).</summary>
+    public string? SessionTargetsFailure { get; internal init; }
 
     internal RouterResult(int code, IReadOnlyList<RouterGroup> groups, RouterGroup? chosen, RouterTargets? targets,
         bool maintenance, string? failure)
@@ -36,13 +42,15 @@ public sealed class RouterResult
 /// <summary>
 /// Parse <c>GetServerAddrResponse{1 code, 2 serverGroup[]{1 state, 2 groupId, 3 name, 4 servers
 /// map&lt;string, ServerUrl{1 protocol, 2 address, 3 port}&gt;, 5 bulletin}, ...}</c> (V, all.fds;
-/// docs/protocol/router.md) and pick FRONTEND and S3 (design §8). Every other key (GATEWAY, STORAGE, UGC, PAY, MSG,
-/// PUSH, RESOURCE, KBE, KBE_PROXY) is ignored and never becomes a send target.
+/// docs/protocol/router.md) and pick FRONTEND and S3 (design §8). KBE (Tcp) and the optional KBE_PROXY become
+/// <see cref="KbeTargets"/> for the game-session gate only (D4). Every other key (the gateway, storage, UGC, PAY,
+/// MSG, PUSH and RESOURCE entries) is ignored and never becomes a send target.
 /// </summary>
 public static class RouterReply
 {
     public const int StateCodeSuccess = 1, StateCodeParamError = 2;
-    private const int ProtoHttp = 1, ProtoHttps = 2;
+    private const int ProtoHttp = 1, ProtoHttps = 2, ProtoTcp = 3;
+    private static readonly string SessionKey = "KBE", SessionProxyKey = "KBE_PROXY";
 
     public static RouterResult Parse(byte[] body)
     {
@@ -97,7 +105,35 @@ public static class RouterReply
             return new RouterResult(code, list, chosen.G, null, false, "FRONTEND is unusable: " + why);
         if (!TryS3(s3, out var s3t, out why))
             return new RouterResult(code, list, chosen.G, null, false, "S3 is unusable: " + why);
-        return new RouterResult(code, list, chosen.G, new RouterTargets(frontend!, s3t!), false, null);
+        var session = TrySessionTargets(chosen.Servers, out var sessionWhy);
+        return new RouterResult(code, list, chosen.G, new RouterTargets(frontend!, s3t!), false, null)
+        {
+            SessionTargets = session, SessionTargetsFailure = session == null ? sessionWhy : null,
+        };
+    }
+
+    /// <summary>KBE: protocol Tcp (3), a public host (IPv4 literal or DNS name, no port in the address), port 1-65535
+    /// (V today: 35.167.27.119:20013). KBE_PROXY (optional): a non-blank host must be public; port 0 = keep the 502
+    /// port. Its protocol is not checked, as the client only reads host and port (V, FetchBaseappProxy).</summary>
+    private static KbeTargets? TrySessionTargets(Dictionary<string, (int Proto, string Address, uint Port)> servers, out string why)
+    {
+        if (!servers.TryGetValue(SessionKey, out var k)) { why = "the chosen group has no game-session (KBE) entry"; return null; }
+        if (k.Proto != ProtoTcp) { why = $"the game-session entry has protocol {k.Proto}, not Tcp (3)"; return null; }
+        if (k.Port is < 1 or > 65535) { why = $"the game-session port {k.Port} is not valid"; return null; }
+        if (!HostPolicy.TryNormaliseHost(k.Address, out var host, out why)) { why = "the game-session host is unusable: " + why; return null; }
+        string? proxyHost = null; int proxyPort = 0;
+        if (servers.TryGetValue(SessionProxyKey, out var p))
+        {
+            if (!string.IsNullOrWhiteSpace(p.Address))
+            {
+                if (!HostPolicy.TryNormaliseHost(p.Address.Trim(), out var ph, out why)) { why = "the game-session proxy host is unusable: " + why; return null; }
+                proxyHost = ph;
+            }
+            if (p.Port > 65535) { why = $"the game-session proxy port {p.Port} is not valid"; return null; }
+            proxyPort = (int)p.Port;
+        }
+        why = "";
+        return new KbeTargets(new KbeEndpoint(host, (int)k.Port), proxyHost, proxyPort);
     }
 
     public static string CodeName(int code) => code switch

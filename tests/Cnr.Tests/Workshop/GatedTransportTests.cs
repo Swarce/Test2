@@ -3,7 +3,8 @@ using System.Net.Http;
 using System.Text;
 using System.Threading.Channels;
 using Cnr.Tests.Workshop.Fakes;
-using Cnr.WorkshopArchive.Official;
+using Cnr.Official;
+using Cnr.WorkshopArchive.Net;
 using static Cnr.Tests.Workshop.Fakes.SyntheticUgc;
 
 namespace Cnr.Tests.Workshop;
@@ -68,7 +69,7 @@ public sealed class GatedTransportTests
         var peer = new InMemoryHttpPeer();
         using var sender = new HttpClientSender(peer.Connect, useProxy: false);
         var gate = new SendGate(GatePolicy.Crawl(null, false, false), Front);
-        gate.AcceptRouter(Cnr.WorkshopArchive.Official.RouterReply.Parse(reply));
+        gate.AcceptRouter(Cnr.Official.RouterReply.Parse(reply));
         var transport = new GatedTransport(gate, sender, new RateLimiter(() => DateTimeOffset.UnixEpoch, (_, _) => Task.CompletedTask));
 
         peer.Respond = _ => (200, DefaultRankAnswer(), null);
@@ -108,7 +109,7 @@ public sealed class GatedTransportTests
         var peer = new InMemoryHttpPeer();
         using var sender = new HttpClientSender(peer.Connect, useProxy: false);
         var gate = new SendGate(GatePolicy.Crawl(null, false, false), Front);
-        gate.AcceptRouter(Cnr.WorkshopArchive.Official.RouterReply.Parse(reply));
+        gate.AcceptRouter(Cnr.Official.RouterReply.Parse(reply));
         var transport = new GatedTransport(gate, sender, new RateLimiter(() => DateTimeOffset.UnixEpoch, (_, _) => Task.CompletedTask));
         peer.Respond = _ => (200, DefaultRankAnswer(), null);
         var resp = await transport.SendAsync(OfficialRequests.GetShareFileRank(gate.Targets!.Frontend, UserFileType.Weapon, RankType.Hot, SubRankType.All, 0, 0, 12), CancellationToken.None);
@@ -132,7 +133,7 @@ public sealed class GatedTransportTests
         var reply = RouterReplyBytes(1, Group(0, "1", "product", DefaultServers(frontendProto: 1, s3Proto: 1)));
         using var sender = new HttpClientSender((_, _) => throw new TransportFailure(FailureKind.Refused, "synthetic: no sockets in tests"), useProxy: false);
         var gate = new SendGate(GatePolicy.Probe(null), Front);
-        gate.AcceptRouter(Cnr.WorkshopArchive.Official.RouterReply.Parse(reply));
+        gate.AcceptRouter(Cnr.Official.RouterReply.Parse(reply));
         var transport = new GatedTransport(gate, sender, new RateLimiter(() => DateTimeOffset.UnixEpoch, (_, _) => Task.CompletedTask));
         var ex = await Assert.ThrowsAsync<TransportFailure>(() => transport.SendAsync(
             OfficialRequests.GetShareFileRank(gate.Targets!.Frontend, UserFileType.Weapon, RankType.Hot, SubRankType.All, 0, 0, 12), CancellationToken.None));
@@ -146,7 +147,7 @@ public sealed class GatedTransportTests
         var peer = new InMemoryHttpPeer { CutBodyAfter = 10 };
         using var sender = new HttpClientSender(peer.Connect, useProxy: false);
         var gate = new SendGate(GatePolicy.Probe(null), Front);
-        gate.AcceptRouter(Cnr.WorkshopArchive.Official.RouterReply.Parse(reply));
+        gate.AcceptRouter(Cnr.Official.RouterReply.Parse(reply));
         var transport = new GatedTransport(gate, sender, new RateLimiter(() => DateTimeOffset.UnixEpoch, (_, _) => Task.CompletedTask));
         peer.Respond = _ => (200, DefaultRankAnswer(), null); // Content-Length says the full size, 10 bytes arrive
         var ex = await Assert.ThrowsAsync<TransportFailure>(() => transport.SendAsync(

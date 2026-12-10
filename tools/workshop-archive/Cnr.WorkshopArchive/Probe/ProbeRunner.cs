@@ -2,25 +2,13 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Cnr.WorkshopArchive.Official;
+using Cnr.Official;
 
 namespace Cnr.WorkshopArchive.Probe;
 
 /// <summary>Options of the <c>probe</c> command. There is no front option: the front is the literal
 /// <see cref="Endpoints.FrontDefault"/> (design §4 row A0).</summary>
 public sealed record ProbeOptions(string OutDir, int? RouterLanguage, bool Reprobe, bool DryRun);
-
-/// <summary>One request as recorded in probe-decision.json (no user data: official URLs, sizes, hashes of our own
-/// constant bodies, statuses, and for a transport failure only its kind with a fixed text; the full message, which
-/// can name the player's proxy, goes to the console only).</summary>
-public sealed class RequestRecord
-{
-    public string Label = "", Verb = "", Url = "";
-    public int BodyLength;
-    public string? BodySha256;
-    public int? HttpStatus, ResponseLength, ApiErrorCode;
-    public string? Error;
-}
 
 /// <summary>The outcome of a probe run (also what the tests inspect).</summary>
 public sealed class ProbeOutcome
@@ -42,7 +30,7 @@ public sealed class ProbeOutcome
 /// Step 1 of the archive (design §6, decision D1): exactly two requests, ONE router check and ONE Weapon/Hot
 /// GetShareFileRank page with an empty (absent) APIRequest token, then a decision with an exit code and
 /// probe-decision.json. Nothing else is sent (no S3 GET: the design allows two requests). On any rejection it stops:
-/// there is no login code in the tool.
+/// the probe never logs in (the D4 guest path is the separate guest-check command, which this class never calls).
 /// </summary>
 public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<DateTimeOffset> clock, TextWriter output,
     Func<TimeSpan, CancellationToken, Task>? delay = null)
@@ -209,18 +197,9 @@ public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<D
     /// <summary>The kind of a transport failure with a fixed text, for probe-decision.json. The exception message is
     /// NOT written there: it can name the player's proxy (a DNS or CONNECT failure of the proxy hop), which can
     /// identify their employer or network. The console shows the full message.</summary>
-    internal static string PublicError(TransportFailure tf) => tf.Kind + ": " + FailureText(tf.Kind);
+    internal static string PublicError(TransportFailure tf) => TransportText.PublicError(tf);
 
-    internal static string FailureText(FailureKind k) => k switch
-    {
-        FailureKind.Dns => "a server name could not be resolved",
-        FailureKind.Connect => "no connection could be made, or it was lost",
-        FailureKind.Tls => "the secure (TLS) connection failed",
-        FailureKind.Timeout => "no complete answer in time",
-        FailureKind.TooLarge => "the answer was over the size cap",
-        FailureKind.Refused => "refused locally: a server name resolved to a non-public address",
-        _ => "the request failed",
-    };
+    internal static string FailureText(FailureKind k) => TransportText.FailureText(k);
 
     private static void Stop(ProbeOutcome o, Decision d, string detail) { o.Decision = d; o.Detail = detail; }
 

@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The read-only official-workshop client code shared by the PC probe tool (tools/workshop-archive) and, later, the
+       embedded server's live gallery (design DESIGN_ugc_official §L.1): the HTTP send gate and its typed builders, the
+       router reply, the one throwaway guest login (account ReqLogin + the game-session handshake, gated) and the
+       platform abstractions (random source, managed SHA-256). Rules: no System.Security.Cryptography (the OpenSSL shim
+       aborts inside the game process), no HttpClient/SslStream (an IHttpSender is supplied by the host), no
+       reflection; Socket.Connect only in Kbe/TcpKbeConnector. It references Cnr.Services only for the protobuf and KBE
+       wire primitives (an IL reference scan in tests/Cnr.Tests/Workshop pins that list). Cnr.Services and Cnr.Core
+       never reference this project. -->
+  <PropertyGroup>
+    <RootNamespace>Cnr.Official</RootNamespace>
+    <AssemblyName>Cnr.Official</AssemblyName>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+    <WarningsAsErrors>$(WarningsAsErrors);IL2026;IL2070;IL3050</WarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Services/Cnr.Services.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Cnr.Tests" />
+    <InternalsVisibleTo Include="cnr-workshop-archive" />
+  </ItemGroup>
+</Project>

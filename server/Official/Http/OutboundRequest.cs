@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 
-namespace Cnr.WorkshopArchive.Official;
+namespace Cnr.Official;
 
 /// <summary>
 /// One request exactly as it would leave the PC: verb, the full URL string, the headers and the body bytes. The
@@ -72,7 +72,7 @@ public sealed class ServerTarget
 /// <summary>
 /// Host policy (§5.2): router-advertised hosts must be public DNS names or public IPs. Loopback, private,
 /// link-local, CGNAT, documentation, multicast and reserved addresses are refused, for literals and (in
-/// <see cref="HttpClientSender"/>) after the tool's own DNS resolution. Stops a hostile or garbled reply from aiming
+/// the PC tool's HttpClientSender) after the tool's own DNS resolution. Stops a hostile or garbled reply from aiming
 /// the tool at the player's LAN (I).
 /// </summary>
 public static class HostPolicy

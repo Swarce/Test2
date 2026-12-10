@@ -13,6 +13,9 @@
   <Folder Name="/server/Core/">
     <Project Path="server/Core/Cnr.Core.csproj" />
   </Folder>
+  <Folder Name="/server/Official/">
+    <Project Path="server/Official/Cnr.Official.csproj" />
+  </Folder>
   <Folder Name="/server/Services/">
     <Project Path="server/Services/Cnr.Services.csproj" />
   </Folder>

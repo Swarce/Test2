@@ -1,6 +1,6 @@
 using Cnr.Services.Kbe;
 using Cnr.Tests.Workshop.Fakes;
-using Cnr.WorkshopArchive.Official;
+using Cnr.Official;
 
 namespace Cnr.Tests.Workshop;
 

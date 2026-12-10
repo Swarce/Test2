@@ -1,9 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- PC-only, one-time, read-only archive tool for the official workshop (docs/workshop-archive.md). This is the only
-       project in the repo with outbound network code; no server project may reference it (a test checks that). It
-       reuses the server's protobuf ProtoReader / ProtoWriter through the Cnr.Services reference and nothing else from
-       it (an IL reference scan in tests/Cnr.Tests/Workshop checks that too). Its outputs (probe-decision.json, the
-       work dir) are the player's files and are never committed. -->
+  <!-- PC-only, read-only probe tool for the official workshop (docs/workshop-archive.md): `probe` (D1, no login) and
+       `login` / `guest-check` (the one throwaway guest, D4). The gate, the builders, the router handling and the guest
+       login live in the shared library server/Official (Cnr.Official), the same code the phone will use; this project
+       adds only the command line, the decision files and the PC transport (Net/HttpClientSender.cs, the only
+       HttpClient user in the repository) plus a CSPRNG random source. No server project may reference it (a test
+       checks that). Its outputs (decision files, the work dir) are the player's files and are never committed. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <AssemblyName>cnr-workshop-archive</AssemblyName>
@@ -11,7 +12,7 @@
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../../server/Services/Cnr.Services.csproj" />
+    <ProjectReference Include="../../../server/Official/Cnr.Official.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Cnr.Tests" />

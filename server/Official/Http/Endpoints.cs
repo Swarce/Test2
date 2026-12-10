@@ -1,4 +1,4 @@
-namespace Cnr.WorkshopArchive.Official;
+namespace Cnr.Official;
 
 /// <summary>The creation types (common.enum.UserFileType, 1..12). 0 (Unknown) is never sent.</summary>
 public enum UserFileType
@@ -27,14 +27,15 @@ public enum ShadowRankType { Highlight = 1 }
 public enum BlobKind { Data, Preview }
 
 /// <summary>
-/// The only /api/ugc methods the tool knows (design §4, rows A1-A8). The URL method always equals the request type
-/// name (V, svcmap), so this enum is also the type_url suffix. Nothing else can be named: there is no string-taking
-/// request API anywhere in the tool.
+/// The only /api/ugc methods the library knows (design §4 rows A1-A8, §L.3.2 row A9). All are reads. The URL method
+/// always equals the request type name (V, svcmap), so this enum is also the type_url suffix. Nothing else can be
+/// named: there is no string-taking request API anywhere in the library. SearchShareFile (A9) is enabled only by
+/// <see cref="GatePolicy.Live"/>; the PC policies never allow it.
 /// </summary>
 public enum ApiMethod
 {
     GetShareFileRank, GetShareFileBySystemTags, GetRecommends, GetSystemRecommends, GetShadowRank, GetShareFile,
-    GetUserInfoByIds, GetShareFileVersionInfo,
+    GetUserInfoByIds, GetShareFileVersionInfo, SearchShareFile,
 }
 
 /// <summary>
@@ -70,6 +71,14 @@ public static class Endpoints
 
     /// <summary>Field bounds (§5.2): 30 is a count the stock client uses (V, UGCSelectionWindow).</summary>
     public const int MaxCount = 30, MaxIdsPerRequest = 30;
+
+    /// <summary>A9's keyword (only when the player turned live search on, LU1): at most this many characters (I).</summary>
+    public const int MaxKeywordChars = 32;
+
+    /// <summary>Live policy (checker C5): a systemTag comes from the client's own tag picker, not from an official
+    /// answer, so it is range-checked instead (u32 1..1000; I for the real range). A non-zero subType likewise.</summary>
+    public const uint MaxLiveSystemTag = 1000;
+    public const int MaxLiveSubType = 1000;
 
     /// <summary>The probe page: the stock Weapon / Hot first page (V: LoadRankData count 12).</summary>
     public const int ProbeCount = 12;
@@ -111,11 +120,4 @@ public static class Endpoints
 
     internal static readonly IReadOnlyDictionary<string, UserFileType> TypeByUnderscoreSegment =
         Enum.GetValues<UserFileType>().ToDictionary(UnderscoreTypeSegment, t => t, StringComparer.Ordinal);
-}
-
-/// <summary>Tool identity printed in the report and written to probe-decision.json.</summary>
-public static class ToolInfo
-{
-    public const string Name = "cnr-workshop-archive";
-    public const string Version = "0.1.0-probe";
 }

@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Cnr.WorkshopArchive.Official;
+namespace Cnr.Official;
 
 /// <summary>APIResponse{1 errorCode, 2 content Any} (V, all.fds).</summary>
 public sealed record ApiAnswer(int ErrorCode, string TypeUrl, byte[] Value)
@@ -24,7 +24,10 @@ public sealed record ShadowItem(ulong Id, int Type, string PreviewMd5, byte[] Ra
 
 /// <summary>A decoded share list page (A1, A2, A3, A6). <see cref="NextMagicNumbers"/> only exists in
 /// GetShareFileRankResponse (field 3, V all.fds); empty otherwise.</summary>
-public sealed record ShareListPage(int NextCursorId, IReadOnlyList<ShareItem> Files, IReadOnlyList<ulong> NextMagicNumbers);
+/// <see cref="NextCursor64"/> is SearchShareFile's u64 next cursor (A9); the int32 lists leave it equal to
+/// <see cref="NextCursorId"/>.
+public sealed record ShareListPage(int NextCursorId, IReadOnlyList<ShareItem> Files, IReadOnlyList<ulong> NextMagicNumbers,
+    long NextCursor64 = 0);
 
 /// <summary>
 /// Parses official answers and is the ONLY writer of <see cref="OfficialEvidence"/> (design §5.2 provenance). It
@@ -68,23 +71,29 @@ public static class ResponseParsers
     }
 
     /// <summary>Decode a share list answer (GetShareFileRank: {1 nextCursorId, 2 files, 3 nextMagicNumbers};
-    /// GetShareFileBySystemTags: {1 nextCursorId, 2 files}; GetRecommends / GetShareFile: {1 files}) and record its
+    /// GetShareFileBySystemTags: {1 nextCursorId, 2 files}; SearchShareFile: {1 nextCursorId u64, 2 files};
+    /// GetRecommends / GetShareFile: {1 files}) and record its
     /// ids, tags, subTypes, creators and next position (with the magicNumbers the next page must echo).</summary>
     public static ShareListPage ShareList(OfficialEvidence ev, OfficialResponse resp, ApiAnswer answer)
     {
         var shape = resp.Shape ?? throw new ArgumentException("not an /api answer");
         if (answer.TypeUrl != Endpoints.ResponseTypeUrl(shape.Method)) throw new FormatException("unexpected type_url " + answer.TypeUrl);
-        bool cursorList = shape.Method is ApiMethod.GetShareFileRank or ApiMethod.GetShareFileBySystemTags;
+        bool search = shape.Method == ApiMethod.SearchShareFile;
+        bool cursorList = search || shape.Method is ApiMethod.GetShareFileRank or ApiMethod.GetShareFileBySystemTags;
         bool shareList = cursorList || shape.Method is ApiMethod.GetRecommends or ApiMethod.GetShareFile;
         if (!shareList) throw new ArgumentException($"{shape.Method} is not a share list");
         int filesField = cursorList ? 2 : 1;
 
-        int next = 0;
+        int next = 0; long next64 = 0;
         var items = new List<ShareItem>();
         var fields = StrictProto.ReadLenient(answer.Value);
         foreach (var f in fields)
         {
-            if (cursorList && f.Number == 1 && f.Wire == 0) StrictProto.TryInt32(f.Varint, out next);
+            if (cursorList && f.Number == 1 && f.Wire == 0)
+            {
+                if (search) { next64 = f.Varint <= long.MaxValue ? (long)f.Varint : 0; next = unchecked((int)f.Varint); }
+                else { StrictProto.TryInt32(f.Varint, out next); next64 = next; }
+            }
             else if (f.Number == filesField && f.Wire == 2) items.Add(ParseShare(f.Bytes!));
         }
         IReadOnlyList<ulong> magic = shape.Method == ApiMethod.GetShareFileRank ? StrictProto.Varints(fields, 3) : [];
@@ -98,8 +107,8 @@ public static class ResponseParsers
             foreach (var tag in it.SystemTags) ev.AddTag(t, tag);
             ev.AddAvatar(it.CreatorId);
         }
-        RecordPosition(ev, shape, next, items.Count, magic);
-        return new ShareListPage(next, items, magic);
+        RecordPosition(ev, shape, next64, items.Count, magic);
+        return new ShareListPage(next, items, magic, next64);
     }
 
     /// <summary>Decode a shadow list answer (GetSystemRecommends / GetShadowRank: {1 files}).</summary>
@@ -136,7 +145,7 @@ public static class ResponseParsers
         return ids;
     }
 
-    private static void RecordPosition(OfficialEvidence ev, QueryShape shape, int nextCursor, int itemCount,
+    private static void RecordPosition(OfficialEvidence ev, QueryShape shape, long nextCursor, int itemCount,
         IReadOnlyList<ulong>? nextMagic = null)
     {
         if (shape.ListKey == null) return;

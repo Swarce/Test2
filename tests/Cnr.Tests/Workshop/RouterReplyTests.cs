@@ -1,5 +1,5 @@
 using Cnr.Tests.Workshop.Fakes;
-using Cnr.WorkshopArchive.Official;
+using Cnr.Official;
 using static Cnr.Tests.Workshop.Fakes.SyntheticUgc;
 
 namespace Cnr.Tests.Workshop;

@@ -14,6 +14,7 @@
     <ProjectReference Include="../../patcher/Cnr.Patcher.csproj" />
     <ProjectReference Include="../../hosts/embedded/Cnr.Embedded.csproj" />
     <ProjectReference Include="../../tools/navgen/Cnr.NavGen/Cnr.NavGen.csproj" />
+    <ProjectReference Include="../../server/Official/Cnr.Official.csproj" />
     <ProjectReference Include="../../tools/workshop-archive/Cnr.WorkshopArchive/Cnr.WorkshopArchive.csproj" />
   </ItemGroup>
   <ItemGroup>

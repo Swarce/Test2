@@ -2,132 +2,215 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
-using Cnr.WorkshopArchive.Official;
+using Cnr.Official;
+using Cnr.Official.Guest;
+using Cnr.Official.Kbe;
 
 namespace Cnr.Tests.Workshop;
 
 /// <summary>
-/// Design §17.3 / §5.1 layer 3: no write request type can even be built. Reflection and an IL metadata scan of the
-/// tool assembly: no type, method or string literal names a write; the builders are exactly A0-A8 and G1-G3 and take
-/// no free method name, type_url, path or raw bytes; the tool references nothing of the server but the protobuf
-/// reader / writer; no server project references the tool; only the tool has network code.
+/// Design §17.3 / §5.1 layer 3 / §L.4.4: no write request type can even be built, and the outbound code sits where the
+/// design says. Reflection and an IL metadata scan of the shared library (Cnr.Official) and the PC tool: no type,
+/// method or string literal names a write; the ugc builders are exactly A0-A9 and G1-G3 and the account builder is
+/// exactly L1, all with typed parameters only; the account and game-session literals live in GuestConstants and
+/// RouterReply only; the library references nothing of the server but the protobuf / KBE wire primitives, no crypto,
+/// no HttpClient and no P/Invoke; Socket.Connect only in TcpKbeConnector; HttpClient only in the tool's sender; no
+/// server project references the library or the tool.
 /// </summary>
 public sealed class NoWriteBuildableTests
 {
-    private static readonly Assembly Tool = typeof(SendGate).Assembly;
+    private static readonly Assembly Lib = typeof(SendGate).Assembly;
+    private static readonly Assembly Tool = typeof(Cnr.WorkshopArchive.Net.HttpClientSender).Assembly;
 
     private static readonly string[] ForbiddenWords =
     [
-        .. WorkshopNames.Writes, "SearchShareFile", "Login", "Kbe", "KBE", "Account", "Greetings", "Yidun", "NetworkV2",
-        "BytesStorage", "bytes-storage", "Gateway", "GATEWAY", "STORAGE", "DeviceId", "deviceId", "Upload", "WebRequest",
-        "SubRequest", "Guest", "Visitor",
+        .. WorkshopNames.Writes, "Yidun", "NetworkV2", "BytesStorage", "bytes-storage", "Gateway", "GATEWAY", "STORAGE",
+        "Upload", "WebRequest", "SubRequest", "Visitor", "Register", "Password", "Purchase", "Mail", "Chat", "Reward",
     ];
 
     [Fact]
-    public void No_type_or_member_names_a_write_or_an_identity_call()
+    public void No_type_or_member_names_a_write_or_another_service()
     {
-        var names = new List<string>();
-        foreach (var t in Tool.GetTypes())
+        foreach (var asm in new[] { Lib, Tool })
         {
-            names.Add(t.FullName ?? t.Name);
-            foreach (var m in t.GetMembers(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
-                names.Add(t.Name + "." + m.Name);
+            var names = new List<string>();
+            foreach (var t in asm.GetTypes())
+            {
+                names.Add(t.FullName ?? t.Name);
+                foreach (var m in t.GetMembers(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
+                    names.Add(t.Name + "." + m.Name);
+            }
+            foreach (var n in names)
+                foreach (var w in ForbiddenWords)
+                    Assert.False(n.Contains(w, StringComparison.Ordinal), $"{asm.GetName().Name}: {n} contains {w}");
         }
-        foreach (var n in names)
-            foreach (var w in ForbiddenWords)
-                Assert.False(n.Contains(w, StringComparison.Ordinal), $"{n} contains {w}");
     }
 
     [Fact]
-    public void No_string_literal_in_the_tool_names_a_write_or_another_service()
+    public void No_string_literal_names_a_write_or_another_service()
     {
-        var strings = UserStrings(Tool.Location);
-        Assert.Contains(strings, s => s.Contains("/router/ServerCheck"));
-        string[] forbidden = [.. WorkshopNames.Writes, "/api/account", "account/", "bytes-storage", "ReqLogin", "/User/", "Check/",
-            "Message.", "Payment.", "push/", "dun-163", "KBE", "STORAGE", "GATEWAY", "storage-proxy", "riovox.com"];
-        foreach (var s in strings)
-            foreach (var w in forbidden)
-                Assert.False(s.Contains(w, StringComparison.Ordinal), $"literal \"{s}\" contains {w}");
+        string[] forbidden = [.. WorkshopNames.Writes, "bytes-storage", "/User/", "Check/", "Message.", "Payment.", "push/",
+            "dun-163", "STORAGE", "GATEWAY", "storage-proxy", "riovox.com", "ReqCreate", "ReqBind", "ReqRebind", "ResetPassword"];
+        foreach (var asm in new[] { Lib, Tool })
+        {
+            var strings = UserStrings(asm.Location);
+            foreach (var s in strings)
+                foreach (var w in forbidden)
+                    Assert.False(s.Contains(w, StringComparison.Ordinal), $"{asm.GetName().Name}: literal \"{s}\" contains {w}");
+        }
+        Assert.Contains(UserStrings(Lib.Location), s => s.Contains("/router/ServerCheck"));
     }
 
     [Fact]
-    public void Builders_are_exactly_A0_to_A8_and_G1_to_G3_with_typed_parameters_only()
+    public void Account_and_game_session_literals_live_only_in_GuestConstants_and_RouterReply()
+    {
+        // the one account path, its type_urls and the handshake strings are static readonly fields of GuestConstants
+        // (not const, so the compiler cannot copy them elsewhere); the router keys KBE / KBE_PROXY sit in RouterReply.
+        foreach (var (owner, lit) in LiteralSites(Lib.Location))
+        {
+            if (lit.Contains("/api/account", StringComparison.Ordinal) || lit.Contains("riovox.protocol.account", StringComparison.Ordinal)
+                || lit is "Riovox" or "1.1.10" or "0.1.0")
+                Assert.True(owner == nameof(GuestConstants), $"account / handshake literal \"{lit}\" in {owner}");
+            if (lit is "KBE" or "KBE_PROXY") Assert.True(owner == nameof(RouterReply), $"router key literal \"{lit}\" in {owner}");
+        }
+        Assert.Contains(LiteralSites(Lib.Location), x => x.Owner == nameof(GuestConstants) && x.Literal == "/api/account/ReqLogin");
+        // the tool never names the account service itself (it only prints what the library builds)
+        foreach (var s in UserStrings(Tool.Location))
+            Assert.False(s.Contains("/api/account", StringComparison.Ordinal) || s.Contains("riovox.protocol.account", StringComparison.Ordinal), s);
+    }
+
+    [Fact]
+    public void Builders_are_exactly_A0_to_A9_G1_to_G3_and_L1_with_typed_parameters_only()
     {
         var methods = typeof(OfficialRequests).GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly)
             .Select(m => m.Name).OrderBy(x => x).ToArray();
         string[] expected =
         [
             "CreatorIcon", "GetRecommends", "GetShadowRank", "GetShareFile", "GetShareFileBySystemTags", "GetShareFileRank",
-            "GetShareFileVersionInfo", "GetSystemRecommends", "GetUserInfoByIds", "ServerCheck", "ShadowBlob", "ShareBlob",
+            "GetShareFileVersionInfo", "GetSystemRecommends", "GetUserInfoByIds", "SearchShareFile", "ServerCheck", "ShadowBlob", "ShareBlob",
         ];
         Assert.Equal(expected.OrderBy(x => x), methods);
-        foreach (var m in typeof(OfficialRequests).GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly)
-                     .Where(m => m.IsPublic))
+        Assert.Equal(["ReqLogin"], typeof(GuestRequests).GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly).Select(m => m.Name).ToArray());
+        foreach (var m in typeof(OfficialRequests).GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly)
+                     .Concat(typeof(GuestRequests).GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly)))
             foreach (var p in m.GetParameters())
                 Assert.False(p.ParameterType == typeof(string) || p.ParameterType == typeof(byte[]) || p.ParameterType == typeof(object),
                     $"{m.Name}({p.Name}) takes a free {p.ParameterType.Name}");
-        // the allow list enum is exactly A1-A8
-        Assert.Equal(8, Enum.GetValues<ApiMethod>().Length);
+        // the allow-list enum is exactly the nine public reads A1-A9, all from R-ALLOW
+        Assert.Equal(9, Enum.GetValues<ApiMethod>().Length);
         foreach (var n in Enum.GetNames<ApiMethod>()) Assert.Contains(n, WorkshopNames.ReadAllow);
+        // the PC policies never enable A9; only the live policy does
+        Assert.DoesNotContain(ApiMethod.SearchShareFile, GatePolicy.Probe(null).Methods);
+        Assert.DoesNotContain(ApiMethod.SearchShareFile, GatePolicy.Crawl(null, true, true).Methods);
+        Assert.DoesNotContain(ApiMethod.SearchShareFile, GatePolicy.SessionCheck(null).Methods);
+        Assert.Contains(ApiMethod.SearchShareFile, GatePolicy.Live().Methods);
+        // the game-session gate knows exactly the six handshake ids
+        Assert.Equal(new ushort[] { 3, 4, 10, 200, 202, 206 }, KbeGate.AllowedIds.Order().ToArray());
     }
 
     [Fact]
     public void OutboundRequest_is_only_constructed_by_the_builders()
     {
-        // Scan IL for 'newobj OutboundRequest::.ctor' sites per declaring type.
-        var sites = NewObjSites(Tool.Location, "OutboundRequest");
+        var sites = NewObjSites(Lib.Location, "OutboundRequest");
         Assert.NotEmpty(sites);
         // (the record's own compiler-generated Clone, used by 'with', is the only other site)
-        foreach (var s in sites) Assert.True(s is "OfficialRequests" or "OutboundRequest", $"OutboundRequest constructed in {s}");
+        foreach (var s in sites) Assert.True(s is "OfficialRequests" or "GuestRequests" or "OutboundRequest", $"OutboundRequest constructed in {s}");
+        Assert.Empty(NewObjSites(Tool.Location, "OutboundRequest"));
     }
 
     [Fact]
-    public void Tool_references_only_the_protobuf_reader_and_writer_from_the_server()
+    public void Library_references_only_the_wire_primitives_from_the_server_and_the_tool_nothing()
     {
-        using var fs = File.OpenRead(Tool.Location);
+        Assert.Equal(new[]
+        {
+            "Cnr.Services:Cnr.Services.Kbe.KbeReader", "Cnr.Services:Cnr.Services.Kbe.KbeShort", "Cnr.Services:Cnr.Services.Kbe.KbeWriter",
+            "Cnr.Services:Cnr.Services.Kbe.ProtoReader", "Cnr.Services:Cnr.Services.Kbe.ProtoWriter",
+        }, ServerRefs(Lib.Location).Order().ToArray());
+        Assert.Empty(ServerRefs(Tool.Location));
+    }
+
+    [Fact]
+    public void No_server_project_references_the_library_or_the_tool()
+    {
+        string root = RepoRoot();
+        foreach (var proj in Directory.GetFiles(Path.Combine(root, "server"), "*.csproj", SearchOption.AllDirectories)
+                     .Concat(Directory.GetFiles(Path.Combine(root, "hosts"), "*.csproj", SearchOption.AllDirectories))
+                     .Concat([Path.Combine(root, "patcher", "Cnr.Patcher.csproj")]))
+        {
+            var refs = ProjectRefs(File.ReadAllText(proj));
+            Assert.DoesNotContain(refs, r => r.Contains("workshop-archive", StringComparison.Ordinal));
+            if (Path.GetFileName(proj) is "Cnr.Services.csproj" or "Cnr.Core.csproj" or "Cnr.Standalone.csproj" or "Cnr.Patcher.csproj")
+                Assert.DoesNotContain(refs, r => r.Contains("Cnr.Official", StringComparison.Ordinal));
+        }
+        var tool = File.ReadAllText(Path.Combine(root, "tools", "workshop-archive", "Cnr.WorkshopArchive", "Cnr.WorkshopArchive.csproj"));
+        Assert.Equal(["../../../server/Official/Cnr.Official.csproj"], ProjectRefs(tool));
+        Assert.DoesNotContain("PackageReference", tool);
+        var lib = File.ReadAllText(Path.Combine(root, "server", "Official", "Cnr.Official.csproj"));
+        Assert.Equal(["../Services/Cnr.Services.csproj"], ProjectRefs(lib));
+        Assert.DoesNotContain("PackageReference", lib);
+        Assert.Contains("<IsAotCompatible>true</IsAotCompatible>", lib);
+    }
+
+    [Fact]
+    public void Library_has_no_crypto_no_http_client_and_no_native_imports()
+    {
+        // design §L.1.1: no System.Security.Cryptography inside the game process (the OpenSSL shim aborts); §L.4.4:
+        // no HttpClient / SslStream / TcpClient / UdpClient in the library; checker C1: no DllImport (of libcnrboot or
+        // anything else).
+        var refs = TypeRefNames(Lib.Location);
+        Assert.DoesNotContain(refs, r => r.StartsWith("System.Security.Cryptography.", StringComparison.Ordinal));
+        foreach (var bad in new[] { "System.Net.Http.HttpClient", "System.Net.Http.SocketsHttpHandler", "System.Net.HttpWebRequest",
+                     "System.Net.WebRequest", "System.Net.Security.SslStream", "System.Net.Sockets.TcpClient", "System.Net.Sockets.UdpClient" })
+            Assert.DoesNotContain(bad, refs);
+        using var fs = File.OpenRead(Lib.Location);
         using var pe = new PEReader(fs);
         var md = pe.GetMetadataReader();
-        var serverRefs = new HashSet<string>();
+        Assert.Equal(0, md.GetTableRowCount(TableIndex.ModuleRef));
+        Assert.Equal(0, md.GetTableRowCount(TableIndex.ImplMap));
+        foreach (var h in md.MethodDefinitions)
+            Assert.False((md.GetMethodDefinition(h).Attributes & MethodAttributes.PinvokeImpl) != 0, "P/Invoke in the library");
+        foreach (var h in md.AssemblyReferences)
+            Assert.DoesNotContain("Cryptography", md.GetString(md.GetAssemblyReference(h).Name));
+    }
+
+    [Fact]
+    public void Network_code_sits_only_in_TcpKbeConnector_and_the_tools_HttpClientSender()
+    {
+        // The server assemblies have no outbound client types (design §17.7 / §L.4.4).
+        foreach (var asm in new[] { typeof(Cnr.Services.Kbe.ProtoWriter).Assembly, typeof(Cnr.Core.BuildInfo).Assembly })
+        {
+            var refs = TypeRefNames(asm.Location);
+            foreach (var bad in new[] { "System.Net.Http.HttpClient", "System.Net.Http.SocketsHttpHandler", "System.Net.HttpWebRequest", "System.Net.WebRequest", "System.Net.Security.SslStream", "System.Net.Dns", "System.Net.Sockets.UdpClient" })
+                Assert.DoesNotContain(bad, refs);
+            Assert.Empty(NewObjSites(asm.Location, "TcpClient"));
+        }
+        // the library: one outbound socket user (the game-session connector), DNS only there too
+        Assert.Equal(["TcpKbeConnector"], NewObjSites(Lib.Location, "Socket").Distinct().ToArray());
+        Assert.Equal(["TcpKbeConnector"], CallSites(Lib.Location, "Dns").Distinct().ToArray());
+        Assert.Empty(NewObjSites(Lib.Location, "HttpClient"));
+        // the tool: HttpClient and its connect socket in HttpClientSender only
+        Assert.Equal(["HttpClientSender"], NewObjSites(Tool.Location, "HttpClient").Distinct().ToArray());
+        Assert.Equal(["HttpClientSender"], NewObjSites(Tool.Location, "Socket").Distinct().ToArray());
+    }
+
+    private static string[] ProjectRefs(string csproj) =>
+        System.Text.RegularExpressions.Regex.Matches(csproj, "ProjectReference Include=\"([^\"]+)\"").Select(m => m.Groups[1].Value).ToArray();
+
+    private static HashSet<string> ServerRefs(string path)
+    {
+        using var fs = File.OpenRead(path);
+        using var pe = new PEReader(fs);
+        var md = pe.GetMetadataReader();
+        var res = new HashSet<string>();
         foreach (var h in md.TypeReferences)
         {
             var tr = md.GetTypeReference(h);
             if (tr.ResolutionScope.Kind != HandleKind.AssemblyReference) continue;
             var asm = md.GetString(md.GetAssemblyReference((AssemblyReferenceHandle)tr.ResolutionScope).Name);
             if (asm is "Cnr.Services" or "Cnr.Core")
-                serverRefs.Add($"{asm}:{md.GetString(tr.Namespace)}.{md.GetString(tr.Name)}");
+                res.Add($"{asm}:{md.GetString(tr.Namespace)}.{md.GetString(tr.Name)}");
         }
-        Assert.Equal(new[] { "Cnr.Services:Cnr.Services.Kbe.ProtoReader", "Cnr.Services:Cnr.Services.Kbe.ProtoWriter" }, serverRefs.Order().ToArray());
-    }
-
-    [Fact]
-    public void No_server_project_references_the_tool_and_the_tool_references_only_Services()
-    {
-        string root = RepoRoot();
-        foreach (var proj in Directory.GetFiles(Path.Combine(root, "server"), "*.csproj", SearchOption.AllDirectories)
-                     .Concat(Directory.GetFiles(Path.Combine(root, "hosts"), "*.csproj", SearchOption.AllDirectories))
-                     .Concat([Path.Combine(root, "patcher", "Cnr.Patcher.csproj")]))
-            Assert.DoesNotContain("workshop-archive", File.ReadAllText(proj));
-        var tool = File.ReadAllText(Path.Combine(root, "tools", "workshop-archive", "Cnr.WorkshopArchive", "Cnr.WorkshopArchive.csproj"));
-        var refs = System.Text.RegularExpressions.Regex.Matches(tool, "ProjectReference Include=\"([^\"]+)\"").Select(m => m.Groups[1].Value).ToArray();
-        Assert.Equal(["../../../server/Services/Cnr.Services.csproj"], refs);
-        Assert.DoesNotContain("PackageReference", tool);
-    }
-
-    [Fact]
-    public void Network_code_lives_only_in_the_tool_and_only_in_GatedTransport()
-    {
-        // The server assemblies have no outbound client types (design §17.7, the part this slice can check).
-        foreach (var asm in new[] { typeof(Cnr.Services.Kbe.ProtoWriter).Assembly, typeof(Cnr.Core.BuildInfo).Assembly })
-        {
-            var refs = TypeRefNames(asm.Location);
-            foreach (var bad in new[] { "System.Net.Http.HttpClient", "System.Net.Http.SocketsHttpHandler", "System.Net.HttpWebRequest", "System.Net.WebRequest", "System.Net.Security.SslStream", "System.Net.Dns", "System.Net.Sockets.UdpClient" })
-                Assert.DoesNotContain(bad, refs);
-            // accepted (listening) TcpClients are fine; a server never constructs an outbound one
-            Assert.Empty(NewObjSites(asm.Location, "TcpClient"));
-        }
-        // Inside the tool, HttpClient is used by one type only.
-        var users = NewObjSites(Tool.Location, "HttpClient");
-        Assert.Equal(["HttpClientSender"], users.Distinct().ToArray());
+        return res;
     }
 
     // ------------------------------------------------------------------ metadata helpers
@@ -159,17 +242,42 @@ public sealed class NoWriteBuildableTests
     /// <paramref name="typeName"/>.</summary>
     private static List<string> NewObjSites(string path, string typeName)
     {
+        var res = new List<string>();
+        WalkIl(path, (md, owner, op, tok) => { if (op == 0x73 && MemberParentName(md, MetadataTokens.EntityHandle(tok)) == typeName) res.Add(owner); });
+        return res;
+    }
+
+    /// <summary>Declaring types of every 'call' / 'callvirt' of a method of a type named <paramref name="typeName"/>.</summary>
+    private static List<string> CallSites(string path, string typeName)
+    {
+        var res = new List<string>();
+        WalkIl(path, (md, owner, op, tok) => { if (op is 0x28 or 0x6F && MemberParentName(md, MetadataTokens.EntityHandle(tok)) == typeName) res.Add(owner); });
+        return res;
+    }
+
+    /// <summary>Every 'ldstr' with the outermost declaring type of its method.</summary>
+    private static List<(string Owner, string Literal)> LiteralSites(string path)
+    {
+        var res = new List<(string, string)>();
+        WalkIl(path, (md, owner, op, tok) =>
+        {
+            if (op == 0x72) res.Add((owner, md.GetUserString(MetadataTokens.UserStringHandle(tok & 0xFFFFFF))));
+        });
+        return res;
+    }
+
+    /// <summary>Visit every opcode with a 4-byte token operand (newobj, call, callvirt, ldstr) of every method body.</summary>
+    private static void WalkIl(string path, Action<MetadataReader, string, int, int> visit)
+    {
         using var fs = File.OpenRead(path);
         using var pe = new PEReader(fs);
         var md = pe.GetMetadataReader();
-        var res = new List<string>();
         foreach (var th in md.TypeDefinitions)
         {
             var td = md.GetTypeDefinition(th);
             var outer = td;
             while (!outer.GetDeclaringType().IsNil) outer = md.GetTypeDefinition(outer.GetDeclaringType());
-            string owner = md.GetString(outer.Name);
-            int lt = owner.IndexOf('<'); // compiler-generated closures and state machines keep the owner's name
+            string owner = md.GetString(outer.Name); // compiler-generated closures and state machines keep the owner's name
             foreach (var mh in td.GetMethods())
             {
                 var mdef = md.GetMethodDefinition(mh);
@@ -178,16 +286,11 @@ public sealed class NoWriteBuildableTests
                 while (il.RemainingBytes > 0)
                 {
                     var op = ReadOp(ref il);
-                    if (op == 0x73) // newobj
-                    {
-                        var tok = MetadataTokens.EntityHandle(il.ReadInt32());
-                        if (CtorTypeName(md, tok) == typeName) res.Add(owner);
-                    }
+                    if (op is 0x73 or 0x28 or 0x6F or 0x72) visit(md, owner, op, il.ReadInt32());
                     else SkipOperand(ref il, op);
                 }
             }
         }
-        return res;
     }
 
     private static int ReadOp(ref BlobReader il)
@@ -196,7 +299,7 @@ public sealed class NoWriteBuildableTests
         return b == 0xFE ? 0xFE00 | il.ReadByte() : b;
     }
 
-    private static string? CtorTypeName(MetadataReader md, EntityHandle tok)
+    private static string? MemberParentName(MetadataReader md, EntityHandle tok)
     {
         EntityHandle parent;
         if (tok.Kind == HandleKind.MemberReference) parent = md.GetMemberReference((MemberReferenceHandle)tok).Parent;

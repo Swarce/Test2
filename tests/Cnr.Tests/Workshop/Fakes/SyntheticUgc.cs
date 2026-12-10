@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 using Cnr.Services.Kbe;
-using Cnr.WorkshopArchive.Official;
+using Cnr.Official;
 
 namespace Cnr.Tests.Workshop.Fakes;
 
@@ -68,7 +68,7 @@ internal static class SyntheticUgc
 
     public static byte[] DefaultRouterReply() => RouterReplyBytes(1, Group(0, "1", "product", DefaultServers()));
 
-    public static RouterResult DefaultRouter() => Cnr.WorkshopArchive.Official.RouterReply.Parse(DefaultRouterReply());
+    public static RouterResult DefaultRouter() => Cnr.Official.RouterReply.Parse(DefaultRouterReply());
 
     public static byte[] PreviewBytes(ulong id)
     {

@@ -1,6 +1,6 @@
 using Cnr.Services.Kbe;
 
-namespace Cnr.WorkshopArchive.Official;
+namespace Cnr.Official;
 
 /// <summary>One field as read off the wire: varint (wire 0) or length-delimited (wire 2).</summary>
 internal readonly record struct Field(int Number, int Wire, ulong Varint, byte[]? Bytes);

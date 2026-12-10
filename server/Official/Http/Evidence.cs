@@ -1,4 +1,4 @@
-namespace Cnr.WorkshopArchive.Official;
+namespace Cnr.Official;
 
 /// <summary>
 /// What the official server itself has told this run (design §5.2 "Provenance"): share, shadow and avatar ids,
@@ -6,7 +6,9 @@ namespace Cnr.WorkshopArchive.Official;
 /// <see cref="ResponseParsers"/> from an <see cref="OfficialResponse"/> (which only <see cref="GatedTransport"/>
 /// creates), and read by <see cref="SendGate"/>: every id, tag, subType and cursor the tool sends must be in here.
 /// </summary>
-public sealed class OfficialEvidence
+/// With an <see cref="ISeenIds"/> (the phone's persistent seen sets, design §L.3.3) the share, shadow and avatar ids
+/// are also looked up in, and added to, that store; tags, subTypes and positions stay per process.
+public sealed class OfficialEvidence(ISeenIds? seen = null)
 {
     private readonly Dictionary<ulong, UserFileType> _shares = new();
     private readonly Dictionary<ulong, UserFileType> _shadows = new();
@@ -20,10 +22,12 @@ public sealed class OfficialEvidence
     public int ShadowCount => _shadows.Count;
     public int AvatarCount => _avatars.Count;
 
-    public bool HasShare(ulong id, UserFileType type) => _shares.TryGetValue(id, out var t) && t == type;
-    public bool HasShare(ulong id) => _shares.ContainsKey(id);
-    public bool HasShadow(ulong id, UserFileType type) => _shadows.TryGetValue(id, out var t) && t == type;
-    public bool HasAvatar(ulong id) => _avatars.Contains(id);
+    public bool HasShare(ulong id, UserFileType type) =>
+        _shares.TryGetValue(id, out var t) ? t == type : seen?.HasShare(id, type) == true;
+    public bool HasShare(ulong id) => _shares.ContainsKey(id) || seen?.HasShare(id, null) == true;
+    public bool HasShadow(ulong id, UserFileType type) =>
+        _shadows.TryGetValue(id, out var t) ? t == type : seen?.HasShadow(id, type) == true;
+    public bool HasAvatar(ulong id) => _avatars.Contains(id) || seen?.HasAvatar(id) == true;
     public bool HasTag(UserFileType type, uint tag) => _tags.Contains((type, tag));
     public bool HasSubType(UserFileType type, int subType) => _subTypes.Contains((type, subType));
 
@@ -46,11 +50,11 @@ public sealed class OfficialEvidence
     {
         // The first type an answer gave for an id wins; a later different type is ignored (the gate then refuses a
         // path that names the other type).
-        if (id != 0) _shares.TryAdd(id, type);
+        if (id != 0 && _shares.TryAdd(id, type)) seen?.AddShare(id, type);
     }
 
-    internal void AddShadow(ulong id, UserFileType type) { if (id != 0) _shadows.TryAdd(id, type); }
-    internal void AddAvatar(ulong id) { if (id != 0) _avatars.Add(id); }
+    internal void AddShadow(ulong id, UserFileType type) { if (id != 0 && _shadows.TryAdd(id, type)) seen?.AddShadow(id, type); }
+    internal void AddAvatar(ulong id) { if (id != 0 && _avatars.Add(id)) seen?.AddAvatar(id); }
     internal void AddTag(UserFileType type, uint tag) => _tags.Add((type, tag));
     internal void AddSubType(UserFileType type, int subType) { if (subType != 0) _subTypes.Add((type, subType)); }
 
@@ -61,4 +65,20 @@ public sealed class OfficialEvidence
         s.Add(position);
         _magic[(listKey, position)] = nextMagic is { Count: > 0 } ? nextMagic.ToArray() : [];
     }
+}
+
+/// <summary>
+/// The phone's persistent seen-id sets (design §L.3.3; the file store is part c, <c>workshop-live/seen.bin</c>): share,
+/// shadow and avatar ids that an official answer handed out in this or an earlier process. Only
+/// <see cref="OfficialEvidence"/> writes to it, and only from official answers, so the gate's provenance rule still
+/// holds for ids the client remembers across restarts. <c>type == null</c> in <see cref="HasShare"/> means any type.
+/// </summary>
+public interface ISeenIds
+{
+    bool HasShare(ulong id, UserFileType? type);
+    bool HasShadow(ulong id, UserFileType type);
+    bool HasAvatar(ulong id);
+    void AddShare(ulong id, UserFileType type);
+    void AddShadow(ulong id, UserFileType type);
+    void AddAvatar(ulong id);
 }

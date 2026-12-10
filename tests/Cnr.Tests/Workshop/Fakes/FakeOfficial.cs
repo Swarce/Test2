@@ -1,4 +1,4 @@
-using Cnr.WorkshopArchive.Official;
+using Cnr.Official;
 
 namespace Cnr.Tests.Workshop.Fakes;
 
@@ -13,6 +13,9 @@ internal sealed class FakeOfficial : IHttpSender
     public Func<OutboundRequest, RawHttpResponse>? Router { get; set; }
     public Func<OutboundRequest, RawHttpResponse>? Api { get; set; }
     public Func<OutboundRequest, RawHttpResponse>? Blob { get; set; }
+    /// <summary>D4: the account login (L1). Default: a recorded-SHAPE success that echoes the request's account name
+    /// (<see cref="SyntheticGuest.LoginAnswerFor"/>).</summary>
+    public Func<OutboundRequest, RawHttpResponse>? Account { get; set; }
 
     public Task<RawHttpResponse> SendAsync(OutboundRequest request, TimeSpan timeout, int maxBodyBytes, CancellationToken ct)
     {
@@ -20,6 +23,8 @@ internal sealed class FakeOfficial : IHttpSender
         RawHttpResponse r;
         if (request.Url.EndsWith(Endpoints.RouterPath, StringComparison.Ordinal))
             r = (Router ?? (_ => new RawHttpResponse(200, SyntheticUgc.DefaultRouterReply())))(request);
+        else if (request.Url.EndsWith(Cnr.Official.Guest.GuestConstants.ReqLoginPath, StringComparison.Ordinal))
+            r = (Account ?? (q => new RawHttpResponse(200, SyntheticGuest.LoginAnswerFor(q))))(request);
         else if (request.Verb == "POST")
             r = (Api ?? (_ => new RawHttpResponse(200, SyntheticUgc.DefaultRankAnswer())))(request);
         else
