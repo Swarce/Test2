@@ -1281,3 +1281,10 @@ one failure only skips that feature; a whole-frame budget trims onConnectInitSuc
 floats can no longer stop saves. Tests 622 / 599 pass / 23 skip without `CNR_XAPK`.
 Build: config split `cnr-b01embONL1-config.arm64_v8a.apk` (libcnrsrv 4992f9a9…, libcnrboot unchanged 2a41f00a…) with
 the unchanged embNAV1 base APK. Device checklist: online-full.md §8.
+**embONL1 device result (log 10_12-07-56): online features answered; firing range, workshop and custom mode hung at
+loading — a base-APK regression from embNAV1, not the online wave.** The embNAV1 base was built from the base that keeps
+the Play-Asset-Delivery runtime on (`CustomAssetPacksData.json` lists ff_late, `settings.json` has
+`PlayAssetDeliveryInitialization`), so every ff_late bundle (gameplays_weapontest, scene_ugc, homeland assets, lobby
+UI textures) resolved to `files/pad_pack_not_ready/...` and never loaded; logs before embNAV1 have no such line. Fix:
+`cnr-b01embONL1b-base.apk` = the embNAV1 base with both files taken from the no-PAD base (`{"Entries":[]}`, `[]`);
+catalog, nav bundle and nav marker unchanged. Expected; to be confirmed on a device.
