@@ -58,6 +58,15 @@ expected behaviour, to be confirmed on a device.
   `/proc/self/maps` in the embedded host), `ZipDir` / `UnityFs` / `Lz4` / `SerializedFile` read the TextAssets of the
   config bundle on first use, and `Tables/ConfigTables.cs` decodes them (field numbers noted per table). Expected to
   work on the device's installed APK; to be confirmed on a device.
+- **Inventory features** (step 2; expected, to be confirmed on a device): `Online/Equip` (equip and cosmetics
+  CommonRequests, KBE 48 skin / 50 texture equip, the EquippedData login fields with armorPlanInUse and the two armor
+  plans written at every login, and the config-derived ownership seed `OwnAllCosmetics`), `Online/Badges` (badge chest,
+  compose, durability, chance-up), `Online/Weapons` (skin chests, rebuild and its daily modifier top-up, inlay cards incl.
+  KBE 99/101, relations, promotion buys, monster retrofit, KBE 53, WeaponExtraData 3/4/5, AvatarData 25/39) and
+  `Online/Single` (KBE 80/81/82 single mode with AvatarData 12, 95/91/51). `AvatarStoreHandlers` keeps the store-only KBE
+  rows (70 custom armor, 74 mould, 103/104 card bag, 108 components). INFERRED constants (chest odds, debris rates, the
+  card exchange cost, component rates) are named and commented in `Online/Weapons/WeaponTables.cs` and
+  `Online/Badges/BadgeHandlers.cs`.
 - **Client-baked tables** (battle-pass tiers, newbie, weekly retain, basic chest, COCGacha) are git-ignored `*.g.cs`
   partials next to `Config/Baked/BakedTables.cs`, written by `tools/gen_baked_tables.py` from the research extractors'
   output when `CNR_BAKED` is set for `scripts/build.sh`; absent, the tables are empty and the features fall back.
