@@ -54,6 +54,12 @@ or the game-session server, and the tests use only synthetic fakes.
   player), never sent.
 - **Joining a room on an official custom-mode map** fetches that map's file (with the longer download budget) and keeps
   it in the cache, so the second join works offline.
+- **Every tile, preview and download works for every item** (embLIVE2 fix): the client reads each item's
+  `extraData` (tags and coupon price) without checking that it is there. Items without tags used to go out without it,
+  and every tile, preview, download button and follow of such an item threw in the client (209 errors on the device;
+  tiles stopped refreshing while scrolling). Every item the server sends, official or your own, now carries
+  `extraData` (the tags as sent, never a coupon price, so no coupon dialog), and a weapon's property always carries
+  its own `extraData` (the preview reads its level). Expected; to be confirmed on a device.
 - **When anything fails** (no network, a slow answer, the official side refusing): the player simply sees fewer items
   (the local gallery), a default tile instead of a preview, or a "download failed" message for a copy. Nothing hangs
   longer than its budget and no error is turned into a sign-in prompt.
@@ -68,12 +74,25 @@ The rookie-rewards tip (the "top five skins" request, count 5) stays local: it i
   the session in the background: the router check, then one guest login. That request waits at most 6 s and is
   otherwise answered from local data; the next request (tab switch, scroll) uses the session. Previews and other file
   GETs need only the router check, never a login.
-- **While the workshop is in use** the game-session connection of that login stays open and the phone sends one 2-byte
-  keep-alive on it every 16 s (the stock client's own heartbeat), nothing else. Every workshop request (a list, a page,
-  a preview, a creator, a download) counts as use. **2 minutes after the last workshop request** the connection is
-  closed and the token forgotten; coming back after that logs in again (one login, about 3-4 s; the first tab may be
-  local-only for that moment). Leaving the game in the background for 2 minutes closes it the same way; if Android
-  freezes the app, the connection is closed when it wakes up (`Stalled`).
+- **While you are in the workshop** the game-session connection of that login stays open and the phone sends one 2-byte
+  keep-alive on it every 16 s (the stock client's own heartbeat), nothing else. "In the workshop" (embLIVE2 fix) means
+  two things: the game is in one of its workshop scenes (the gallery, any editor, the workshop's weapon test; the
+  loader reports each scene change to the server, which only notes it), and every workshop request counts as use,
+  your own files included (saving or deleting your own creation, opening your own files, a list, a page, a preview, a
+  creator, a download). The session therefore stays open while you edit your own files. **2 minutes after you leave
+  the workshop** (to the lobby, a match, the store) the connection is closed and the token forgotten. Sitting in the
+  workshop scene for **30 minutes without any workshop request** closes it too (an idle player; open decision, see
+  below). Coming back after a close logs in again (one login, about 3-4 s). Leaving the game in the background for
+  2 minutes closes it the same way (no requests, and Android may freeze the app: `Stalled`).
+- **A quick return after a close:** the official server needs about half a minute to release the previous session (on
+  the embLIVE2 device run a login 30 s after the close was answered "busy", KBE code 8 `SERVER_ERR_BUSY`). So no new
+  login is made until **60 s after the previous session closed** (`SETTLE: ...` in the log); meanwhile the lists you
+  already saw are shown from the phone's memory, also when they are older than 10 minutes. If the server still answers
+  "previous session still held" (code 8, or 10 `ACCOUNT_IS_ONLINE`), that is not counted as a failure: the next login
+  waits 60, 90, then 120 s (on top of the 60 s spacing), and after a 4th such answer no login is made for 10 minutes
+  (`SESSION_STILL_HELD_REPEAT`, a diagnostic); cached pages are shown throughout. The stock client itself retries
+  such a login every few seconds, up to five times; the guest is gentler. A close for a refused token keeps its "one
+  login and one resend" without the 60 s wait.
 - **Budgets** (expected values; the client's own timeouts are unknown until a device run): a list request 8 s in total,
   an official read 6 s, the router 8 s, a preview or icon 8 s, a file download 20 s, a whole copy 25 s. A request that
   needs several official items at once (a batch download of up to 50 items, a suit of up to 12) has one 25 s deadline
@@ -88,6 +107,9 @@ The rookie-rewards tip (the "top five skins" request, count 5) stays local: it i
   for its first page again: a player still scrolling after 10 minutes keeps the list they are on, so a deeper page is
   never cut short. A page the server already holds for that list is answered from it without a login (also after an
   idle close, and also when no login is possible at that moment); only a page it does not hold yet needs the token.
+  An expired list is refreshed only when a login is possible right then; otherwise its pages are shown as they are
+  (up to 60 minutes old; older lists are dropped), and a refresh that brings nothing keeps the old pages
+  (embLIVE2: the Hot board and the recommendations were empty for a minute after a quick return).
   (The same "never cursor 0 with a full page" rule now also fixes a local board of exactly 12, 24, ... own
   shares that used to repeat.)
 
@@ -221,6 +243,9 @@ live feature.
   when repeated, `SESSION_DROPPED_REPEAT`; the cost is bounded by the login limits.
 - The phone's monotonic clock stops while the phone sleeps; after a long sleep the connection is usually gone and shows
   as a server-ended close (I).
+- **Two constants for the player to confirm** (embLIVE2): 30 minutes in the workshop scene without any request closes
+  the session (`WorkshopSceneIdleCap`), and 60 s after a close before the next login (`ReloginSettle`, estimated from
+  two device logs: the old session answered reads 12 s after a close and was being released at 30 s).
 - **LU1:** may the typed search keyword be sent? Default off.
 - The guest login being accepted at all, risk-control locks, and rate limits on the official side (all I).
 - The Greetings channel must be found in the installed game (checklist item 6).
@@ -258,3 +283,10 @@ Every item: **expected; to be confirmed on a device.** Logs to send: `adb logcat
 | 21 | Send the app to the background for 3 minutes | server log `game session closed: Idle` (or `Stalled` if Android froze the app) | |
 | 22 | If a `token refused` line appears, send the whole `[live]` block: it carries the class, the token's age and the tick / ack counts, which decide whether the token is tied to the session (H1) or has a fixed lifetime (H2) | server log | |
 | 23 | A 30-minute browse: `guest logins: this run 1 of 8` on the status page; no `SESSION_DROPPED_REPEAT` | status page, server log | |
+| 24 | Scroll the Hot board, the recommendations, a tag list and the selection window for several pages; open previews and press download on untagged official items | no `NullReferenceException` in `UGCItemInfo.InitUGCData`, `UGCPreviewWindow.ShowDetailPanel`, `OnDownloadBtnClicked` or `CallRemoteServiceAsCoroutine` in logcat; tiles keep their pictures; the download goes the normal (free) way, never a coupon dialog; `[api] <- GetShareFileRank ... n with an empty extraData` lines | |
+| 25 | Share one of your own creations (untagged and tagged), then find it in the gallery, open it, follow its author | on screen; no exception in logcat | |
+| 26 | At start: the loader hands over the scene signal | logcat `CNRBOOT game state: libcnrsrv takes scene changes (workshop presence)` | |
+| 27 | Stay in the workshop for 10 minutes editing your own files without opening a list | no `game session closed: Idle` while inside; status page `in the workshop for ...`; after going back to the lobby, `game session closed: Idle ... left the workshop 120 s ago` about 2 minutes later | |
+| 28 | Leave the workshop and come back within a minute | server log `SETTLE: ...` (no login), the lists you saw are shown; about 60 s after the close one login with `re-login N s after the previous game session closed (Idle) -> OK` | |
+| 29 | If `KBE_SESSION_STILL_HELD code 8` appears: send the `[live]` block (the `re-login N s after ...` lines pin how long the official server keeps a closed session) | server log; live stays on, no breaker count | |
+| 30 | `a guest login is needed but not permitted now` appears at most once per reason every 15 s | server log | |

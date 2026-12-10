@@ -77,6 +77,10 @@ internal sealed class LiveList
 {
     public const int MaxItems = 600;
     public static readonly TimeSpan Ttl = TimeSpan.FromMinutes(10);
+    /// <summary>A list past its TTL whose refresh is not possible now (no login permitted: the spacing, the settle window,
+    /// a "still held" backoff, the caps) is served as it is, stale, up to this age; older, it is dropped and the request
+    /// is answered local-only (embLIVE2 F3; I).</summary>
+    public static readonly TimeSpan StaleMax = TimeSpan.FromMinutes(60);
 
     public SemaphoreSlim Lock { get; } = new(1, 1);
     public List<byte[]> Items { get; } = new();
@@ -87,6 +91,19 @@ internal sealed class LiveList
     public int Start { get; set; }
     public bool Exhausted { get; set; }
     public DateTimeOffset FetchedUtc { get; set; } = DateTimeOffset.MinValue;
+
+    /// <summary>Everything <see cref="Reset"/> clears, to put back when a refresh brought nothing.</summary>
+    public sealed record Saved(List<byte[]> Items, HashSet<ulong> Ids, int Cursor, IReadOnlyList<ulong> Magic, ulong Cursor64,
+        int Start, bool Exhausted, DateTimeOffset FetchedUtc);
+
+    public Saved Save() => new(Items.ToList(), Ids.ToHashSet(), Cursor, Magic, Cursor64, Start, Exhausted, FetchedUtc);
+
+    public void Restore(Saved s)
+    {
+        Items.Clear(); Items.AddRange(s.Items);
+        Ids.Clear(); Ids.UnionWith(s.Ids);
+        Cursor = s.Cursor; Magic = s.Magic; Cursor64 = s.Cursor64; Start = s.Start; Exhausted = s.Exhausted; FetchedUtc = s.FetchedUtc;
+    }
 
     public void Reset()
     {

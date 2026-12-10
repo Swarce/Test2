@@ -28,7 +28,7 @@ public static class OfficialIds
 /// <summary>
 /// Rewrite on serve (design §12.2, §L.3.3): official ShareFileData / ShadowFileData / UserInfoData go to the client
 /// with every field unchanged except the ids (mapped), <c>28 extraData.couponPrice</c> (dropped: no coupon dialog;
-/// the local copy is free) and the local overlay of the player's own actions on that item (their rating, recommend,
+/// the local copy is free; extraData itself is always present, empty when nothing is left) and the local overlay of the player's own actions on that item (their rating, recommend,
 /// author follow and copies). The guest never acts, so the official answer has no caller-relative state worth keeping
 /// (ShareFileData / UserInfoData carry none in all.fds). The cached official bytes are never changed. A message that
 /// does not parse, or an item whose id cannot be mapped, gives null (the caller skips it).
@@ -87,9 +87,21 @@ public static class OfficialRewrite
         catch (FormatException) { return []; }
     }
 
-    /// <summary>ShareFileData for the client: ids mapped, couponPrice dropped, the local overlay applied.</summary>
-    public static byte[]? Share(byte[] raw, LocalAccount? acc)
+    /// <summary>ShareFileData for the client: ids mapped, couponPrice dropped, extraData always present, the local
+    /// overlay applied.</summary>
+    public static byte[]? Share(byte[] raw, LocalAccount? acc) => Share(raw, acc, out _);
+
+    /// <summary>
+    /// <see cref="Share(byte[], LocalAccount?)"/>; <paramref name="extraRestored"/> is true when the served extraData
+    /// is empty (the official item had no systemTags: before embLIVE2's fix such an item went out without field 28).
+    /// Field 28 is ALWAYS written (live_nre: four stock methods read <c>ugc.extraData.couponPrice</c> without a null
+    /// check - UGCItemInfo.InitUGCData, UGCPreviewWindow.ShowDetailPanel / OnDownloadBtnClicked / RefreshUI - and an
+    /// absent message is null in Google.Protobuf C#, while a zero-length one is an empty, non-null message). systemTags
+    /// are kept as sent; couponPrice is never sent (a non-zero price opens the coupon purchase dialog).
+    /// </summary>
+    public static byte[]? Share(byte[] raw, LocalAccount? acc, out bool extraRestored)
     {
+        extraRestored = false;
         try
         {
             var fields = CommonCodec.ReadFields(raw);
@@ -100,7 +112,18 @@ public static class OfficialRewrite
             ReplaceVarint(fc, 1, id);
             if (Last(fields, 2) is { } creator && UserInfo(creator, acc) is { } mapped) { fc.Remove(2); fc.Len(2, mapped); }
             if (LastVarint(fields, 26) is var suit and not 0) { fc.Remove(26); fc.OptVarint(26, OfficialIds.ToLocal(suit)); }
-            if (Last(fields, 28) is { } extra) { fc.Remove(28); fc.Write(28, w => { var e = WithoutField(extra, 2); if (e.Length > 0) w.LenField(28, e); }); }
+            var extra = Last(fields, 28);
+            byte[] served = extra == null ? [] : WithoutField(extra, 2);
+            fc.Remove(28);
+            fc.Len(28, served);                     // present even when empty: extraData must never be null in the client
+            extraRestored = served.Length == 0;
+            // a weapon's WeaponProperty.extraData (16) is read unchecked by ShowDetailPanel: added only when missing
+            if (LastVarint(fields, 6) == UgcRules.Weapon)
+            {
+                var property = Last(fields, 22) ?? [];
+                var safe = UgcCodec.WeaponPropertyForServe(property);
+                if (!ReferenceEquals(safe, property)) { fc.Remove(22); fc.Len(22, safe); }
+            }
             if (u != null)
             {
                 uint copies = u.OfficialDownloads.GetValueOrDefault(id);

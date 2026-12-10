@@ -146,6 +146,9 @@ public sealed class RunBudget
     private readonly object _sync = new();
     private TimeSpan? _lastL1Mono;
     private int _l1, _kbe;
+    private readonly Func<TimeSpan?>? _settleUntil;
+    private int _stillHeld;
+    private TimeSpan? _stillHeldUntil;
 
     /// <param name="loginSlots">1 (PC run, the default) up to <see cref="MaxLoginsPerBudget"/> (a phone process).</param>
     public RunBudget(GuestIdentity guest, SessionStore session, Func<DateTimeOffset> clock, Action persist, int loginSlots = 1)
@@ -154,10 +157,13 @@ public sealed class RunBudget
     /// <param name="tokenHeld">True while a token is held (no login is needed then).</param>
     /// <param name="minSpacing">The least time between two L1 sends (the phone: <see cref="GuestConstants.MinLoginSpacing"/>).</param>
     /// <param name="monotonic">The in-process clock of the spacing (null: the wall clock from guest.json only).</param>
+    /// <param name="settleUntil">The phone (embLIVE2 F4): until when (monotonic) the official server is still releasing
+    /// the previous game session, or null; no L1 before then (<c>SETTLE: ...</c>). Needs <paramref name="monotonic"/>.</param>
     public RunBudget(GuestIdentity guest, Func<bool> tokenHeld, Func<DateTimeOffset> clock, Action persist, int loginSlots = 1,
-        TimeSpan minSpacing = default, Func<TimeSpan>? monotonic = null)
+        TimeSpan minSpacing = default, Func<TimeSpan>? monotonic = null, Func<TimeSpan?>? settleUntil = null)
     {
         Guest = guest; _tokenHeld = tokenHeld; _clock = clock; _persist = persist; _minSpacing = minSpacing; _mono = monotonic;
+        _settleUntil = settleUntil;
         LoginSlots = Math.Clamp(loginSlots, 1, MaxLoginsPerBudget);
     }
 
@@ -190,11 +196,56 @@ public sealed class RunBudget
                     return $"LOGIN_CAP: {GuestConstants.LoginsPer24h} logins in the last 24 hours (next allowed in {Math.Ceiling(next.TotalMinutes):0} min)";
                 }
                 var wait = SpacingWaitLocked(now);
-                if (wait > TimeSpan.Zero) return $"LOGIN_CAP: next login allowed in {Math.Ceiling(wait.TotalSeconds):0} s";
-                return null;
+                // the longest of the waits decides the text (they all end in "(next login in N s)" or "in N s")
+                string? why = wait > TimeSpan.Zero ? $"LOGIN_CAP: next login allowed in {Secs(wait)} s" : null;
+                if (_mono != null)
+                {
+                    var mono = _mono();
+                    if (_settleUntil?.Invoke() is { } settle && settle > mono && settle - mono >= wait)
+                    {
+                        wait = settle - mono;
+                        why = $"SETTLE: the official server is still releasing the previous game session (next login in {Secs(wait)} s)";
+                    }
+                    if (_stillHeldUntil is { } held && held > mono && held - mono >= wait)
+                    {
+                        wait = held - mono;
+                        why = _stillHeld > GuestConstants.StillHeldBackoff.Length
+                            ? $"SESSION_STILL_HELD_REPEAT: the official server answered \"previous session still held\" {_stillHeld} times in a row; cached pages only (next login in {Secs(wait)} s)"
+                            : $"STILL_HELD: the official server still holds the previous game session (next login in {Secs(wait)} s)";
+                    }
+                }
+                return why;
             }
         }
     }
+
+    private static string Secs(TimeSpan t) => Math.Ceiling(t.TotalSeconds).ToString("0", System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>The game-session login was answered "previous session still held" (KBE code 8 SERVER_ERR_BUSY or 10
+    /// ACCOUNT_IS_ONLINE; embLIVE2 F5): no failure, a bounded backoff instead. After the k-th such answer in a row the
+    /// next login waits <see cref="GuestConstants.StillHeldBackoff"/>[k-1] (60 / 90 / 120 s, on top of the 60 s spacing);
+    /// the 4th and later hold every login for <see cref="GuestConstants.StillHeldRepeatHold"/>. Logins still happen only
+    /// on a player request. Returns the count in this episode and the wait.</summary>
+    public (int Count, TimeSpan Wait) NoteStillHeld()
+    {
+        lock (_sync)
+        {
+            _stillHeld++;
+            var wait = _stillHeld <= GuestConstants.StillHeldBackoff.Length
+                ? GuestConstants.StillHeldBackoff[_stillHeld - 1] : GuestConstants.StillHeldRepeatHold;
+            if (_mono != null) _stillHeldUntil = _mono() + wait;
+            return (_stillHeld, wait);
+        }
+    }
+
+    /// <summary>A login succeeded: the "still held" episode is over.</summary>
+    public void NoteLoginOk()
+    {
+        lock (_sync) { _stillHeld = 0; _stillHeldUntil = null; }
+    }
+
+    /// <summary>"still held" answers in the current episode (status page, tests).</summary>
+    public int StillHeldCount { get { lock (_sync) return _stillHeld; } }
 
     /// <summary>How long until the minimum spacing allows the next L1 (zero: now).</summary>
     public TimeSpan SpacingWait { get { lock (_sync) return SpacingWaitLocked(_clock()); } }

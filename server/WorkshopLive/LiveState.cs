@@ -73,6 +73,9 @@ public sealed class LiveState
         return _marker;
     }
 
+    /// <summary>Consecutive failures counted towards the breaker (tests, status).</summary>
+    internal int Failures { get { lock (_lock) return _failures; } }
+
     public void RecordSuccess(string what)
     {
         lock (_lock) { _failures = 0; Note(what); }

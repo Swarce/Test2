@@ -147,7 +147,11 @@ public static class UgcCodec
 
     /// <summary>ShareFileData{1 id, 2 creator, 3 createTime, 4 updateTime, 5 name, 6 type, 8 isShareMould, 9 version,
     /// 10 editVersion, 11 size, 12 detail, 13 previewMd5, 15 downloads, 16 reviews, 17 score, 18 avgScore, 19 views,
-    /// 22 property, 27 hotScore, 29 recommends}.</summary>
+    /// 22 property, 27 hotScore, 28 extraData{1 systemTags}, 29 recommends}. extraData is ALWAYS written (empty when the
+    /// share has no tags): four stock methods read <c>ugc.extraData.couponPrice</c> without a null check (live_nre).
+    /// The stored couponPrice is never sent: a non-zero price opens the coupon purchase dialog on download, and the
+    /// local copy is free. A weapon's property always carries <c>16 extraData</c> (ShowDetailPanel reads
+    /// <c>WeaponProperty.extraData.level</c> unchecked; <see cref="WeaponPropertyForServe"/>).</summary>
     public static byte[] ShareFileData(LocalAccount a, UgcShare s)
     {
         var w = new ProtoWriter();
@@ -168,9 +172,37 @@ public static class UgcCodec
         w.OptInt32(17, s.ScoreSum);
         w.OptFloat(18, s.Reviews == 0 ? 0f : (float)s.ScoreSum / s.Reviews);
         w.OptVarint(19, s.Views);
-        if (s.Property.Length > 0) w.LenField(22, s.Property);
+        var property = s.Type == UgcRules.Weapon ? WeaponPropertyForServe(s.Property) : s.Property;
+        if (property.Length > 0) w.LenField(22, property);
         w.OptVarint(27, HotScore(s));
+        w.LenField(28, ShareExtraData(s.SystemTags));
         w.OptVarint(29, s.Recommends);
+        return w.ToArray();
+    }
+
+    /// <summary>ShareFileExtraData{1 packed systemTags} (no couponPrice); zero bytes for no tags (still a present,
+    /// non-null message once written as field 28).</summary>
+    public static byte[] ShareExtraData(IReadOnlyList<uint> systemTags)
+    {
+        var e = new ProtoWriter();
+        e.PackedUInt32(1, systemTags);
+        return e.ToArray();
+    }
+
+    /// <summary>A weapon share's WeaponProperty as served: the stored bytes, plus an empty <c>16 extraData</c> when they
+    /// have none (UGCPreviewWindow.ShowDetailPanel reads <c>WeaponProperty.ParseFrom(property).extraData.level</c>
+    /// without a null check; our share path stores whatever property the client saved). Bytes that do not parse are
+    /// served unchanged. The stored property is never changed.</summary>
+    public static byte[] WeaponPropertyForServe(byte[] property)
+    {
+        try
+        {
+            if (CommonCodec.ReadFields(property).Any(f => f.Field == 16 && f.Wire == 2)) return property;
+        }
+        catch (FormatException) { return property; }
+        var w = new ProtoWriter();
+        w.Raw(property);
+        w.LenField(16, []);
         return w.ToArray();
     }
 

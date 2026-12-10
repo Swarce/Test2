@@ -94,6 +94,22 @@ public static class NativeEntry
         catch { return -5; }
     }
 
+    /// <summary>
+    /// The game's scene changed (embLIVE2 F1): libcnrboot's per-hit handler on <c>GameStateManager::ChangeGameStateTo</c>
+    /// passes the new <c>GameStateType</c> here, on the game's main thread. It only records whether the player is in the
+    /// workshop (<see cref="WorkshopLive.WorkshopPresence"/>): no I/O, no logging, nothing sent. Looked up with dlsym next
+    /// to cnr_start; an older loader never calls it (then only workshop requests count as activity). Never throws across
+    /// the native boundary.
+    /// </summary>
+    [UnmanagedCallersOnly(EntryPoint = "cnr_game_state")]
+    public static void GameState(int state) => GameStateCore(state);
+
+    internal static void GameStateCore(int state)
+    {
+        try { WorkshopLive.WorkshopPresence.Shared.Set(state); }
+        catch { /* never across the native boundary */ }
+    }
+
     /// <summary>Stop the server if it is running. Returns 0 always. Mainly for tests and clean shutdown.</summary>
     [UnmanagedCallersOnly(EntryPoint = "cnr_stop")]
     public static int Stop() => StopCore();

@@ -108,6 +108,10 @@ public interface IOfficialGallery : IAsyncDisposable
     /// the keyword search while live search is off.</summary>
     IReadOnlyList<byte[]> CachedSharesMatching(uint type, string keyword, int max);
 
+    /// <summary>The player used the workshop (any /api ugc call or UGC GET, own files included; embLIVE2 F2): moves the
+    /// held session's idle clock only. Never opens a session, never sends; a no-op while live is off.</summary>
+    void NoteUse();
+
     OfficialGalleryStatus Status();
 
     /// <summary>The status-page switch (writes or deletes the internal kill-switch marker).</summary>

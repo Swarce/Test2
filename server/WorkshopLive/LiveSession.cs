@@ -91,7 +91,8 @@ public sealed class LiveSession : IAsyncDisposable
         var denial = b.LoginDenial;
         string next = denial == null ? "now" : denial.StartsWith("LOGIN_CAP: next login allowed in ", StringComparison.Ordinal)
             ? denial["LOGIN_CAP: next login allowed ".Length..] : denial == "a token is held" ? "not needed (a token is held)" : denial;
-        return $"guest logins: this run {b.LoginsThisRun} of {b.LoginSlots}, last 24 h {b.Guest.LoginsInLast24h(_o.Now())} of {GuestConstants.LoginsPer24h}, next allowed {next}";
+        string held = b.StillHeldCount > 0 ? $"; \"previous session still held\" answers in this episode: {b.StillHeldCount}" : "";
+        return $"guest logins: this run {b.LoginsThisRun} of {b.LoginSlots}, last 24 h {b.Guest.LoginsInLast24h(_o.Now())} of {GuestConstants.LoginsPer24h}, next allowed {next}{held}";
     }
 
     /// <summary>Make sure the router is accepted and a token is held (a login only if none is), waiting at most
@@ -150,12 +151,15 @@ public sealed class LiveSession : IAsyncDisposable
                 LogDenial(denied);
                 return false;
             }
+            var previous = _guestSession.LastHeldClose;
+            var startedAt = _o.Monotonic();
             (gen, var cancel) = _guestSession.BeginOpening();
             int g = gen;
             var guestLogin = new GuestLogin(_o.Dir, _guest!, null, _budget!, _transport!, _connector, _o.Now, new LogWriter(), _o.Delay,
                 hold: true, onGate: kg => _guestSession.RegisterGate(g, kg), monotonic: _o.Monotonic);
             var result = await guestLogin.RunAsync(_router!, new List<RequestRecord>(), cancel).ConfigureAwait(false);
             gen = -1;
+            LogRelogin(result, previous, startedAt);
             return OnLogin(result, g);
         }
         catch (OperationCanceledException)
@@ -183,12 +187,33 @@ public sealed class LiveSession : IAsyncDisposable
     private void LogDenial(string denied)
     {
         var now = _o.Monotonic();
+        string key = WithoutDigits(denied);          // the countdown changes every second (13 lines in 25 s on embLIVE2)
         lock (_lock)
         {
-            if (_lastDenial == denied && _lastDenialLog is { } l && now - l < DenialLogEvery) return;
-            _lastDenial = denied; _lastDenialLog = now;
+            if (_lastDenial == key && _lastDenialLog is { } l && now - l < DenialLogEvery) return;
+            _lastDenial = key; _lastDenialLog = now;
         }
         Log.Info("live", $"a guest login is needed but not permitted now ({denied}); this request is answered local-only");
+    }
+
+    internal static string WithoutDigits(string s)
+    {
+        var b = new StringBuilder(s.Length);
+        foreach (char c in s) if (!char.IsAsciiDigit(c)) b.Append(c);
+        return b.ToString();
+    }
+
+    /// <summary>embLIVE2 F6: one line per login with the time since the previous held session closed and how it ended,
+    /// so the next device run pins how long the official server keeps a closed session (no guest value in it).</summary>
+    private void LogRelogin(GuestLoginResult r, (TimeSpan At, HeldCloseReason Reason)? previous, TimeSpan startedAt)
+    {
+        if (r.Outcome is GuestOutcome.LOGIN_BUDGET or GuestOutcome.CANCELLED) return;
+        string outcome = r.Outcome == null ? "OK"
+            : r.Kbe?.Code is int c ? $"{r.Outcome} code {c} ({KbeServerErrors.Name(c)})" : r.Outcome.ToString()!;
+        string when = previous is { } p
+            ? $"re-login {(startedAt - p.At).TotalSeconds:0.0} s after the previous game session closed ({p.Reason})"
+            : "first guest login of this run";
+        Log.Info("live", $"{when} -> {outcome}");
     }
 
     /// <summary>guest.json: load it, or create the one guest (R from the random source; written to disk right before the
@@ -221,7 +246,8 @@ public sealed class LiveSession : IAsyncDisposable
             var guest = g;
             var held = _guestSession;
             _budget = new RunBudget(guest, () => held.HasToken, _o.Now, () => guest.Save(_o.Dir),
-                loginSlots: GuestConstants.LoginsPerProcess, minSpacing: GuestConstants.MinLoginSpacing, monotonic: _o.Monotonic);
+                loginSlots: GuestConstants.LoginsPerProcess, minSpacing: GuestConstants.MinLoginSpacing, monotonic: _o.Monotonic,
+                settleUntil: held.SettleUntil);
             _guest = guest;
         }
         if (_guest.Unusable is { } un)
@@ -269,6 +295,7 @@ public sealed class LiveSession : IAsyncDisposable
         if (r.Outcome == null)
         {
             if (!_guestSession.CompleteOpening(generation, r)) return false;
+            _budget?.NoteLoginOk();
             _state.RecordSuccess("guest login OK");
             Log.Info("live", $"guest login OK; {r.Token}; memory only; {LoginsLine()}");
             Log.Info("live", $"game session held open for the workshop: only the stock keep-alive (bare tick every {GuestConstants.KbeKeepAliveInterval.TotalSeconds:0} s), " +
@@ -286,6 +313,17 @@ public sealed class LiveSession : IAsyncDisposable
             case GuestOutcome.LOGIN_BUDGET:
                 LogDenial(r.Detail);
                 break;
+            case GuestOutcome.KBE_SESSION_STILL_HELD:
+            {
+                // embLIVE2 F5: a known transient (the previous session is still being released), not a failure: the
+                // breaker is untouched, live stays on, the next login waits; cached pages are served meanwhile
+                var (n, wait) = _budget?.NoteStillHeld() ?? (0, TimeSpan.Zero);
+                string next = n > GuestConstants.StillHeldBackoff.Length
+                    ? $"SESSION_STILL_HELD_REPEAT: {n} such answers in a row; no login for {wait.TotalMinutes:0} min, cached pages only (diagnostic)"
+                    : $"next login not before {wait.TotalSeconds:0} s from now (answer {n} of this episode)";
+                Log.Info("live", $"{what}: the official server still holds the previous game session; {next}");
+                break;
+            }
             case GuestOutcome.UNREACHABLE:
                 _state.RecordFailure(what, unreachable: true);
                 break;

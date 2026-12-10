@@ -59,6 +59,8 @@ public sealed record KeepAliveHooks
     public required Func<string?> StopReason { get; init; }
     /// <summary>Monotonic time of the last workshop activity (the idle close counts from it).</summary>
     public required Func<TimeSpan> LastActivity { get; init; }
+    /// <summary>The detail of an idle close (null or no hook: "no workshop use for 120 s").</summary>
+    public Func<string?>? IdleDetail { get; init; }
     public Action<string>? Log { get; init; }
     /// <summary>Called once from the pump when it has ended (whoever closed it).</summary>
     public Action<KeepAliveSummary>? Closed { get; init; }
@@ -226,7 +228,9 @@ public sealed class KbeKeepAlive
             if (activity < _opened) activity = _opened;
             if (now - activity >= GuestConstants.WorkshopIdleClose)
             {
-                Close(HeldCloseReason.Idle, $"no workshop use for {GuestConstants.WorkshopIdleClose.TotalSeconds:0} s");
+                string? detail = null;
+                try { detail = _hooks.IdleDetail?.Invoke(); } catch (Exception) { }
+                Close(HeldCloseReason.Idle, detail ?? $"no workshop use for {GuestConstants.WorkshopIdleClose.TotalSeconds:0} s");
                 return;
             }
             if (now - _opened >= GuestConstants.SessionMaxLifetime)

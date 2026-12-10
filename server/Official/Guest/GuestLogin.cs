@@ -89,6 +89,7 @@ public sealed class GuestLogin(string guestDir, GuestIdentity guest, SessionStor
         {
             var o = kbe.Outcome switch
             {
+                KbeOutcome.KBE_LOGIN_FAILED or KbeOutcome.KBE_BASEAPP_FAILED when KbeServerErrors.MeansStillHeld(kbe.Code) => GuestOutcome.KBE_SESSION_STILL_HELD,
                 KbeOutcome.KBE_LOGIN_FAILED => GuestOutcome.KBE_LOGIN_FAILED,
                 KbeOutcome.KBE_BASEAPP_FAILED => GuestOutcome.KBE_BASEAPP_FAILED,
                 KbeOutcome.KBE_KICKED => GuestOutcome.KBE_KICKED,
@@ -98,7 +99,7 @@ public sealed class GuestLogin(string guestDir, GuestIdentity guest, SessionStor
                 KbeOutcome.CANCELLED => GuestOutcome.CANCELLED,
                 _ => GuestOutcome.KBE_PROTOCOL,
             };
-            return Persist(new() { Outcome = o, AccountStep = "OK", Kbe = kbe, KbeFramesSent = sent.ToArray(), Detail = kbe.Detail + (kbe.Code is int k ? $" (code {k})" : "") });
+            return Persist(new() { Outcome = o, AccountStep = "OK", Kbe = kbe, KbeFramesSent = sent.ToArray(), Detail = kbe.Detail + (kbe.Code is int k ? $" (code {k} {KbeServerErrors.Name(k)})" : "") });
         }
 
         // step 8: persist and continue (the account token and createTime go out of scope here)

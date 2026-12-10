@@ -169,6 +169,10 @@ public sealed class KeepAliveSessionTests : IDisposable
         Closed(e, HeldCloseReason.Stalled);
         Assert.Null(e.Live.Session.Token);
         Assert.Null(G(e).DroppedRepeat);
+        // embLIVE2 F4: no login while the official server releases the previous session; then one login
+        Assert.Equal(0, await Browse(e));
+        Assert.Contains("SETTLE: the official server is still releasing the previous game session", Logs);
+        e.Run(GuestConstants.ReloginSettle);
         Assert.Equal(12, await Browse(e));
         Assert.Equal(2, e.Http.Count(GuestConstants.ReqLoginPath));
     }
@@ -210,7 +214,7 @@ public sealed class KeepAliveSessionTests : IDisposable
         // checker C1/C2: the fake ends each session 70 s after it opened and revokes its token
         var e = Env();
         int dropped = 0;
-        for (int round = 0; round < 12; round++)
+        for (int round = 0; round < 20; round++)
         {
             await Browse(e);
             if (G(e).State == GuestSessionState.Open)
@@ -290,8 +294,14 @@ public sealed class KeepAliveSessionTests : IDisposable
             g.Close(HeldCloseReason.Idle, "synthetic idle close while the read is in flight");
             return new RawHttpResponse(401, []);
         };
-        Assert.Equal(12, await Browse(e));
+        // the refusal is EXPIRED; the idle close starts the settle window (embLIVE2 F4), so the resend waits for it
+        Assert.Equal(0, await Browse(e));
         Assert.Contains("class EXPIRED", Logs);
+        Assert.Contains("SETTLE:", Logs);
+        Assert.Equal(1, e.Http.Count(GuestConstants.ReqLoginPath));
+        e.Http.Override = null;
+        e.Run(GuestConstants.ReloginSettle);
+        Assert.Equal(12, await Browse(e));
         Assert.Equal(2, e.Http.Count(GuestConstants.ReqLoginPath));
         Assert.Equal("tok-live-2", LastToken(e));
     }
@@ -310,9 +320,14 @@ public sealed class KeepAliveSessionTests : IDisposable
             if (!closed) { closed = true; s.Guest.Close(HeldCloseReason.Idle, "synthetic close before the send"); }
             return OfficialRequests.GetShareFileRank(fe, UserFileType.Weapon, RankType.Hot, SubRankType.All, 0, 0, 12, token: tok);
         }, CancellationToken.None);
-        Assert.NotNull(read);
+        // embLIVE2 F4: after our close the next login waits for the settle window; the read is answered local-only
+        Assert.Null(read);
         Assert.DoesNotContain("internal: the send gate refused", Logs);
         Assert.Contains("the token was dropped while this read was being sent", Logs);
+        Assert.Contains("SETTLE:", Logs);
+        Assert.Equal(1, e.Http.Count(GuestConstants.ReqLoginPath));
+        e.Run(GuestConstants.ReloginSettle);
+        Assert.Equal(12, await Browse(e));
         Assert.Equal(2, e.Http.Count(GuestConstants.ReqLoginPath));
     }
 

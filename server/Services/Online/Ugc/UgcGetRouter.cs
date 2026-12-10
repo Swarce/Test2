@@ -39,6 +39,7 @@ public sealed class UgcGetRouter(AccountStore store, UgcStore blobs, IOfficialGa
     {
         if (req.Method == "GET" && OfficialBlobOf(req.Path) is { } blob)
         {
+            gallery?.NoteUse();
             byte[]? body = null;
             try { body = gallery == null ? null : await gallery.BlobAsync(blob, CancellationToken.None).ConfigureAwait(false); }
             catch (Exception e) { Log.Warn("http", $"GET {req.Path}: live workshop failed ({e.GetType().Name}) -> 404"); }
@@ -81,6 +82,7 @@ public sealed class UgcGetRouter(AccountStore store, UgcStore blobs, IOfficialGa
         {
             var r = Route(s);
             if (r == null) return null;
+            if (s[1] is "User" or "Share" or "Shadow") gallery?.NoteUse();     // workshop files (embLIVE2 F2); not homeland storage
             var (body, what) = r.Value;
             Stats.Inc(body != null ? "ugc.get" : "ugc.get404");
             Log.Info("http", $"GET {req.Path} -> {(body != null ? $"200 {body.Length} B" : "404")} ({what})");

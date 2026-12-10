@@ -79,6 +79,19 @@ public static class GuestConstants
 
     /// <summary>D6: the held game session closes this long after the last workshop request.</summary>
     public static readonly TimeSpan WorkshopIdleClose = TimeSpan.FromMinutes(2);
+    /// <summary>While the player is in the workshop scene (the game-state signal, embLIVE2 F1) the idle clock does not
+    /// run, but after this long in the scene without any workshop request the session is closed all the same (an AFK
+    /// player; I, open for the user to confirm).</summary>
+    public static readonly TimeSpan WorkshopSceneIdleCap = TimeSpan.FromMinutes(30);
+    /// <summary>After a held game session closed (ours or the server's; not after a token refusal), no new account login
+    /// before this much time has passed: the official server needs about 30 s to release the previous session, and a
+    /// login inside that window got KBE code 8 SERVER_ERR_BUSY on the device (embLIVE2; estimated from two logs, I).</summary>
+    public static readonly TimeSpan ReloginSettle = TimeSpan.FromSeconds(60);
+    /// <summary>The wait after the 1st, 2nd and 3rd "previous session still held" answer (KBE code 8 or 10) in one
+    /// release episode; the 4th holds every login for <see cref="StillHeldRepeatHold"/> (embLIVE2 F5; I).</summary>
+    public static readonly TimeSpan[] StillHeldBackoff = [TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(90), TimeSpan.FromSeconds(120)];
+    public static readonly TimeSpan StillHeldRepeatHold = TimeSpan.FromMinutes(10);
+
     /// <summary>Safety bound: a held game session never lives longer than this, whatever the activity (I).</summary>
     public static readonly TimeSpan SessionMaxLifetime = TimeSpan.FromHours(4);
     /// <summary>Inbound bytes on a held connection: more than <see cref="KbeInboundWindowCap"/> in one

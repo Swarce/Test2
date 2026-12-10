@@ -36,6 +36,7 @@ internal static class LiveWiring
             Now = () => ctx.Clock.Now,
             Random = new UrandomSource(),
             BusinessIdCandidates = () => BusinessIdCandidates(filesDir),
+            Presence = WorkshopPresence.Shared,                 // fed by the cnr_game_state export (embLIVE2 F1)
         };
         return new LiveWorkshop(options, (gate, limiter) => NativeHttpsSender.CreateGated(fns, gate, limiter, LiveIo.Shared), new TcpKbeConnector());
     }

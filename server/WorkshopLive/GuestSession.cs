@@ -44,6 +44,8 @@ public sealed class GuestSession : IAsyncDisposable
     private HeldCloseReason? _closeReason;
     private string _closeDetail = "";
     private TimeSpan _closedAt, _lastOpenFor;
+    private TimeSpan? _heldClosedAt;
+    private HeldCloseReason _heldCloseReason;
     private string? _pendingTokenNote;
     private KeepAliveSummary? _lastSummary;
     private bool _prevDroppedEarly;
@@ -88,7 +90,55 @@ public sealed class GuestSession : IAsyncDisposable
     /// clock: it never opens a session and never sends.</summary>
     public void NoteActivity() => Interlocked.Exchange(ref _lastActivityTicks, Now.Ticks);
 
-    private TimeSpan LastActivity() => TimeSpan.FromTicks(Interlocked.Read(ref _lastActivityTicks));
+    private TimeSpan LastRequest() => TimeSpan.FromTicks(Interlocked.Read(ref _lastActivityTicks));
+
+    /// <summary>
+    /// The time the idle close counts from (the hook <see cref="KbeKeepAlive"/> reads; embLIVE2 F1): the last workshop
+    /// request, or - with the game-state signal - "now" while the player is in the workshop scene (at most
+    /// <see cref="GuestConstants.WorkshopSceneIdleCap"/> after the later of the last request and entering the scene),
+    /// and the later of the last request and leaving the scene once they left.
+    /// </summary>
+    private TimeSpan LastActivity()
+    {
+        var req = LastRequest();
+        if (_o.Presence?.Snapshot() is not { Known: true } p) return req;
+        var basis = req > p.Since ? req : p.Since;
+        if (!p.InWorkshop) return basis;
+        var held = basis + (GuestConstants.WorkshopSceneIdleCap - GuestConstants.WorkshopIdleClose);
+        var now = Now;
+        return now < held ? now : held;
+    }
+
+    /// <summary>The idle-close detail (the pump's log line): why the session counted as idle.</summary>
+    private string? IdleDetail()
+    {
+        string idle = $"no workshop use for {GuestConstants.WorkshopIdleClose.TotalSeconds:0} s";
+        if (_o.Presence?.Snapshot() is not { Known: true } p) return idle;
+        if (p.InWorkshop)
+            return $"in the workshop scene but no workshop request for {GuestConstants.WorkshopSceneIdleCap.TotalMinutes:0} min";
+        return $"{idle}; left the workshop {(Now - p.Since).TotalSeconds:0} s ago (game state {p.State})";
+    }
+
+    /// <summary>The last close of an OPEN game session (monotonic time and reason), or null when none closed yet.</summary>
+    public (TimeSpan At, HeldCloseReason Reason)? LastHeldClose
+    {
+        get { lock (_lock) return _heldClosedAt is { } at ? (at, _heldCloseReason) : null; }
+    }
+
+    /// <summary>
+    /// Until when no new account login may start because the official server is still releasing the previous game
+    /// session (embLIVE2 F4: <see cref="GuestConstants.ReloginSettle"/> after any close of an open session, except a
+    /// close for a refused token, which keeps its "one login and one resend"), or null.
+    /// </summary>
+    public TimeSpan? SettleUntil()
+    {
+        lock (_lock)
+        {
+            if (_heldClosedAt is not { } at || _heldCloseReason is HeldCloseReason.TokenRefused or HeldCloseReason.TokenDied) return null;
+            var until = at + GuestConstants.ReloginSettle;
+            return Now < until ? until : null;
+        }
+    }
 
     /// <summary>The token the next read may carry, with its generation: the Open session's, or an orphaned one after a
     /// server-ended close (until it is refused).</summary>
@@ -194,6 +244,7 @@ public sealed class GuestSession : IAsyncDisposable
                     Delay = _o.KeepAliveDelay,
                     StopReason = () => _state.Allowed(out var why) ? null : why,
                     LastActivity = LastActivity,
+                    IdleDetail = IdleDetail,
                     Log = line => Log.Info("live", line),
                     Closed = s => OnPumpClosed(gen, s),
                 });
@@ -256,6 +307,7 @@ public sealed class GuestSession : IAsyncDisposable
                     pump = _pump;
                     _st = GuestSessionState.Closed;
                     _closeReason = reason; _closeDetail = detail; _closedAt = now; _lastOpenFor = now - _openedAt;
+                    _heldClosedAt = now; _heldCloseReason = reason;
                     _pendingTokenNote = TokenNote(_token, now, dropped: true);
                     _token = null;
                     break;
@@ -281,6 +333,7 @@ public sealed class GuestSession : IAsyncDisposable
             {
                 _st = GuestSessionState.Closed;
                 _closeReason = s.Reason; _closeDetail = s.Detail; _closedAt = now; _lastOpenFor = s.OpenFor;
+                _heldClosedAt = now; _heldCloseReason = s.Reason;
                 if (s.Reason.ServerEnded() && _token != null)
                 {
                     _token.Orphaned = true;
@@ -434,7 +487,7 @@ public sealed class GuestSession : IAsyncDisposable
                     var activity = LastActivity();
                     if (activity < _openedAt) activity = _openedAt;
                     string ack = p.Acks > 0 ? $"last ack {Dur(now - p.LastAckMono)} ago" : "no ack yet";
-                    return $"game session: open {Dur(now - _openedAt)} (ticks {p.Ticks}, acks {p.Acks}, {ack}; idle {(now - activity).TotalSeconds:0} s of {GuestConstants.WorkshopIdleClose.TotalSeconds:0})";
+                    return $"game session: open {Dur(now - _openedAt)} (ticks {p.Ticks}, acks {p.Acks}, {ack}; idle {(now - activity).TotalSeconds:0} s of {GuestConstants.WorkshopIdleClose.TotalSeconds:0}{PresenceText(now)})";
                 }
                 case GuestSessionState.Opening:
                     return "game session: logging in";
@@ -444,6 +497,12 @@ public sealed class GuestSession : IAsyncDisposable
                     return $"game session: closed {Dur(now - _closedAt)} ago ({r}, open {Dur(_lastOpenFor)}){orphan}";
             }
         }
+    }
+
+    private string PresenceText(TimeSpan now)
+    {
+        if (_o.Presence?.Snapshot() is not { Known: true } p) return "";
+        return p.InWorkshop ? $"; in the workshop for {Dur(now - p.Since)}" : $"; left the workshop {Dur(now - p.Since)} ago";
     }
 
     private static string Dur(TimeSpan d)

@@ -60,7 +60,11 @@
 // ---- the in-APK server -------------------------------------------------------------------------
 typedef int (*start_t)(const char *, int, int);
 typedef int (*set_transport_t)(const cnr_native_transport_v1 *);
+typedef void (*game_state_t)(int32_t);
 #define CNR_FILES_DIR "/data/data/com.joydo.minestrikenew/files"
+// libcnrsrv's cnr_game_state (embLIVE2 F1: workshop presence), or null (an older libcnrsrv, or not loaded yet). Set once
+// by the server thread; read by the ChangeGameStateTo handler on the game's main thread.
+static game_state_t g_game_state_fn;
 
 static void *server_thread(void *_unused) {
     (void)_unused;
@@ -80,7 +84,11 @@ static void *server_thread(void *_unused) {
         if (trc == 0) LOGI("https: transport handed to libcnrsrv");
         else LOGW("https: libcnrsrv refused the transport (%d)", trc);
     } else LOGI("https: libcnrsrv has no cnr_set_native_transport (no live workshop)");
+    game_state_t gs = (game_state_t)dlsym(h, "cnr_game_state");
+    if (gs) LOGI("game state: libcnrsrv takes scene changes (workshop presence)");
+    else LOGI("game state: libcnrsrv has no cnr_game_state (only workshop requests count as workshop use)");
     int rc = start(CNR_FILES_DIR, 0, 0);
+    if (gs && rc == 0) __atomic_store_n(&g_game_state_fn, gs, __ATOMIC_RELEASE);
     LOGI("cnr_start returned %d", rc);
     return 0;
 }
@@ -753,6 +761,15 @@ static void mapsel_battle_start(void);
 #else
 #define MS_H(f) 0
 #endif
+// GameStateManager::ChangeGameStateTo(this, GameStateType state): x1 is the new state. Every hit hands it to libcnrsrv
+// (workshop presence, embLIVE2 F1) once the server has started: no allocation, no lock, no logging here. Always resumes
+// the method. Not part of CNR_MINIMAL's map-selection set: it is needed in every build.
+static uintptr_t gs_h_state(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
+    (void)a0; (void)a2; (void)a3; (void)a4;
+    game_state_t fn = __atomic_load_n(&g_game_state_fn, __ATOMIC_ACQUIRE);
+    if (fn) fn((int32_t)a1);
+    return 0;
+}
 static const cnr_trace_target_t TRACE_TARGETS[] = {
     { "LobbyMatchWindow::MatchingGame",               0x43FE914ULL, 0xF81D0FFEu, 0, 0 },
     { "LobbyMatchCtrl::MatchingJoinRoom",             0x3FAB9D8ULL, 0xF81C0FFEu, 0, MS_H(ms_h_join) },
@@ -772,7 +789,7 @@ static const cnr_trace_target_t TRACE_TARGETS[] = {
     { "MapInterface::CheckSystemMapMD5",              0x34AFA7CULL, 0xF81B0FFEu, 0, 0 },
     { "LobbyWaitingCtrl::Enter",                      0x3FAEA54ULL, 0xF81E0FFEu, 0, 0 },
     { "LobbyWaitingCtrl::Exit",                       0x3FAEDE0ULL, 0xF81E0FFEu, 0, 0 },
-    { "GameStateManager::ChangeGameStateTo",          0x3EA9AF4ULL, 0xF81C0FFEu, 0, 0 },
+    { "GameStateManager::ChangeGameStateTo",          0x3EA9AF4ULL, 0xF81C0FFEu, 0, gs_h_state },
     { "NetworkLogic::Start",                          0x33096E0ULL, 0xA9BD5FFEu, TF_ARMER, 0 },
     { "PhotonNetwork::ConnectUsingSettings(String)",  0x2EF0DECULL, 0xD10143FFu, 0, 0 },
     { "PhotonCustomExtensions::ConnectUsingSettings", 0x3E985DCULL, 0xD10303FFu, 0, 0 },

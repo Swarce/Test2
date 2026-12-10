@@ -66,9 +66,20 @@ public sealed class UgcApi
     public static UgcApi Register(FrontendService api, AccountStore store, OnlineServices online, UgcStore blobs, IOfficialGallery? gallery = null)
     {
         var h = new UgcApi(store, online, blobs, gallery);
-        void R(string method, Func<ApiCall, ApiResult> fn) => api.Register(new ApiHandler("ugc", method, fn));
+        // every ugc call is workshop use (embLIVE2 F2: a local ModUserFile 0.9 s before the idle close did not count): it
+        // moves the held session's idle clock, before and (async) after the handler; it never opens or sends anything
+        void R(string method, Func<ApiCall, ApiResult> fn) => api.Register(new ApiHandler("ugc", method, c =>
+        {
+            gallery?.NoteUse();
+            return fn(c);
+        }));
         // the live-capable reads and the "use" of official items (design §L.3.2, §L.3.5): async, local-only without a gallery
-        void A(string method, Func<ApiCall, Task<ApiResult>> fn) => api.Register(new AsyncApiHandler("ugc", method, fn));
+        void A(string method, Func<ApiCall, Task<ApiResult>> fn) => api.Register(new AsyncApiHandler("ugc", method, async c =>
+        {
+            gallery?.NoteUse();
+            try { return await fn(c).ConfigureAwait(false); }
+            finally { gallery?.NoteUse(); }
+        }));
         // own files
         R("AddUserFile", h.AddUserFile);
         R("ModUserFile", h.ModUserFile);
@@ -470,7 +481,7 @@ public sealed class UgcApi
         }
         w.OptVarint(1, (ulong)offset + (ulong)rows.Count);
         foreach (var r in rows) w.LenField(2, r);
-        return Reply(c, "SearchShareFileResponse", w, $"{rows.Count - Math.Max(0, liveRows)} own + {Math.Max(0, liveRows)} official share(s)");
+        return Reply(c, "SearchShareFileResponse", w, $"{rows.Count - Math.Max(0, liveRows)} own + {Math.Max(0, liveRows)} official share(s){EmptyExtraNote(rows)}");
     }
 
     /// <summary>GetShareFileRequest{1 shareIds} -&gt; {1 files}: own shares by id, and official-range ids from the live
@@ -483,6 +494,7 @@ public sealed class UgcApi
         var acc = Account(c);
         var w = new ProtoWriter();
         int n = 0, live = 0;
+        var served = new List<byte[]>();
         if (acc != null)
         {
             var official = new Dictionary<ulong, byte[]>();
@@ -492,11 +504,11 @@ public sealed class UgcApi
                     if (OfficialRewrite.Share(raw, acc) is { } mapped) official[OfficialIds.ToLocal(OfficialRewrite.ShareKey(raw).Id)] = mapped;
             foreach (var id in ids)
             {
-                if (acc.Online.Ugc.Shares.Find(s => s.ShareId == id) is { } s) { w.LenField(1, UgcCodec.ShareFileData(acc, s)); n++; }
-                else if (official.TryGetValue(id, out var o)) { w.LenField(1, o); n++; live++; }
+                if (acc.Online.Ugc.Shares.Find(s => s.ShareId == id) is { } s) { var b = UgcCodec.ShareFileData(acc, s); w.LenField(1, b); served.Add(b); n++; }
+                else if (official.TryGetValue(id, out var o)) { w.LenField(1, o); served.Add(o); n++; live++; }
             }
         }
-        return Reply(c, "GetShareFileResponse", w, $"{n} of {ids.Count} share(s) known ({live} official)");
+        return Reply(c, "GetShareFileResponse", w, $"{n} of {ids.Count} share(s) known ({live} official){EmptyExtraNote(served)}");
     }
 
     /// <summary>GetShareFileRankRequest{1 userfile, 2 rank, 3 subRank, 4 subType, 5 cursorId, 6 count, 7 magicNumbers}
@@ -552,7 +564,7 @@ public sealed class UgcApi
         var (rows, liveRows) = await Merged(acc, own, start, Count(count), live).ConfigureAwait(false);
         CommonCodec.WriteInt32(w, 1, start + rows.Count);
         foreach (var r in rows) w.LenField(2, r);
-        return Reply(c, response, w, $"rank {rank}: {rows.Count - Math.Max(0, liveRows)} own + {Math.Max(0, liveRows)} official share(s)");
+        return Reply(c, response, w, $"rank {rank}: {rows.Count - Math.Max(0, liveRows)} own + {Math.Max(0, liveRows)} official share(s){EmptyExtraNote(rows)}");
     }
 
     /// <summary>
@@ -1016,7 +1028,7 @@ public sealed class UgcApi
             ? new(OfficialList.Recommends, type, SubType: subType, RecommendType: recommend, ClientCount: requested) : null;
         var (rows, liveRows) = await Merged(acc, own, start, count, live).ConfigureAwait(false);
         foreach (var r in rows) w.LenField(1, r);
-        return Reply(c, "GetRecommendsResponse", w, $"{rows.Count - Math.Max(0, liveRows)} own + {Math.Max(0, liveRows)} official share(s)");
+        return Reply(c, "GetRecommendsResponse", w, $"{rows.Count - Math.Max(0, liveRows)} own + {Math.Max(0, liveRows)} official share(s){EmptyExtraNote(rows)}");
     }
 
     /// <summary>GetSystemRecommendsRequest{1 userFileType, 2 start, 3 count} -&gt; {1 files ShadowFileData}: no own entries;
@@ -1490,6 +1502,25 @@ public sealed class UgcApi
         if (a == null || a.Online.SchemaVersion >= OnlineMigration.Current) return a;
         Ctx(a.AccountId).Mutate(_ => false);
         return _store.Get(a.AccountId) ?? a;
+    }
+
+    /// <summary>Diagnostics for the share lists (embLIVE2, live_nre): how many served ShareFileData carry an EMPTY
+    /// extraData (field 28 present with no tags; before the fix such items went out without field 28 and every tile,
+    /// preview and download of them threw in the client). "" when none.</summary>
+    internal static string EmptyExtraNote(IEnumerable<byte[]> shares)
+    {
+        int n = 0;
+        foreach (var raw in shares)
+        {
+            try
+            {
+                byte[]? extra = null;
+                foreach (var f in CommonCodec.ReadFields(raw)) if (f.Field == 28 && f.Wire == 2) extra = f.Bytes;
+                if (extra is { Length: 0 }) n++;
+            }
+            catch (FormatException) { }
+        }
+        return n == 0 ? "" : $", {n} with an empty extraData";
     }
 
     private static ApiResult Reply(ApiCall c, string response, ProtoWriter w, string what)

@@ -202,6 +202,7 @@ public sealed class LiveGalleryTests : IDisposable
         Assert.Equal(12, (await e.RankPage(1, 1, cursor: 0, count: 12)).Files.Count);
         Assert.Equal(12, (await e.RankPage(1, 1, cursor: 12, count: 12)).Files.Count);
         e.Clock.Advance(TimeSpan.FromMinutes(11));
+        e.Run(GuestConstants.ReloginSettle);                              // the jump closed the session (Stalled): settle
         e.Http.Clear();
         var deep = await e.RankPage(1, 1, cursor: 24, count: 12);
         Assert.Equal(12, deep.Files.Count);
@@ -341,6 +342,7 @@ public sealed class LiveGalleryTests : IDisposable
         // the item changes (new previewMd5 in a fresh list) -> the cached object is stale
         e.Http.PreviewVersion = 1;
         e.Clock.Advance(TimeSpan.FromMinutes(11));                        // list TTL
+        e.Run(GuestConstants.ReloginSettle);                              // the jump closed the session (Stalled): settle
         await e.Rank(1, 1, 0, 12);
         var r3 = await e.Get(path);
         Assert.Equal(e.Http.Preview(10001), r3!.Body);
@@ -775,6 +777,8 @@ internal sealed class LiveEnv : IDisposable
     public readonly FakeCatalogue Http;
     public readonly FakeKbePool Kbe = new();
     public readonly FakeTime Clock;
+    /// <summary>The workshop-presence signal on the virtual clock (unknown until a test reports a game state).</summary>
+    public readonly WorkshopPresence Presence;
     public readonly LiveWorkshopSettings Settings;
     public readonly FrontendService Fe = new();
     public readonly UgcStore Blobs;
@@ -787,6 +791,7 @@ internal sealed class LiveEnv : IDisposable
     public LiveEnv(DateTimeOffset now, Action<LiveWorkshopSettings>? settings, LiveBudgets? budgets, LiveEnv? reuse)
     {
         Clock = new FakeTime(now);
+        Presence = new WorkshopPresence(Clock.Monotonic);
         Http = new FakeCatalogue();
         Settings = new LiveWorkshopSettings();
         settings?.Invoke(Settings);
@@ -810,6 +815,7 @@ internal sealed class LiveEnv : IDisposable
             Delay = Clock.Delay,
             Monotonic = Clock.Monotonic,
             KeepAliveDelay = Clock.Sleep,
+            Presence = Presence,
             Budgets = budgets ?? new LiveBudgets
             {
                 FirstSessionWait = TimeSpan.FromSeconds(10), List = TimeSpan.FromSeconds(10), ApiRead = TimeSpan.FromSeconds(5),

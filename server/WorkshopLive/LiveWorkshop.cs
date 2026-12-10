@@ -61,6 +61,13 @@ public sealed class LiveWorkshop : IOfficialGallery
         public void Dispose() => _s?.NoteActivity();
     }
 
+    /// <summary>Any workshop request of the player, own files included (embLIVE2 F2): moves the held session's idle
+    /// clock only; never opens a session, never sends; nothing while live is off.</summary>
+    public void NoteUse()
+    {
+        if (IsActive) _session.NoteActivity();
+    }
+
     /// <summary>Close the held game session and wait for it (bounded): GameServer.DisposeAsync / cnr_stop, tests.</summary>
     public ValueTask DisposeAsync() => _session.DisposeAsync();
 
@@ -79,21 +86,39 @@ public sealed class LiveWorkshop : IOfficialGallery
         {
             var now = _o.Now();
             // the TTL ends a list only when the client starts it again (offset 0): a player still scrolling keeps the
-            // list they are on, so a deeper page is never cut short by a refill under the per-request call cap
-            if (offset == 0 && list.FetchedUtc != DateTimeOffset.MinValue && (now - list.FetchedUtc > LiveList.Ttl || now < list.FetchedUtc)) list.Reset();
-            bool more = list.Items.Count < offset + count && !list.Exhausted && list.Items.Count < LiveList.MaxItems;
+            // list they are on, so a deeper page is never cut short by a refill under the per-request call cap.
+            // Stale-while-revalidate (embLIVE2 F3): an expired list is refreshed only once a tokened read is possible
+            // now; until then it is served as it is (up to StaleMax), and a refresh that brings nothing puts it back.
+            bool fetched = list.FetchedUtc != DateTimeOffset.MinValue;
+            bool expired = fetched && (now - list.FetchedUtc > LiveList.Ttl || now < list.FetchedUtc);
+            bool refresh = offset == 0 && expired;
+            bool more = refresh || (list.Items.Count < offset + count && !list.Exhausted && list.Items.Count < LiveList.MaxItems);
             // a page the cache already holds (within its TTL) is served without a login: only an official read needs
             // the token; when the login is not possible now, what is held is served (nothing held: local-only)
             if (more && !await _session.EnsureLoginAsync(_o.Budgets.FirstSessionWait, budget.Token).ConfigureAwait(false))
             {
+                if (refresh && now - list.FetchedUtc > LiveList.StaleMax)
+                {
+                    list.Reset();                                   // too old to show: local-only until a login works
+                    return null;
+                }
                 if (list.Items.Count <= offset) return null;
+                if (refresh) Log.Info("live", $"{q.List} list: no login possible now; its {list.Items.Count} cached item(s) from {(now - list.FetchedUtc).TotalMinutes:0} min ago are served");
                 return new OfficialSlice(list.Items.Skip(offset).Take(count).ToList(), false);
             }
+            LiveList.Saved? before = null;
+            if (refresh) { before = list.Save(); list.Reset(); }
             int n = q.OfficialCount, calls = 0, cap = (count + n - 1) / n + 1;
             while (more && list.Items.Count < offset + count && !list.Exhausted && calls < cap && list.Items.Count < LiveList.MaxItems)
             {
                 calls++;
-                if (!await FetchNextAsync(list, q, budget.Token).ConfigureAwait(false)) break;
+                bool got = await FetchNextAsync(list, q, budget.Token).ConfigureAwait(false);
+                if (!got && before != null && calls == 1)
+                {
+                    list.Restore(before);                           // the refresh brought nothing: keep the old page
+                    break;
+                }
+                if (!got) break;
             }
             _seen.Flush();
             if (list.Items.Count >= LiveList.MaxItems) list.Exhausted = true;

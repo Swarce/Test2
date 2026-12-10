@@ -48,12 +48,18 @@ public sealed record LiveOptions
     public Func<TimeSpan, CancellationToken, Task>? Delay { get; init; }
     /// <summary>The monotonic clock of the held game session, the idle close and the in-process login spacing (design
     /// §K, checker C10): a wall-clock jump must not close a session or suppress a tick. Default: Stopwatch.</summary>
-    public Func<TimeSpan> Monotonic { get; init; } = DefaultMonotonic;
+    public Func<TimeSpan> Monotonic { get; init; } = SystemMonotonic;
+    /// <summary>Whether the player is in the workshop scene (embLIVE2 F1; on the same clock as <see cref="Monotonic"/>).
+    /// Null: no scene signal (the PC host, older loaders, most tests): only workshop requests move the idle clock.
+    /// The embedded host passes <see cref="WorkshopPresence.Shared"/>, fed by the <c>cnr_game_state</c> export.</summary>
+    public WorkshopPresence? Presence { get; init; }
     /// <summary>The held game session's pump wait (default Task.Delay; tests: a virtual timer the test advances).</summary>
     public Func<TimeSpan, CancellationToken, Task> KeepAliveDelay { get; init; } = (d, ct) => Task.Delay(d, ct);
 
     private static readonly long Origin = System.Diagnostics.Stopwatch.GetTimestamp();
-    private static TimeSpan DefaultMonotonic() => System.Diagnostics.Stopwatch.GetElapsedTime(Origin);
+    /// <summary>The process's monotonic clock (Stopwatch since the type was first used): the default of
+    /// <see cref="Monotonic"/> and the clock of <see cref="WorkshopPresence.Shared"/>.</summary>
+    public static TimeSpan SystemMonotonic() => System.Diagnostics.Stopwatch.GetElapsedTime(Origin);
     public LiveBudgets Budgets { get; init; } = new();
 
     /// <summary>The folder layout and markers of the embedded server: <paramref name="dataDir"/> is

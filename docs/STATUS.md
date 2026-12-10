@@ -1537,3 +1537,59 @@ keep-alive, and close it after 2 minutes without workshop use. Built:
 - Signer bfa12fc0…4928.
 - Tests: 1010 total, 1009 pass, 1 skipped (real-game env vars set).
 - Expected; to be confirmed on a device: device checklist items 19-23 in docs/design/workshop-live.md.
+
+**embLIVE2 device result (2026-12-10).** One 10-minute live session on the phone, read from the device log (no player
+data copied here):
+- (A) The held game session worked: open 602 s, 37 keep-alive ticks and 37 answers, 69 accepted official reads, no 401.
+  It was then closed as `Idle ... no workshop use for 120 s` although the player was still in the workshop editing
+  their own files (a local `ModUserFile` 0.9 s before the close): only gallery calls counted as workshop use.
+- (B) The re-login 27 s later passed the account step, the loginapp and the baseapp hello, then got
+  `onLoginBaseappFailed` code 8. That code is `SERVER_ERR_BUSY` in the client's own error table and upstream KBEngine;
+  at loginBaseapp it means the account is still listed online while its old session is being destroyed. The stock
+  client handles it like any baseapp failure (a full re-login after 2 s, up to 5 times). Our code counted it as a
+  breaker failure, and the 60 s login spacing then left lists empty for a minute: an expired list was cleared before
+  the login check.
+- (C) 266 client NullReferenceExceptions: 199 in `UGCItemInfo.InitUGCData` while scrolling, 58 in the list callbacks
+  (GetShareFileRank 45, GetRecommends 12, AddUserFollow 1), 7 in `UGCPreviewWindow.ShowDetailPanel`, 2 in
+  `OnDownloadBtnClicked`. The cause, from the disassembly: `ShareFileData.extraData` was null. Our rewrite dropped
+  field 28 from every official item without system tags, and own shares never had it. Four stock methods read
+  `extraData.couponPrice` without a null check. Tag lists (all items tagged) had 0 errors in 27 replies.
+
+**embLIVE3 build (2026-12-10): the embLIVE2 fixes.** Every item below is expected; to be confirmed on a device.
+- (C) Every ShareFileData the server sends carries field 28 `extraData`: the official tags as sent (empty when there
+  are none, bytes `E2 01 00`), own shares with their stored tags. A coupon price is never sent (a non-zero one opens
+  the coupon purchase dialog). A weapon's property always carries `16 extraData`; it is added on serve only when
+  missing, and the stored or cached bytes are not changed (ShowDetailPanel reads its level unchecked). The `[api] <-`
+  lines of the share lists count `n with an empty extraData`.
+- (A) Workshop presence: libcnrboot's existing `GameStateManager::ChangeGameStateTo` trace row gets a per-hit handler
+  that passes the state to a new libcnrsrv export `cnr_game_state` (looked up with dlsym; no allocation, lock or
+  logging in the handler). Workshop states are 9-16, 19, 20 and 26; states 4 and 18 inherit the previous one. While the
+  player is inside, the idle clock does not run, up to 30 min without any request (`WorkshopSceneIdleCap`). After
+  they leave, the session closes 2 min later. Every `/api ugc/*` call and every UGC file GET (own files included) moves
+  the idle clock; none of them opens a session or sends anything.
+- (B) No login within 60 s after a held session closed (`ReloginSettle`; not after a token refusal): `SETTLE: ...`.
+  Code 8 / 10 on onLoginFailed / onLoginBaseappFailed is the new outcome `KBE_SESSION_STILL_HELD`. It is not a breaker
+  failure and does not switch live off. Backoff after it: 60, 90, then 120 s; after the 4th answer, a 10 min hold
+  (`SESSION_STILL_HELD_REPEAT`). The episode resets at the next successful login. Logins still happen only on a player
+  request, within the same caps. Lists are served stale instead of empty: an expired list is refreshed only when a
+  login is possible now, served as it is up to 60 min (`StaleMax`), and restored when a refresh brings nothing.
+- Diagnostics: `re-login N s after the previous game session closed (<reason>) -> OK | <outcome> code C (<name>)` on
+  every login. The denial log is deduplicated on the reason without its countdown. The status page shows "in the
+  workshop for ... / left the workshop ... ago" and the "still held" count.
+- Read-only policy unchanged: nothing but the stock keep-alive on the held socket, no writes, no new frame type.
+- Tests: 17 new synthetic tests (`EmbLive2Tests`). They decode our replies and assert id, extraData without a coupon
+  price, creator.details and a weapon's property extraData. The data is a mixed synthetic catalogue (tagged,
+  coupon-only, no 28, empty 28) plus own shares made through the real share path, across Rank, Recommends, SystemTags,
+  the creator page, search, GetShareFile and the gallery-less local path. They also cover: presence (stays open in
+  the scene; GS_Home starts the 2 min; 4/18 inherit; 18 from the lobby does not count; the 30 min cap), local requests
+  moving the idle clock with nothing sent, and a fake KBE answering code 8 (also 10; 3 stays a failure). That fake
+  covers: settle at 27 s with the cached page served, backoff 60/90/120 then 10 min, breaker 0, no timer login, the
+  episode reset. Further tests: stale / restore / StaleMax lists, log dedupe, the export and the loader row. Six
+  existing tests were changed because a login right after our own close now waits out the settle window.
+- 1027 tests: with the real-game variables 1026 pass and 1 is skipped; without them 1004 pass and 23 are skipped.
+  libcnrsrv.so rebuilt with build-srv13.sh (generators OK, no warnings; exports `cnr_start`, `cnr_stop`,
+  `cnr_set_native_transport`, `cnr_game_state`), sha256 1b0b87af…. libcnrboot.so rebuilt with build-boot.sh (all
+  host self-tests pass), sha256 2a08f80e…. Not yet packaged into a config split. Both libraries are needed for the
+  presence signal; with the old libcnrboot only requests count as workshop use.
+- Open for the player: the 30 min scene cap and the 60 s settle window (both estimates). Device checklist items 24-30
+  are in docs/design/workshop-live.md.

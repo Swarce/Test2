@@ -35,6 +35,10 @@ internal sealed class FakeCatalogue : IHttpSender
     public bool Hang { get; set; }
     /// <summary>Data bytes that do not gunzip (copy validation).</summary>
     public bool BadData { get; set; }
+    /// <summary>embLIVE2 (live_nre): vary ShareFileData.extraData by item index i % 4: 0 = {systemTags [5], couponPrice
+    /// 300} (the default for every item when off), 1 = {couponPrice 300} only, 2 = no field 28 at all, 3 = an empty
+    /// field 28. All synthetic.</summary>
+    public bool MixedExtra { get; set; }
     /// <summary>A preview md5 suffix (bump to make the served previewMd5 change).</summary>
     public int PreviewVersion { get; set; }
 
@@ -100,7 +104,13 @@ internal sealed class FakeCatalogue : IHttpSender
             w.OptFloat(18, 4f);
             var p = Property(type);
             if (p.Length > 0) w.LenField(22, p);
-            w.LenField(28, Msg(e => { e.PackedUInt32(1, [5]); e.OptVarint(2, 300); }));   // systemTags [5], couponPrice 300
+            switch (MixedExtra ? i % 4 : 0)
+            {
+                case 0: w.LenField(28, Msg(e => { e.PackedUInt32(1, [5]); e.OptVarint(2, 300); })); break;   // systemTags [5], couponPrice 300
+                case 1: w.LenField(28, Msg(e => e.OptVarint(2, 300))); break;                                // couponPrice only
+                case 2: break;                                                                                // no extraData
+                default: w.LenField(28, []); break;                                                           // empty extraData
+            }
             w.OptVarint(29, 2);
         });
     }
