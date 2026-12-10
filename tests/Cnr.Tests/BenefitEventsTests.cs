@@ -5,6 +5,7 @@ using Cnr.Services.Frontend;
 using Cnr.Services.Kbe;
 using Cnr.Services.Online.Benefit;
 using Cnr.Services.Online.Common;
+using Cnr.Services.Online.Equip;
 using Cnr.Services.Online.Config;
 using Cnr.Services.Online.Events;
 using Cnr.Services.Online.Notify;
@@ -603,7 +604,10 @@ public sealed class BenefitEventsTests
         Assert.Equal("10" + TestData.Varint(Day0) + "18" + TestData.Varint(Day0) + "2001", Hex(api.ReceiveWeeklyRetainRewards(Call("ReceiveWeeklyRetainRewards", w => w.VarintField(1, 1))).Response));
         Assert.Equal("10" + TestData.Varint(Day0) + "18" + TestData.Varint(Day0) + "2001", Hex(api.ReceiveWeeklyRetainRewards(Call("ReceiveWeeklyRetainRewards")).Response));
         NextDay(k);
-        Assert.EndsWith("2003" + "2801" + RewardsField(6, [.. Grants.Doubled(BenefitApi.RetainRewards(k.Acc, 0, 1))]),
+        // An armor reward carries the armor's attributes as its extraData (RewardEngine, Online/Equip/ArmorReforge).
+        var day1 = Grants.Doubled(BenefitApi.RetainRewards(k.Acc, 0, 1)).Select(x => x.Copy()).ToList();
+        foreach (var x in day1.Where(x => x.Type == RewardEngine.Armor)) x.ExtraData = ArmorReforge.ExtraDataFor(k.Acc, x.ItemId);
+        Assert.EndsWith("2003" + "2801" + RewardsField(6, [.. day1]),
             Hex(api.ReceiveWeeklyRetainRewards(Call("ReceiveWeeklyRetainRewards", w => { w.VarintField(1, 1); w.VarintField(2, 1); })).Response));
         // A week later: week 1, empty mask.
         NextDay(k, 6);

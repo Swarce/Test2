@@ -154,8 +154,10 @@ upgrade with the client's stone/core costs), armor inlay cards, survival props, 
 monster badges, weapon slots, weapon plates, system moulds and emote packs (granted with one alias 1 push before the
 reply). KBE 48 equips a character skin (alias 30, exactly one item), KBE 50 a map texture (alias 31). With
 `OwnAllCosmetics`, every cosmetic id of the config tables is owned at login (these families have no acquisition path in
-this build); VIP-typed frames still need Social VIP. Custom skins are activated once a UGC copy exists (§3.9). Armor
-reforge is refused (no reforge pool exists in the client).
+this build); VIP-typed frames still need Social VIP. Custom skins are activated once a UGC copy exists (§3.9). System
+armors carry three attributes from the client's own pool (ArmorAttributeToolClass), and armor reforge, save / discard
+(KBE 41), attribute exchange (42) and card inlay (43) work on them (Online/Equip/ArmorReforge.cs); custom armors are
+not reforged.
 
 ### 3.2 Weapons
 
@@ -290,7 +292,7 @@ the typed-empty fallback (rank and battle-season boards, account screens, dun-16
   check-ins, weekend gift, gift-pack ad event, time-limited games.
 * **Ranked battle season**: still removed at login and after each match; its reward kinds refuse; match requests -1.
 * **Survival season**, server maintenance, the time fixer: not sent.
-* **Armor reforge**, event-gated weapon tries, the BP exchange shop and rerun pools: refused.
+* **Event-gated weapon tries**, the BP exchange shop and rerun pools: refused (armor reforge works for system armors, §3.1).
 * **Handbook and theme chests**: implemented but off by default until their tables are extracted.
 
 ## 6. INFERRED values (a device log may contradict them)

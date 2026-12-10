@@ -189,8 +189,9 @@ expected; to be confirmed on a device:
   grade fail closed; for an owned weapon the upgrade cost the client deducts is mirrored on the stored stones/cores,
   R-4).
 - *Fail closed (-1; the client's CommonCtrl handler calls `RequestServerResultCtrl::Exit` before any result test and
-  the Avatar handler skips straight to fireOut, so the spinner closes and nothing changes):* 41 armor reforge save (an
-  empty 200 would wipe the armor's properties), 70 custom armor activation (no ArmorProperty to give), 99/101/108 inlay
+  the Avatar handler skips straight to fireOut, so the spinner closes and nothing changes):* 41 armor reforge save for a
+  custom armor (an empty 200 would wipe its properties; system armors answer their attributes, Online/Equip/ArmorReforge.cs),
+  70 custom armor activation (no ArmorProperty to give), 99/101/108 inlay
   debris and weapon-component exchanges (no counts server-side), and the event/promo rows 45, 89, 110, 111, 113, 114,
   116, 121, 122. Row 45 (LuckGift `reqNewSlots`): the spinner closes, but `CommonCtrl::OnSlotsResult` then dereferences
   the null RewardList the Avatar layer passes on any non-200, so a device log is expected to show one

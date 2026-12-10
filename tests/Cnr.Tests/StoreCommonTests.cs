@@ -3,6 +3,7 @@ using System.Text;
 using Cnr.Core;
 using Cnr.Services.Account;
 using Cnr.Services.Kbe;
+using Cnr.Services.Online.Equip;
 
 namespace Cnr.Tests;
 
@@ -288,11 +289,23 @@ public sealed class StoreCommonTests
     [InlineData(new uint[0], "00000000")]
     [InlineData(new uint[] { 427 }, "0100000000000000")]
     [InlineData(new uint[] { 427, 428 }, "020000000000000000000000")]
-    public void Group_blob_list_has_one_empty_blob_per_armor(uint[] armors, string expected)
+    public void Group_blob_list_has_one_empty_blob_per_armor_without_an_account(uint[] armors, string expected)
     {
         var w = new KbeWriter();
-        w.BlobList(KbeListener.GroupArmorBlobs(armors));
+        w.BlobList(KbeListener.GroupArmorBlobs(null, armors));
         Assert.Equal(expected, Hex(w.ToArray()));
+    }
+
+    [Fact]
+    public void Group_blob_list_carries_each_armors_attributes()
+    {
+        var a = new LocalAccount { AvatarId = 10_000_001 };
+        var blobs = KbeListener.GroupArmorBlobs(a, [427, 428]);
+        Assert.Equal(2, blobs.Length);
+        Assert.Equal(Hex(Cnr.Services.Online.Equip.ArmorReforge.ExtraDataFor(a, 427)), Hex(blobs[0]));
+        Assert.Equal(Hex(Cnr.Services.Online.Equip.ArmorReforge.ExtraDataFor(a, 428)), Hex(blobs[1]));
+        Assert.Equal(Hex(blobs[0]), Hex(KbeListener.ArmorBlob(a, 427)));
+        Assert.NotEmpty(blobs[0]);
     }
 
     // ---- end to end over the socket -----------------------------------------------------------------------------
@@ -348,20 +361,29 @@ public sealed class StoreCommonTests
             Assert.Equal("fa01680001000000155f000000080810011a590a53" + TypePrefixHex +
                          "556e6c6f636b4f7255706772616465537572766976616c50726f7073526573706f6e736512020801", await Next(s));
 
-            // reqBuySystemItemGroup with one armor: one empty blob in the BLOB_LIST (was an empty list).
+            // reqBuySystemItemGroup with one armor: one blob in the BLOB_LIST (was an empty list), carrying the armor's
+            // attributes (Online/Equip/ArmorReforge; the first local account's avatar id is 10000001).
+            static string GroupReply(uint[] skins, uint[] armors)
+            {
+                var w = new KbeWriter();
+                w.I32(200); w.U32List([]); w.U32List(skins); w.U32List(armors); w.U32List([]);
+                w.BlobList(armors.Select(id => ArmorReforge.ExtraData(ArmorReforge.Initial(10_000_001, id))).ToArray());
+                var body = w.ToArray();
+                int len = 5 + body.Length;
+                return "fa01" + ((byte)len).ToString("x2") + ((byte)(len >> 8)).ToString("x2") + "01000000" + "0f" + Hex(body);
+            }
             await KbeHandshakeTests.SendVar(s, KbeMsg.Base_onRemoteMethodCall, b =>
             {
                 b.I32(1); b.U16(AvatarDef.Req.BuySystemItemGroup);
                 b.U32List([]); b.U32List([]); b.U32List([427]); b.U32List([]);
             });
-            Assert.Equal("fa012500010000000fc8000000000000000000000001000000ab010000000000000100000000000000", await Next(s));
+            Assert.Equal(GroupReply([], [427]), await Next(s));
             await KbeHandshakeTests.SendVar(s, KbeMsg.Base_onRemoteMethodCall, b =>
             {
                 b.I32(1); b.U16(AvatarDef.Req.BuySystemItemGroup);
                 b.U32List([]); b.U32List([3]); b.U32List([427, 428]); b.U32List([]);
             });
-            Assert.Equal("fa013100010000000fc800000000000000010000000300000002000000ab010000ac01000000000000020000000000000000000000",
-                         await Next(s));
+            Assert.Equal(GroupReply([3], [427, 428]), await Next(s));
         }
 
         var (c2, _, datas2) = await Login(port);
@@ -369,7 +391,7 @@ public sealed class StoreCommonTests
         {
             // systemSkins [3], armors 427/428, then characterItems [75] and survivalModeProps{gliders [18]}.
             Assert.Equal("120103" + TestData.MigratedHead + "320f080812001a009001019a01009a0100" + TestData.UgcSeed +
-                         "5205" + "08ab03" + "1200" + "5205" + "08ac03" + "1200" +
+                         TestData.SystemArmorEntry(10_000_001, 427) + TestData.SystemArmorEntry(10_000_001, 428) +
                          "c201014b" + "d20103" + "220112", Hex(datas2));
         }
     }

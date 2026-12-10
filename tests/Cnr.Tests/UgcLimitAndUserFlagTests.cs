@@ -63,7 +63,7 @@ public sealed class UgcLimitAndUserFlagTests
         var a = new LocalAccount(); a.TexturePkgs.Add(7); a.SystemArmors.Add(5); a.UgcLimits[1] = 5;
         Assert.Equal("1a00320f080812001a009001019a01009a0100" + "3a0107" +
                      "4206080112020805" + "420408021200420408031200420408071200420408091200" + "4204080c1200" +       // V18 for type 1
-                     "520408051200", Hex(AvatarDataBuilder.Build(a)));
+                     TestData.SystemArmorEntry(a.AvatarId, 5), Hex(AvatarDataBuilder.Build(a)));
     }
 
     [Theory]

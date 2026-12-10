@@ -32,6 +32,9 @@ public sealed class EquipState
     /// <summary>Custom (UGC) armor id -> ArmorType, from reqActiveCustomArmorNew (utype 70); resolves a custom armor's slot
     /// in EquipPlannedArmorRequest (system armors use the system_armor table).</summary>
     public Dictionary<uint, uint> CustomArmorTypes { get; set; } = new();
+    /// <summary>System armor id -> attributes changed by reforge / save / inlay / exchange (<see cref="ArmorReforge"/>);
+    /// an absent armor has its initial attributes.</summary>
+    public Dictionary<uint, ArmorAttributes> SystemArmorAttributes { get; set; } = new();
 }
 
 /// <summary>An EquippedItem{1 id, 2 isSystem}.</summary>

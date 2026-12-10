@@ -234,8 +234,15 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
         => Send(conn, s, KbeMsg.Client_onRemoteMethodCall,
                 KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, aliasId, args.ToArray()));
 
-    /// <summary>The BLOB_LIST of onBuySystemItemGroupResult (alias 15): one empty SystemArmorExtraData per armor id.</summary>
-    internal static byte[][] GroupArmorBlobs(uint[] armorIds) => armorIds.Select(_ => Array.Empty<byte>()).ToArray();
+    /// <summary>The BLOB_LIST of onBuySystemItemGroupResult (alias 15): one SystemArmorExtraData per armor id, the armor's
+    /// attributes (Online/Equip/ArmorReforge; empty without an account).</summary>
+    internal static byte[][] GroupArmorBlobs(LocalAccount? account, uint[] armorIds)
+        => armorIds.Select(id => ArmorBlob(account, id)).ToArray();
+
+    /// <summary>The SystemArmorExtraData a buy reply carries for <paramref name="armorId"/>: the armor's attributes, which
+    /// the client writes into its cache (UpdateSystemArmorCache); empty without an account.</summary>
+    internal static byte[] ArmorBlob(LocalAccount? account, uint armorId)
+        => account == null ? Array.Empty<byte>() : Online.Equip.ArmorReforge.ExtraDataFor(account, armorId);
 
     /// <summary>onBuySystemWeaponResult(INT32 result, UINT32 weaponId, INT32 level) arguments (alias 17).</summary>
     internal static KbeWriter BuySystemWeaponArgs(int result, uint weaponId, uint level)
@@ -752,8 +759,8 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                         case AvatarDef.Req.BuySystemArmor:
                         {
                             uint itemId = r.U32();
-                            var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.Blob(Array.Empty<byte>());
                             bool added = _store.AddOwned(conn.AccountId, OwnedKind.SystemArmor, itemId); // persist, then reply
+                            var a = new KbeWriter(); a.I32(ok); a.U32(itemId); a.Blob(ArmorBlob(_store.Get(conn.AccountId), itemId));
                             await SendResult(conn, s, eid, AvatarDef.Res.BuySystemArmorResult, a);
                             Log.Info("kbe", $"<- reqBuySystemArmor(armorId={itemId}) -> result=200 granted{(added ? " +owned" : "")}");
                             break;
@@ -765,8 +772,8 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                             a.I32(ok); a.U32List(l1); a.U32List(l2); a.U32List(l3); a.U32List(l4);
                             // One SystemArmorExtraData blob per armor id, in l3 order: the client handler indexes
                             // blobs[i] for each armor (0x3D66B98), so an empty BLOB_LIST threw for any bundle with an
-                            // armor. An empty blob is an empty SystemArmorExtraData, as reqBuySystemArmor (alias 14) sends.
-                            a.BlobList(GroupArmorBlobs(l3));
+                            // armor. Each blob carries the armor's attributes, as reqBuySystemArmor (alias 14) does.
+                            a.BlobList(GroupArmorBlobs(_store.Get(conn.AccountId), l3));
                             // Persist before replying (as StoreCommonHandlers does): a relogin right after the reply
                             // must already see the grant. The four lists are the item ids granted, by category. The client handler
                             // (onBuySystemItemGroupResult) builds a WeaponExtraData from the first list and runs

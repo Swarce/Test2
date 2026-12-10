@@ -35,7 +35,6 @@ public sealed class RefusalTable : ICommonHandler
     [
         // §2.1 equip
         E("ActiveAndEquipCustomSkin", "needs a UGC copy of the skin (becomes a grant with UGC CopyShareFile)"),
-        E("ReforgeArmor", "no reforge property pool exists in the client", failureCode: 2),          // Code.PropsNotEnough
         // §2.2 weapons
         E("TryEventWeapon", NoEvent),
         E("GetEventWeaponDiscount", NoEvent),

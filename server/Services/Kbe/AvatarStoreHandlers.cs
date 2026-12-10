@@ -110,7 +110,9 @@ public sealed record StoreRow(
 /// <item>Echo rows: the client edits its own cache on 200, so the reply is 200 plus the request arguments. 105 and 107
 /// also persist ownership and mirror the client's debris deduction (props 13 / 14 / 17), 106 the equipped skin, 98 the weapon grade, 103/104 the inlay card per slot (and move it out of /
 /// back into the stored card bag), 74 the active mould. 70 (custom armor) answers a fresh ArmorProperty and stores the
-/// armor type; 108 (component exchange) converts stored components into stones / cores (-1 when short).</item>
+/// armor type; 108 (component exchange) converts stored components into stones / cores (-1 when short). 41 (save /
+/// discard a reforge) answers the system armor's attributes after the change; 42 / 43 mirror the attribute exchange and
+/// the card inlay on system armors (Online/Equip/ArmorReforge.cs).</item>
 /// <item>Fail-closed rows: an empty success would wipe client state, or there is no server data to give. They answer
 /// -1. In every one of them the client's CommonCtrl handler calls RequestServerResultCtrl::Exit before any result test
 /// (spinner closes) and the Avatar handler skips its 200 branch straight to fireOut (cache untouched).</item>
@@ -162,13 +164,13 @@ public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint gra
             StoreOutcome.GuildNameExists, (_, a) => ([N(GuildNameExistCode)], "no offline guilds (Guild_NameExist)")),
         new(41, "reqReplaceArmorReforge", "UINT32,UINT8,UINT8",              // avatar_table.txt:43
             49, "onReplaceArmorReforgeResult", "INT32,UINT32,UINT8,BLOB",    // avatar_table.txt:154
-            StoreOutcome.FailClosed, (_, a) => Fail("no server-side armor properties; an empty 200 would wipe them", a[0], a[1], Empty)),
+            StoreOutcome.Echo, ReplaceArmorReforge),
         new(42, "reqExchangeArmorProperties", "UINT32,UINT8,UINT32,UINT8,UINT8",          // avatar_table.txt:44
             32, "onExchangeArmorPropertiesResult", "INT32,UINT32,UINT8,UINT32,UINT8,UINT8", // avatar_table.txt:137
-            StoreOutcome.Echo, (_, a) => Echo(a)),
+            StoreOutcome.Echo, ExchangeArmorProperties),
         new(43, "reqArmorInlay", "UINT32,UINT8,UINT32,UINT8",                // avatar_table.txt:45
             8, "onArmorInlayResult", "INT32,UINT32,UINT8,UINT32,UINT8",      // avatar_table.txt:113
-            StoreOutcome.Echo, (_, a) => Echo(a)),
+            StoreOutcome.Echo, ArmorInlay),
         // 45: the -1 closes the spinner (CommonCtrl::OnSlotsResult runs RequestServerResultCtrl::Exit at 0x3F3460C), but the
         // Avatar layer hands a null RewardList on non-200 (onNewSlotsResult 0x3D699A4) and both branches after Exit then
         // dereference it (cbz x20 at 0x3F34614 / 0x3F346F0 -> NRE stub). Event::processOutEvents catches it, so a device log
@@ -442,6 +444,55 @@ public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint gra
     {
         var bag = acc.Online.Props.WeaponInlayCards;
         bag[cardId] = bag.GetValueOrDefault(cardId) + 1;
+    }
+
+    // ---- system-armor attributes (Online/Equip/ArmorReforge.cs) ---------------------------------------------------
+
+    /// <summary>41 reqReplaceArmorReforge(armorId, isSystem, replace): the reforge window's Save sends replace=1, leaving
+    /// without saving (OnClick_QuiteOKBtn) replace=0. On 200 Avatar::onReplaceArmorReforgeResult (0x3D675EC) parses the
+    /// BLOB as a SystemArmorExtraData (isSystem) and replaces the armor's cached attributes with it, so the reply carries
+    /// the armor's attributes after the save / discard, with no pending ones. Custom armors (isSystem 0) keep their
+    /// attributes in the UGC file: they fail closed (an empty 200 would parse as an empty ArmorProperty and wipe it).</summary>
+    private static (KbeVal[], string) ReplaceArmorReforge(StoreCtx c, KbeVal[] a)
+    {
+        uint id = a[0].U32; bool isSystem = a[1].U8 != 0, save = a[2].U8 != 0;
+        if (!isSystem) return Fail("custom armor attributes live in the UGC file", a[0], a[1], Empty);
+        byte[]? blob = null;
+        string note = "";
+        c.Store.MutateIf(c.AccountId, acc =>
+        {
+            var e = Online.Equip.ArmorReforge.Replace(acc, id, save);
+            if (e == null) return false;
+            blob = Online.Equip.ArmorReforge.ExtraData(e, withTemp: false);
+            note = Online.Equip.ArmorReforge.Describe(e.Properties);
+            return true;
+        });
+        if (blob == null) return Fail("unknown account or armor attribute store full", a[0], a[1], Empty);
+        return ([N(Ok), a[0], a[1], KbeVal.B(blob)], $"armor {id} {(save ? "saved" : "discarded")}: {note}");
+    }
+
+    /// <summary>42 reqExchangeArmorProperties(armorA, isSystemA, armorB, isSystemB, flag): on 200 the client swaps the
+    /// normal attributes of the two armors in its cache (specials stay; Online/Equip/ArmorReforge.Exchange). The echo is
+    /// unchanged; the swap is mirrored when both armors are system armors (custom ones live in UGC files).</summary>
+    private static (KbeVal[], string) ExchangeArmorProperties(StoreCtx c, KbeVal[] a)
+    {
+        uint idA = a[0].U32, idB = a[2].U32;
+        if (a[1].U8 == 0 || a[3].U8 == 0) return Echo(a, "echo (custom armor: not mirrored)");
+        bool done = false;
+        c.Store.MutateIf(c.AccountId, acc => done = Online.Equip.ArmorReforge.Exchange(acc, idA, idB));
+        return Echo(a, done ? $"echo, armors {idA} and {idB} swapped their attributes" : "echo (not mirrored: store full)");
+    }
+
+    /// <summary>43 reqArmorInlay(armorId, isSystem, cardId, flag): on 200 the client writes the card into the armor's
+    /// Special_1 attribute (Online/Equip/ArmorReforge.Inlay). The echo is unchanged; the attribute is mirrored for a
+    /// system armor.</summary>
+    private static (KbeVal[], string) ArmorInlay(StoreCtx c, KbeVal[] a)
+    {
+        uint id = a[0].U32, card = a[2].U32;
+        if (a[1].U8 == 0) return Echo(a, "echo (custom armor: not mirrored)");
+        bool done = false;
+        c.Store.MutateIf(c.AccountId, acc => done = Online.Equip.ArmorReforge.Inlay(acc, id, card) != null);
+        return Echo(a, done ? $"echo, card {card} inlaid in armor {id}" : "echo (not mirrored: store full)");
     }
 
     /// <summary>ArmorProperty.maxItemNum a newly activated custom armor gets (INFERRED; the client shows that many

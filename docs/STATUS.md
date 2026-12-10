@@ -1314,3 +1314,15 @@ since jumpTime is advanced first). Fix in libcnrboot: H_TICK calls stock RandomJ
 `t3: RandomJump skipped while mNetPlayerController is null` once); bot behaviour is otherwise unchanged. If Tier 3 is
 off (marker) or not installed, the word patch still runs unguarded, as before. Host self-test covers the guard.
 Expected; to be confirmed on a device.
+Armor reforge (same log): two `ArgumentOutOfRangeException at Game.View.ArmorReforgeWindow.OnLockBtnClick`. The list is
+the window's `lockItems`: InitLockState (0x4522100) sets canLockCount from the armor's non-special attributes (1/2/3 ->
+0/1/2) and leaves it 0 otherwise; the server sent every system armor an empty SystemArmorExtraData, so canLockCount stayed
+0 and a lock tap read `lockItems[0]` on the empty list. The pool does exist in the client: ArmorAttributeToolClass's
+static (PropertyType, WeaponType) -> (min, max) table (0x37BC388, 61 rows), and 445 of the 464 system_armor rows are
+rinseable with no fixed attributes. Now every system armor has three attributes from that table (initial ones derived
+from avatar id + armor id; changes stored per armor), sent at login (AvatarData 10), in the buy replies (aliases 14/15)
+and in armor rewards (Reward.extraData). ReforgeArmorRequest answers Success + systemArmor{properties, tempProperties}
+(lock indices kept, specials kept, free reforges counted under daily key 9); KBE 41 saves or discards and answers the
+resulting attributes; 42 (attribute exchange) and 43 (card inlay) are mirrored on system armors. Custom (UGC) armors are
+unchanged (attributes live in the UGC file; reforge refused with the empty response). Expected; to be confirmed on a
+device.

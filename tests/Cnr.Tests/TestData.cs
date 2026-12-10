@@ -101,6 +101,18 @@ public static class TestData
         return sb.ToString();
     }
 
+    /// <summary>AvatarData field 10 (systemArmors) entry of an untouched armor: {1 id, 2 SystemArmorExtraData with the
+    /// armor's initial attributes} (Online/Equip/ArmorReforge; its own tests pin the attribute draw).</summary>
+    public static string SystemArmorEntry(ulong avatarId, uint armorId)
+    {
+        var e = new Cnr.Services.Kbe.ProtoWriter();
+        e.VarintField(1, armorId);
+        e.LenField(2, Cnr.Services.Online.Equip.ArmorReforge.ExtraData(Cnr.Services.Online.Equip.ArmorReforge.Initial(avatarId, armorId)));
+        var w = new Cnr.Services.Kbe.ProtoWriter();
+        w.LenField(10, e.ToArray());
+        return Convert.ToHexString(w.ToArray()).ToLowerInvariant();
+    }
+
     public const string UgcSeed = "4204080112004204080212004204080312004204080712004204080912004204080c1200";
 
     public const string GameMetadataPath = "assets/bin/Data/Managed/Metadata/global-metadata.dat";

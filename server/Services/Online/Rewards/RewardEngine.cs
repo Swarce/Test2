@@ -110,7 +110,13 @@ public static class RewardEngine
                 case NickNameCard: a.NickNameCards = Sat(a.NickNameCards, n); break;
                 case GuildFund: if (o.Guild != null) o.Guild.Funds = SatI(o.Guild.Funds, n); break;
                 case GuildATP: if (o.Guild != null) o.Guild.Atp = SatI(o.Guild.Atp, n); break;
-                case Armor: AddId(a.SystemArmors, id); break;
+                case Armor:
+                    AddId(a.SystemArmors, id);
+                    // AddRewardsToUserData parses Reward.extraData as the armor's SystemArmorExtraData (0x33C3324): the
+                    // granted copy carries the armor's attributes so a rinseable armor has them in-session too
+                    // (Online/Equip/ArmorReforge).
+                    if (res.Granted[^1].ExtraData is not { Length: > 0 }) res.Granted[^1].ExtraData = Equip.ArmorReforge.ExtraDataFor(a, id);
+                    break;
                 case WeaponDebris: p.WeaponDebris = Sat(p.WeaponDebris, n); propsChanged.Add(WeaponDebris); break;
                 case ArmorDebris: p.ArmorDebris = Sat(p.ArmorDebris, n); propsChanged.Add(ArmorDebris); break;
                 case SkinDebris: p.SkinDebris = Sat(p.SkinDebris, n); propsChanged.Add(SkinDebris); break;

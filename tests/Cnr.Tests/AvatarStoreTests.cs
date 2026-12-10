@@ -65,7 +65,7 @@ public sealed class AvatarStoreTests
         (int, string, string, int, string, string, StoreOutcome)[] pins =
         [
             (10, "reqCreateGuild", "UNICODE,UNICODE", 24, "onCreateGuildResult", "INT32", StoreOutcome.GuildNameExists),
-            (41, "reqReplaceArmorReforge", "UINT32,UINT8,UINT8", 49, "onReplaceArmorReforgeResult", "INT32,UINT32,UINT8,BLOB", StoreOutcome.FailClosed),
+            (41, "reqReplaceArmorReforge", "UINT32,UINT8,UINT8", 49, "onReplaceArmorReforgeResult", "INT32,UINT32,UINT8,BLOB", StoreOutcome.Echo),
             (42, "reqExchangeArmorProperties", "UINT32,UINT8,UINT32,UINT8,UINT8", 32, "onExchangeArmorPropertiesResult", "INT32,UINT32,UINT8,UINT32,UINT8,UINT8", StoreOutcome.Echo),
             (43, "reqArmorInlay", "UINT32,UINT8,UINT32,UINT8", 8, "onArmorInlayResult", "INT32,UINT32,UINT8,UINT32,UINT8", StoreOutcome.Echo),
             (45, "reqNewSlots", "UINT8", 44, "onNewSlotsResult", "INT32,UINT8,BLOB,INT32,BLOB", StoreOutcome.FailClosed),
@@ -124,7 +124,7 @@ public sealed class AvatarStoreTests
 
     [Theory]
     [InlineData(10, "010000000a00020000006730020000006731", "fa010900010000001899ffffff")] // reqCreateGuild (table:26) -> onCreateGuildResult alias 24 (table:129) code -103
-    [InlineData(41, "010000002900d00700000101", "fa0112000100000031ffffffffd00700000100000000")] // reqReplaceArmorReforge (table:43) -> onReplaceArmorReforgeResult alias 49 (table:154) code -1
+    [InlineData(41, "010000002900d00700000101", "fa0128000100000031c8000000d007000001160000000a04080618020a060801100718050a06080110031801")] // reqReplaceArmorReforge (table:43; save) -> onReplaceArmorReforgeResult alias 49 (table:154) code 200 + SystemArmorExtraData{the initial attributes of armor 2000 for avatar 10000001: Power/All 2, ReloadTime/SubMachine 5, ReloadTime/Sniper 1}
     [InlineData(42, "010000002a00d007000001d20700000101", "fa0114000100000020c8000000d007000001d20700000101")] // reqExchangeArmorProperties (table:44) -> onExchangeArmorPropertiesResult alias 32 (table:137) code 200
     [InlineData(43, "010000002b00d007000001d207000001", "fa0113000100000008c8000000d007000001d207000001")] // reqArmorInlay (table:45) -> onArmorInlayResult alias 8 (table:113) code 200
     [InlineData(45, "010000002d0001", "fa011600010000002cffffffff01000000000000000000000000")] // reqNewSlots (table:47) -> onNewSlotsResult alias 44 (table:149) code -1

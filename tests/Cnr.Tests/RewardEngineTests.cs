@@ -68,7 +68,7 @@ public sealed class RewardEngineTests
         Assert.Equal([100u], a.SystemSkins);
         Assert.Equal("120164", TopField(a, 2));
         Assert.Equal([417u], a.SystemArmors);
-        Assert.Equal("520508a1031200", TopField(a, 10));
+        Assert.Equal(TestData.SystemArmorEntry(a.AvatarId, 417), TopField(a, 10));
         Assert.Equal("7202a804", TopField(a, 14));
         Assert.Equal("aa010145", TopField(a, 21));
         Assert.Equal("ba010103", TopField(a, 23));

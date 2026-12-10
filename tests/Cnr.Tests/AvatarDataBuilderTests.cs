@@ -53,10 +53,10 @@ public sealed class AvatarDataBuilderTests
     }
 
     [Fact]
-    public void System_armor_empty_value()
+    public void System_armor_carries_its_attributes()
     {
         var a = Acc(); a.SystemArmors.Add(5);
-        Assert.Equal("1a00320f080812001a009001019a01009a0100" + TestData.UgcSeed + "520408051200", Hex(AvatarDataBuilder.Build(a)));
+        Assert.Equal("1a00320f080812001a009001019a01009a0100" + TestData.UgcSeed + TestData.SystemArmorEntry(a.AvatarId, 5), Hex(AvatarDataBuilder.Build(a)));
     }
 
     [Fact]

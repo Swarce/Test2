@@ -241,12 +241,14 @@ public static class AvatarDataBuilder
         if (leftOut.Count > 0 && ugcBudget > 0)
             Cnr.Core.Log.Warn("login", $"ugcItems: properties of type(s) {string.Join(",", leftOut)} left out (over the {Online.Ugc.UgcCodec.LoginPropertyBudget} B login budget)");
 
-        // field 10: systemArmors map<uint32 armorId, SystemArmorExtraData{}> (empty value)
+        // field 10: systemArmors map<uint32 armorId, SystemArmorExtraData{properties, tempProperties, maxItemNum}>: the
+        // armor's attributes (initial or stored, Online/Equip/ArmorReforge). An empty value left a rinseable armor without
+        // attributes, and the reforge window's lock button then threw (ArmorReforge summary).
         foreach (var id in a.SystemArmors)
         {
             var entry = new ProtoWriter();
-            entry.VarintField(1, id);                 // key
-            entry.LenField(2, Array.Empty<byte>());   // empty value message (still present)
+            entry.VarintField(1, id);                                           // key
+            entry.LenField(2, Online.Equip.ArmorReforge.ExtraDataFor(a, id));   // value message
             w.LenField(FSystemArmors, entry.ToArray());
         }
 

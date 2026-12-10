@@ -41,7 +41,7 @@ public sealed class EquipHandlers : ICommonHandler
         "EquipDefenseModuleRequest", "UpgradeDefenseModuleRequest", "EquipArmorInlayCardRequest", "EquipSurvivalPropsRequest",
         "UnEquipSurvivalPropsRequest", "EquipHunterItemRequest", "EquipMonsterSkinRequest", "ModifyEquippedPlayerBadgeRequest",
         "ModifyEquippedMonsterBadgeRequest", "UpdateEquippedWeapons_2_Request", "EquipSystemWeaponPlateRequest",
-        "ActiveSystemMouldRequest", "UnlockNewEmotesRequest",
+        "ActiveSystemMouldRequest", "UnlockNewEmotesRequest", "ReforgeArmorRequest",
     ];
 
     public CommonReply? Handle(CommonCtx ctx, string kind, byte[] body)
@@ -71,6 +71,7 @@ public sealed class EquipHandlers : ICommonHandler
             "EquipSystemWeaponPlateRequest" => WeaponPlate(ctx, kind, f.U32(1), f.U32(2)),
             "ActiveSystemMouldRequest" => SystemMould(ctx, kind, f.U32(1)),
             "UnlockNewEmotesRequest" => UnlockEmotes(ctx, kind, f.Str(2)),
+            "ReforgeArmorRequest" => ReforgeArmor(ctx, kind, f),
             _ => null,
         };
     }
@@ -263,6 +264,40 @@ public sealed class EquipHandlers : ICommonHandler
             return true;
         });
         return ok ? Ok(kind, $"armor card {cardId} on armor type {armorType}") : Refuse(kind, $"armor card {cardId} not owned");
+    }
+
+    /// <summary>ReforgeArmorRequest{1 armorId, 2 isSystem, 3 isFree, 4 lockedItems (repeated int32, lock button indices),
+    /// 5 useProps} -> ReforgeArmorResponse{1 code (Success 1), 2 systemArmor SystemArmorExtraData, 3 customArmor}. The
+    /// global handler (NewUserDataPrefs .cctor b__137_158, 0x34159FC) runs UpdateSystemArmorCache(armorId, systemArmor)
+    /// on Success for a system armor and counts daily key 9 for a free reforge; the window then shows the new
+    /// tempProperties next to the current properties (<see cref="ArmorReforge"/>). The free reforge is counted the same
+    /// way here (the client's cap is CN-build only). Custom (UGC) armors keep their attributes in the UGC file, which
+    /// the server does not rewrite: they get the empty response (code Unknown, the window's failure message; code 2
+    /// would open the coin shop). Ownership is not checked (free armors are shown without being granted; the store is
+    /// bounded by <see cref="ArmorReforge.MaxStoredArmors"/>).</summary>
+    private static CommonReply ReforgeArmor(CommonCtx ctx, string kind, RequestFields f)
+    {
+        uint armorId = f.U32(1);
+        bool isSystem = f.Bool(2), isFree = f.Bool(3);
+        var locked = f.TryU32s(4);
+        if (locked == null) return Refuse(kind, "malformed lockedItems");
+        if (!isSystem) return Refuse(kind, $"custom armor {armorId}: attributes live in the UGC file");
+        if (armorId == 0) return Refuse(kind, "armor id 0");
+        byte[]? data = null;
+        string note = "";
+        ctx.Mutate(a =>
+        {
+            var e = ArmorReforge.Reforge(a, armorId, locked.ToHashSet());
+            if (e == null) return false;
+            if (isFree) a.Online.Daily.Add(DailyKeys.FreeReforge, 1, ctx.UnixNow);
+            data = ArmorReforge.ExtraData(e, withTemp: true);
+            note = $"{ArmorReforge.Describe(e.Properties)} -> {ArmorReforge.Describe(e.Temp)}";
+            return true;
+        });
+        if (data == null) return Refuse(kind, "armor attribute store full");
+        var w = CommonCodec.Ok();
+        w.LenField(2, data);
+        return Ok(kind, $"armor {armorId} locked [{string.Join(",", locked)}]{(isFree ? " free" : "")}: {note}", w.ToArray());
     }
 
     // ---- survival props ----------------------------------------------------------------------------------------

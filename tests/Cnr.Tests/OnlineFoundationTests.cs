@@ -218,7 +218,7 @@ public sealed class OnlineFoundationTests
     }
 
     [Fact]
-    public void Login_frame_stays_under_48_KB_on_a_fully_populated_account()
+    public void Login_frame_stays_under_56_KB_on_a_fully_populated_account()
     {
         var a = new LocalAccount { AvatarId = 10_000_001 };
         OnlineMigration.Run(a, DateTimeOffset.FromUnixTimeSeconds(T0), new OnlineSettings());
@@ -235,7 +235,9 @@ public sealed class OnlineFoundationTests
         var extra = LoginExtraDataBuilder.Build(a, (ulong)T0);
         var args = new KbeWriter(); args.U64(a.AvatarId); args.U64((ulong)T0); args.Blob(datas); args.Blob(extra);
         var frame = KbeMsg.RemoteMethodCall(KbeListener.AvatarEid, true, AvatarDef.Method_onConnectInitSuccessNew, args.ToArray());
-        Assert.True(frame.Length < 48 * 1024, $"login frame {frame.Length} B");
+        // 56 KB: each system armor carries its three attributes (about 26 B, Online/Equip/ArmorReforge); the game has
+        // fewer than 500 armors, and the frame limit is 64 KB.
+        Assert.True(frame.Length < 56 * 1024, $"login frame {frame.Length} B");
         Assert.True(frame.Length > 20_000, "the synthetic account should be large");
     }
 
@@ -284,7 +286,7 @@ public sealed class OnlineFoundationTests
     /// "envelope" = the CommonResponse.ErrorCode itself refuses.</summary>
     private static readonly Dictionary<string, string> Shapes = new()
     {
-        ["ActiveAndEquipCustomSkinRequest"] = "bool", ["ReforgeArmorRequest"] = "enum", ["TryEventWeaponRequest"] = "bool",
+        ["ActiveAndEquipCustomSkinRequest"] = "bool", ["TryEventWeaponRequest"] = "bool",
         ["GetEventWeaponDiscountRequest"] = "bool", ["TryMarketSpecialWeaponRequest"] = "bool", ["GetEventWeaponAfterEventRequest"] = "bool",
         ["SetSlotWeaponSSRequest"] = "enum", ["FreeTryWeaponByAdsRequest"] = "bool", ["BuyWeaponSkinRequest"] = "enum",
         ["ReceiveBattleSeasonProgressRewardsRequest"] = "bool", ["ReceiveBattleSeasonRankRewardsRequest"] = "bool",
@@ -337,7 +339,7 @@ public sealed class OnlineFoundationTests
         var r = table.Handle(ctx, "MondayGiftRequest", [])!;
         Assert.Equal("08011001" + "1a45" + "0a41" + Hex(Encoding.UTF8.GetBytes("type.googleapis.com/riovox.protocol.kbe.client.MondayGiftResponse")) + "1200",
             Hex(r.Envelope(1)));
-        Assert.Equal("0802", Hex(table.Handle(ctx, "ReforgeArmorRequest", [])!.Value));      // Code.PropsNotEnough
+        Assert.Null(table.Handle(ctx, "ReforgeArmorRequest", []));                            // answered by EquipHandlers
         Assert.Equal("0803", Hex(table.Handle(ctx, "SlotCandyTreasureBoxRequest", [])!.Value)); // Code.NotInEvent
         var m = table.Handle(ctx, "SetGuildBattleTeamMatchRequest", [])!;
         Assert.Equal(2, m.ErrorCode);
