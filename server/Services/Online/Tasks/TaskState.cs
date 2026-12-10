@@ -4,9 +4,11 @@ namespace Cnr.Services.Online.Tasks;
 public sealed class TaskState
 {
     public int AchievementPoint { get; set; }
-    /// <summary>taskId -> progress.</summary>
+    /// <summary>Permanent tasks: taskId -> progress (tasks whose progress is derived from the account are not stored).</summary>
     public Dictionary<uint, uint> Progress { get; set; } = new();
     public List<uint> Received { get; set; } = [];
-    /// <summary>Day stamp of the daily-task progress (daily tasks reset at DayStart).</summary>
+    /// <summary>Day stamp of the daily-task progress below (daily tasks reset at DayStart).</summary>
     public ulong DailyStamp { get; set; }
+    public Dictionary<uint, uint> DailyProgress { get; set; } = new();
+    public List<uint> DailyReceived { get; set; } = [];
 }

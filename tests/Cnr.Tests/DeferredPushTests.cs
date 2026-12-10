@@ -477,6 +477,8 @@ public sealed class DeferredPushTests
                 await SendCommon(s, 1, "CompetitionResultRequest", body);
                 Assert.Equal(AvatarDef.Method_onCommonResponse.ToString("x2"), AliasOf(await Next(s)));
                 Assert.Equal("fa011a00010000002a020000000d000000080110011805280230ac023801", await Next(s));
+                // The online match hooks (step 4: game battle counter and level speed-up key 4 changed), then the 79.
+                Assert.Equal(AvatarDef.Method_onServerNotifyList.ToString("x2"), AliasOf(await Next(s)));
                 Assert.Equal("fa011d00010000004f140000000a1222100a0e0a0c426174746c65536561736f6e", await Next(s));
                 // The resend gets its response only: the next frame after it answers the 117 sent behind it.
                 await SendCommon(s, 2, "CompetitionResultRequest", body);
@@ -488,8 +490,9 @@ public sealed class DeferredPushTests
                 Assert.Equal(AvatarDef.Method_onCommonResponse.ToString("x2"), AliasOf(await Next(s)));
                 // {total 2, win 1, killed 8, death 6, time 500, mvp 1} (python protobuf over all.fds: 080210011808280630f4033801).
                 Assert.Equal("fa011a00010000002a020000000d000000080210011808280630f4033801", await Next(s));
+                Assert.Equal(AvatarDef.Method_onServerNotifyList.ToString("x2"), AliasOf(await Next(s)));   // match hooks
                 Assert.Equal(AvatarDef.Method_onServerNotifyList.ToString("x2"), AliasOf(await Next(s)));
-                // AllMode (0) is recorded but has no mode entry: no alias 42, only the 79.
+                // AllMode (0) is recorded but has no mode entry: no alias 42, no counter (no hook push), only the 79.
                 await SendCommon(s, 4, "CompetitionResultRequest", ResultBody(0, true, 1, 0, 1_765_001_800, 60, false));
                 Assert.Equal(AvatarDef.Method_onCommonResponse.ToString("x2"), AliasOf(await Next(s)));
                 Assert.Equal(AvatarDef.Method_onServerNotifyList.ToString("x2"), AliasOf(await Next(s)));

@@ -39,6 +39,17 @@ public static class ResultCodec
         public uint Rating { get; init; }
         public bool IsAIBattle { get; init; }
         public bool IsMvp { get; init; }
+        /// <summary>CompetitionResult.weaponKillNum (13): WeaponType -> kills (battle-pass weapon-class tasks).</summary>
+        public IReadOnlyDictionary<uint, uint>? WeaponKills { get; init; }
+        /// <summary>CompetitionResult.isMatching (29): a "match-started" game (inferred meaning).</summary>
+        public bool IsMatching { get; init; }
+        /// <summary>CompetitionResult.completedPlayerRank (31): the placement (Battle Royale top-N tasks).</summary>
+        public uint CompletedPlayerRank { get; init; }
+        /// <summary>CompetitionResult.isCustomMap (2).</summary>
+        public bool IsCustomMap { get; init; }
+
+        /// <summary>Kills with weapons of <paramref name="weaponType"/> (0 when not reported).</summary>
+        public uint KillsWith(uint weaponType) => WeaponKills != null && WeaponKills.TryGetValue(weaponType, out var n) ? n : 0;
     }
 
     /// <summary>Map names longer than this (UTF-8 bytes) are cut, so a hostile body cannot bloat the save.</summary>
@@ -48,7 +59,8 @@ public static class ResultCodec
     /// Read CompetitionResultRequest{ result=1 CompetitionResult, isNew=2 bool } with CompetitionResult (all.fds,
     /// riovox.protocol.common.client): mode=1 GameMode, mapName=3, isWin=4, killedNum=5, headShotNum=6, assistNum=7,
     /// maxKillNum=8, deathNum=10, damageOutput=11, hurt=12, createTime=16 uint64, lastTime=17, rating=18 GameRatingTag,
-    /// isAIBattle=23, isMVP=24. Every count is clamped (see Clamp) so sums stay far from overflow. Returns null when
+    /// isAIBattle=23, isMVP=24, and for the battle-pass / achievement match hooks isCustomMap=2, weaponKillNum=13
+    /// map&lt;int32 WeaponType, uint32&gt;, isMatching=29, completedPlayerRank=31. Every count is clamped (see Clamp) so sums stay far from overflow. Returns null when
     /// the bytes are malformed; a missing body reads as a loss with no kills.
     /// </summary>
     public static MatchResult? ParseRequest(byte[]? body)
@@ -56,8 +68,9 @@ public static class ResultCodec
         if (body == null) return new MatchResult(false, 0, 0);
         try
         {
-            bool win = false, ai = false, mvp = false;
-            uint kills = 0, assists = 0, mode = 0, head = 0, maxKill = 0, deaths = 0, damage = 0, hurt = 0, last = 0, rating = 0;
+            bool win = false, ai = false, mvp = false, matching = false, custom = false;
+            uint kills = 0, assists = 0, mode = 0, head = 0, maxKill = 0, deaths = 0, damage = 0, hurt = 0, last = 0, rating = 0, rank = 0;
+            Dictionary<uint, uint>? weaponKills = null;
             ulong created = 0;
             string map = "";
             var pr = new ProtoReader(body);
@@ -69,10 +82,25 @@ public static class ResultCodec
                     while (r.ReadTag(out int rf, out int rw))
                     {
                         if (rw == 2 && rf == 3) map = KbeMsg.ClampUtf8(System.Text.Encoding.UTF8.GetString(r.Bytes()), MapNameMaxBytes);
+                        else if (rw == 2 && rf == 13)
+                        {
+                            // WeaponKillNumEntry{1 key int32, 2 value uint32}; at most 64 distinct keys are kept.
+                            uint key = 0, val = 0;
+                            var e = new ProtoReader(r.Bytes());
+                            while (e.ReadTag(out int ef, out int ew))
+                            {
+                                if (ef == 1 && ew == 0) key = (uint)e.Varint();
+                                else if (ef == 2 && ew == 0) val = Clamp(e.Varint());
+                                else e.Skip(ew);
+                            }
+                            weaponKills ??= new Dictionary<uint, uint>();
+                            if (weaponKills.Count < 64 || weaponKills.ContainsKey(key)) weaponKills[key] = val;
+                        }
                         else if (rw != 0) r.Skip(rw);
                         else switch (rf)
                         {
                             case 1: mode = Clamp(r.Varint(), 1_000); break;
+                            case 2: custom = r.Varint() != 0; break;
                             case 4: win = r.Varint() != 0; break;
                             case 5: kills = Clamp(r.Varint()); break;
                             case 6: head = Clamp(r.Varint()); break;
@@ -86,6 +114,8 @@ public static class ResultCodec
                             case 18: rating = Clamp(r.Varint(), 1_000); break;
                             case 23: ai = r.Varint() != 0; break;
                             case 24: mvp = r.Varint() != 0; break;
+                            case 29: matching = r.Varint() != 0; break;
+                            case 31: rank = Clamp(r.Varint(), 1_000); break;
                             default: r.Varint(); break;
                         }
                     }
@@ -96,6 +126,7 @@ public static class ResultCodec
             {
                 Mode = mode, MapName = map, HeadShots = head, MaxKill = maxKill, Deaths = deaths, Damage = damage,
                 Hurt = hurt, CreateTime = created, LastTime = last, Rating = rating, IsAIBattle = ai, IsMvp = mvp,
+                WeaponKills = weaponKills, IsMatching = matching, CompletedPlayerRank = rank, IsCustomMap = custom,
             };
         }
         catch (FormatException) { return null; }

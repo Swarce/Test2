@@ -29,6 +29,7 @@ public static class OnlineMigration
     [
         new Weapons.ModifierTopUpSeeder(),
         new Events.EventDailySeeder(),
+        new BattlePass.BattlePassSeeder(),
     ];
 
     /// <summary>Migrate <paramref name="a"/>; true when anything changed (the caller saves).</summary>

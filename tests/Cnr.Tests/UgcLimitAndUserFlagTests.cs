@@ -120,7 +120,7 @@ public sealed class UgcLimitAndUserFlagTests
         h.ExtendUgcItemLimit(acc.AccountId, 2, Ugc(9));
         var again = new AccountStore(dir, new SystemClock()).Get(acc.AccountId)!;
         Assert.Equal(10u, again.UgcLimits[1]);
-        Assert.Equal(TestData.MigratedProps + "320f080812001a009001019a01009a0100" + "420608011202080a42040802120042040803120042040807120042060809120208144204080c1200",
+        Assert.Equal(TestData.MigratedHead + "320f080812001a009001019a01009a0100" + "420608011202080a42040802120042040803120042040807120042060809120208144204080c1200",
             Hex(AvatarDataBuilder.Build(again)));                                // R1c
         // The snapshot is deep.
         var snap = again.Snapshot(); snap.UgcLimits[1] = 99;
@@ -425,7 +425,7 @@ public sealed class UgcLimitAndUserFlagTests
         using (c3)
         {
             Assert.Equal((ulong)(T0 + 7 * 86400), now3);
-            Assert.Equal(Wire("2a061a04080a1002" + TestData.EventsExtra((ulong)(T0 + 7 * 86400), 1000 + 500)), wire3);
+            Assert.Equal(Wire("2a061a04080a1002" + TestData.EventsExtra((ulong)(T0 + 7 * 86400), 1000 + 500, epoch: (ulong)((T0 + 259_200) / 604_800 * 604_800 - 259_200), loginDays: 2)), wire3);
         }
     }
 

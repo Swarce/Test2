@@ -41,6 +41,7 @@ public static class OnlineContributors
         new Equip.OwnershipSeedContributor(),
         new Weapons.WeaponContributor(),
         new Single.SingleModeContributor(),
+        new BattlePass.GrowthFundContributor(),
     ];
 
     /// <summary>LoginExtraData contributors.</summary>
@@ -49,6 +50,7 @@ public static class OnlineContributors
         new Benefit.BenefitLoginContributor(),
         new Events.SpecialOfferLoginContributor(),
         new Events.EventLoginContributor(),
+        new BattlePass.BattlePassLoginContributor(),
     ];
 }
 

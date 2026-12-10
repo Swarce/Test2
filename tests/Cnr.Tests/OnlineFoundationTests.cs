@@ -200,7 +200,7 @@ public sealed class OnlineFoundationTests
         var ctx = LoginContext.Default((ulong)T0);
         byte[] full = AvatarDataBuilder.Build(acc, _ => (1, 1), ctx), baseBytes = AvatarDataBuilder.BuildBase(acc, _ => (1, 1));
         var expected = string.Concat(FieldChunks.Split(baseBytes).Items.Select(c =>
-            c.Field == 3 ? TestData.MigratedProps : c.Field == 6 ? WithPlans(c.Raw) : Hex(c.Raw)));
+            c.Field == 3 ? TestData.MigratedHead : c.Field == 6 ? WithPlans(c.Raw) : Hex(c.Raw)));
         Assert.Equal(expected, Hex(full));
         Assert.Equal(Hex(LoginExtraDataBuilder.BuildClientRecord(acc, (ulong)T0)) + TestData.EventsExtra((ulong)T0), Hex(LoginExtraDataBuilder.Build(acc, ctx)));
         // An account that was never migrated (new LocalAccount) keeps the base bytes except the two armor-plan fields.

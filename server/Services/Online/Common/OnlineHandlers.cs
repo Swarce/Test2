@@ -17,6 +17,8 @@ public static class OnlineHandlers
         new Events.ChestHandlers(),
         new Events.CouponHandlers(),
         new Events.EventHandlers(),
+        new BattlePass.BattlePassHandlers(),
+        new Tasks.TaskHandlers(),
     ];
 
     /// <summary>Avatar base-method handlers (Base::onRemoteMethodCall 301), by utype.</summary>
@@ -40,5 +42,7 @@ public static class OnlineHandlers
     public static readonly List<IMatchHook> MatchHooks =
     [
         new Events.SpecialBossMatchHook(),
+        new BattlePass.BattlePassMatchHook(),
+        new Tasks.TaskMatchHook(),
     ];
 }

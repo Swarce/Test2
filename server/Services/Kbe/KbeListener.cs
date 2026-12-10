@@ -266,8 +266,8 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
         catch (FormatException) { Log.Warn("kbe", "<- reqCommonRequest malformed; ignored"); return; }
 
         // The online wave first (CommonRegistry: feature handlers, then the refusal table for dead kinds), so a feature
-        // step can take over a kind answered below (TryReceiveBattlePassExtraRewards, ...) by
-        // registering it (TryAddWeaponRelationRequest is answered by Online/Weapons). CompetitionResultRequest stays here (its
+        // step can take over a kind answered below by registering it (TryAddWeaponRelationRequest is answered by
+        // Online/Weapons, TryReceiveBattlePassExtraRewardsRequest by Online/BattlePass). CompetitionResultRequest stays here (its
         // match hooks are the extension point).
         if (method != "CompetitionResultRequest" && _online.Common.Handles(method))
         {
@@ -348,13 +348,6 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                 // else code=2 NotPermitted; see AvatarProfileHandlers.ExtendUgcItemLimit.
                 await SendCommonResponse(conn, s, eid, callId, AvatarProfileCodec.ExtendUgcItemLimitResponseType,
                     _profile.ExtendUgcItemLimit(conn.AccountId, callId, anyValue));
-                break;
-            case "TryReceiveBattlePassExtraRewardsRequest":
-                // The result screen asks for battle-pass exp in some modes (17/18/20 and 9) behind a modal spinner.
-                // An empty TryReceiveBattlePassExtraRewardsResponse (isSuccess=false) makes the client close the
-                // spinner and hand 0 exp to its callback; there is no battle pass offline.
-                await SendCommonResponse(conn, s, eid, callId, ResultCodec.BattlePassExpResponseType, Array.Empty<byte>());
-                Log.Info("kbe", "<- TryReceiveBattlePassExtraRewardsRequest -> Success (isSuccess=false, no battle pass offline)");
                 break;
             case var m when StoreCommonHandlers.Handles(m):
             {

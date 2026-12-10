@@ -65,21 +65,37 @@ public static class TestData
     public const string ArmorPlans = "9001019a01009a0100";
     public const string MigratedProps = "1a83019002c0843d9a0204080110639a0204080210639a0204080310639a0204080410639a0204080510639a0204080610639a0204080710639a0204080810639a0204080910639a0204080a10639a0204080b10639a0204080c10639a0204080d10639a0204080e10639a0204080f10639a0204081010639a0204081110639a020408121063";
     /// <summary>
-    /// LoginExtraData fields the events group (step 3) adds to every login of a migrated account while the events are
-    /// on, for an account that never touched an event: 18 specialBossStorage{1 "Halloween26Limited", 6 recordDay =
-    /// DayStart(now)}, 22 lightEventRecord{1 "Halloween26Limited", 7 firstItems = the starting 1000 pumpkins} and 24
-    /// rechargeEventRecord{1 "Recharge26"}. Literal bytes, only the day varint is computed.
+    /// LoginExtraData fields added to every login of a migrated account while the events are on, for an account that
+    /// never touched an event: 16 gameBattleCounter{1 id = the window start} and 26 levelSpeedUpRecords (keys 1..4; key 1
+    /// = the daily-login counter stamped with the login day) of step 4, and the step-3 fields 18 specialBossStorage{1
+    /// "Halloween26Limited", 6 recordDay = DayStart(now)}, 22 lightEventRecord{1 "Halloween26Limited", 7 firstItems =
+    /// the starting 1000 pumpkins} and 24 rechargeEventRecord{1 "Recharge26"}. Literal bytes, only the varints are
+    /// computed. <paramref name="epoch"/> is the account's FeatureEpoch (default: the week of <paramref name="now"/>),
+    /// <paramref name="loginDays"/> the days counted for level speed-up key 1.
     /// </summary>
-    public static string EventsExtra(ulong now, uint pumpkins = 1000)
+    public static string EventsExtra(ulong now, uint pumpkins = 1000, ulong epoch = 0, uint loginDays = 1)
     {
         const string name = "0a1248616c6c6f7765656e32364c696d69746564";                 // 1: "Halloween26Limited"
-        string day = Varint(now / 86400 * 86400);
+        ulong dayStart = now / 86400 * 86400;
+        string day = Varint(dayStart);
+        if (epoch == 0) epoch = (now + 259_200) / 604_800 * 604_800 - 259_200;
+        string counter = "08" + Varint(epoch);
         string boss = name + "30" + day;
         string light = name + (pumpkins == 0 ? "" : "38" + Varint(pumpkins));
         const string recharge = "0a0a5265636861726765323" + "6";                         // 1: "Recharge26"
-        return "9201" + Varint((ulong)boss.Length / 2) + boss + "b201" + Varint((ulong)light.Length / 2) + light
-             + "c201" + Varint((ulong)recharge.Length / 2) + recharge;
+        string login = "08" + day + "10" + Varint(loginDays);
+        string elite = "d201" + Varint((ulong)(4 + login.Length / 2)) + "0801" + "12" + Varint((ulong)login.Length / 2) + login
+                     + "d2010408021200" + "d2010408031200" + "d2010408041200";
+        return "8201" + Varint((ulong)counter.Length / 2) + counter
+             + "9201" + Varint((ulong)boss.Length / 2) + boss + "b201" + Varint((ulong)light.Length / 2) + light
+             + "c201" + Varint((ulong)recharge.Length / 2) + recharge + elite;
     }
+
+    /// <summary>AvatarData 4 records[32] = 1 (the growth fund, step 4): added at every login of a migrated account while
+    /// the premium pass is on.</summary>
+    public const string GrowthFundRecord = "220408201001";
+    /// <summary>The AvatarData fields 3 and 4 of a migrated account that never earned anything.</summary>
+    public const string MigratedHead = MigratedProps + GrowthFundRecord;
 
     /// <summary>A protobuf varint as lowercase hex.</summary>
     public static string Varint(ulong v)

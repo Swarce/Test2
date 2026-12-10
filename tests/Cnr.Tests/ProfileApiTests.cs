@@ -382,7 +382,7 @@ public sealed class ProfileApiTests
         var res = h.GetAvatarsAllData(Call("social", "GetAvatarsAllData", Msg(w => w.LenField(1, [0x81, 0xad, 0xe2, 0x04]))));
         Assert.Equal("riovox.protocol.social.client.GetAvatarsAllDataResponse", res.ResponseType);
         // AvatarsAllData entry {1 avatarId, 2 {1 info, 2 data}}; lengths computed (the data grows with the always-on fields).
-        string data = TestData.MigratedProps + "320f080812001a00" + TestData.ArmorPlans + TestData.UgcSeed;
+        string data = TestData.MigratedHead + "320f080812001a00" + TestData.ArmorPlans + TestData.UgcSeed;
         string entry = "0881ade204" + LenHex(2, "0a10" + Info + LenHex(2, data));
         Assert.Equal(LenHex(1, entry), Hex(res.Response));
         // A bot / other id: no entry (the profile window then does not open — safe).
@@ -413,7 +413,7 @@ public sealed class ProfileApiTests
         r.OptVarint(1, m.Mode); r.OptString(3, m.MapName); r.OptBool(4, m.IsWin); r.OptVarint(5, m.Kills);
         r.OptVarint(6, m.HeadShots); r.OptVarint(7, m.Assists); r.OptVarint(8, m.MaxKill); r.OptVarint(9, 4);
         r.OptVarint(10, m.Deaths); r.OptVarint(11, m.Damage); r.OptVarint(12, m.Hurt);
-        r.LenField(13, Msg(e => { e.VarintField(1, 3); e.VarintField(2, 1); }));   // a map entry we skip
+        r.LenField(13, Msg(e => { e.VarintField(1, 3); e.VarintField(2, 1); }));   // weaponKillNum {Sniper: 1}
         r.OptVarint(16, m.CreateTime); r.OptVarint(17, m.LastTime); r.OptVarint(18, m.Rating);
         r.OptBool(23, m.IsAIBattle); r.OptBool(24, m.IsMvp);
     })));
@@ -422,8 +422,9 @@ public sealed class ProfileApiTests
     public void Result_request_keeps_the_history_fields()
     {
         var parsed = ResultCodec.ParseRequest(ResultRequest(M1));
-        Assert.Equal(M1, parsed);
-        Assert.Equal(M2, ResultCodec.ParseRequest(ResultRequest(M2)));
+        Assert.Equal(M1, parsed!.Value with { WeaponKills = null });
+        Assert.Equal(1u, parsed.Value.KillsWith(3));                          // weaponKillNum is kept (battle-pass tasks)
+        Assert.Equal(M2, ResultCodec.ParseRequest(ResultRequest(M2))!.Value with { WeaponKills = null });
         // Hostile values are clamped; a long map name is cut on a code point.
         var big = ResultCodec.ParseRequest(Msg(w => w.LenField(1, Msg(r =>
         {
@@ -477,7 +478,7 @@ public sealed class ProfileApiTests
     public void AvatarData_achievements_field_5_per_mode()
     {
         var (store, acc, _, _, _) = Setup();
-        Assert.Equal(TestData.MigratedProps + "320f080812001a009001019a01009a0100" + TestData.UgcSeed, Hex(AvatarDataBuilder.Build(store.Get(acc.AccountId)!, _ => (1, 1)))); // no field 5 yet
+        Assert.Equal(TestData.MigratedHead + "320f080812001a009001019a01009a0100" + TestData.UgcSeed, Hex(AvatarDataBuilder.Build(store.Get(acc.AccountId)!, _ => (1, 1)))); // no field 5 yet
         TwoMatches(store, acc);
         var w = new ProtoWriter();
         AvatarProfileCodec.WriteAchievements(w, MatchHistory.ByMode(store.Get(acc.AccountId)!.MatchHistory));
@@ -485,7 +486,7 @@ public sealed class ProfileApiTests
         Assert.Equal("2a220a110802120d080110011805280230ac0238010a0d0808120908011802280230f001", Hex(w.ToArray()));
         // In the login blob it sits between records (4) and equippeds (6).
         var data = Hex(AvatarDataBuilder.Build(store.Get(acc.AccountId)!, _ => (1, 1)));
-        Assert.Equal(TestData.MigratedProps + "2a220a110802120d080110011805280230ac0238010a0d0808120908011802280230f001320f080812001a009001019a01009a0100" + TestData.UgcSeed, data);
+        Assert.Equal(TestData.MigratedHead + "2a220a110802120d080110011805280230ac0238010a0d0808120908011802280230f001320f080812001a009001019a01009a0100" + TestData.UgcSeed, data);
     }
 
     [Fact]
@@ -617,8 +618,10 @@ public sealed class ProfileApiTests
             Assert.Equal(AvatarDef.Method_onCommonResponse, await NextAlias());        // each one is answered first
             if (call == 1)
             {
-                // Only the newly recorded match: the mode's totals (alias 42, R-2), then the BattleSeason removal (alias 79, R-6).
+                // Only the newly recorded match: the mode's totals (alias 42, R-2), the online match hooks (alias 79: game
+                // battle counter / level speed-up), then the BattleSeason removal (alias 79, R-6).
                 Assert.Equal(AvatarDef.Method_onModeAchievementUpdate, await NextAlias());
+                Assert.Equal(AvatarDef.Method_onServerNotifyList, await NextAlias());
                 Assert.Equal(AvatarDef.Method_onServerNotifyList, await NextAlias());
             }
         }

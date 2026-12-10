@@ -44,8 +44,10 @@ public static class LoginPushPlan
     /// <summary>Feature login sources. Each feature step appends ONE line here.</summary>
     public static readonly List<ILoginPushSource> Sources =
     [
+        new BattlePass.BattlePassLoginSource(),
         new Events.EventVipNoticeSource(),
         new Events.RechargeConfigSource(),
+        new Tasks.TaskLoginSource(),
     ];
 
     public static List<KbePush> Build(LocalAccount a, LoginContext ctx) => Build(a, ctx, Sources);
