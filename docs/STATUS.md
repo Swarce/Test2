@@ -1258,7 +1258,7 @@ Ghost {33}, FFA/ArmRace none (spawns on several islands → 33); one map per app
 Breadcrumbs: `mapsel: nav marker ok …`, `mapsel: mode=… pool=… pick=…`, `mapsel: LoadNavMeshScenes map=… nav=yes`.
 Kill switch: files/cnr_no_mapsel (restart the app). Device order: first team match after a fresh start (random pick).
 
-**embONL1 (in progress: reviews pending) — the online/avatar system offline; expected; to be confirmed on a device.**
+**embONL1 — the online/avatar system offline; expected; to be confirmed on a device.**
 Design docs/design/online-full.md. Server only (the loader is unchanged); no APK built yet. Seven steps on
 `wip/embedded-server`: foundation (persisted `OnlineState` with migration, CommonRequest and KBE base-method
 registries, refusal table, reward engine, periods, alias 26 / alias 79 builders with one ServerSwitches owner, login
@@ -1272,4 +1272,12 @@ explicit listener cases); a handler that throws or declines still answers with a
 never drops the connection; `OnlineEndToEndTests` runs login, one happy path per feature group through the real
 KbeListener and FrontendService, a relogin and the login blobs. Tests 596 / 573 pass / 23 skip without `CNR_XAPK`;
 `scripts/build.sh test` green and the linux-x64 NativeAOT publish of hosts/embedded compiles without warnings. Two
-reviews pending, then the device build. Device checklist: online-full.md §8.
+reviews done in two rounds. Round 1 (correctness/wire, behaviour/risk, then a design-coverage critic): 6 findings and 3
+P1 gaps fixed (UGC property cap, benefit pushes, single-mode saves, KBE 105/107 debris, exact PurchaseWithCoupon
+product names, config read from every package APK with a start-up summary and an armor-type fallback). Round 2
+(regression-focused, two refuters per finding): KBE 48 skin flag was inverted (the wire byte is isSystem); the guild-init
+release (alias 29) is again sent first and on its own, and every login feature, contributor and seeder is isolated so
+one failure only skips that feature; a whole-frame budget trims onConnectInitSuccessNew under 65,535 bytes; non-finite
+floats can no longer stop saves. Tests 622 / 599 pass / 23 skip without `CNR_XAPK`.
+Build: config split `cnr-b01embONL1-config.arm64_v8a.apk` (libcnrsrv 4992f9a9…, libcnrboot unchanged 2a41f00a…) with
+the unchanged embNAV1 base APK. Device checklist: online-full.md §8.
