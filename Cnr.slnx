@@ -21,6 +21,9 @@
     <Project Path="tools/navgen/Cnr.NavGen/Cnr.NavGen.csproj" />
     <Project Path="tools/navgen/Cnr.NavGen.Cli/Cnr.NavGen.Cli.csproj" />
   </Folder>
+  <Folder Name="/tools/workshop-archive/">
+    <Project Path="tools/workshop-archive/Cnr.WorkshopArchive/Cnr.WorkshopArchive.csproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Cnr.Tests/Cnr.Tests.csproj" />
   </Folder>

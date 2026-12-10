@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- PC-only, one-time, read-only archive tool for the official workshop (docs/workshop-archive.md). This is the only
+       project in the repo with outbound network code; no server project may reference it (a test checks that). It
+       reuses the server's protobuf ProtoReader / ProtoWriter through the Cnr.Services reference and nothing else from
+       it (an IL reference scan in tests/Cnr.Tests/Workshop checks that too). Its outputs (probe-decision.json, the
+       work dir) are the player's files and are never committed. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>cnr-workshop-archive</AssemblyName>
+    <RootNamespace>Cnr.WorkshopArchive</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../server/Services/Cnr.Services.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Cnr.Tests" />
+  </ItemGroup>
+</Project>

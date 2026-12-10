@@ -19,6 +19,10 @@ deliver/
 # Local server data (saves, logs)
 cnr-data/
 
+# Workshop archive tool: the player's work dir and archive packs (official answers, other players' creations)
+workshop-work/
+*.cnrws
+
 # Game files: never commit any of these (see docs/BRIEF.md ground rules)
 *.apk
 *.xapk

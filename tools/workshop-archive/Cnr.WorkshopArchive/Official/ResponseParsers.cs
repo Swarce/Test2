@@ -1,0 +1,166 @@
+using System.Text;
+
+namespace Cnr.WorkshopArchive.Official;
+
+/// <summary>APIResponse{1 errorCode, 2 content Any} (V, all.fds).</summary>
+public sealed record ApiAnswer(int ErrorCode, string TypeUrl, byte[] Value)
+{
+    public const int Success = 1, ServerError = 2, MethodNotFound = 3, PermissionDenied = 4, InvalidParameter = 5,
+        NetworkError = 6, ServiceNotFound = 7;
+
+    public static string CodeName(int c) => c switch
+    {
+        0 => "Unknown", 1 => "Success", 2 => "ServerError", 3 => "MethodNotFound", 4 => "PermissionDenied",
+        5 => "InvalidParameter", 6 => "NetworkError", 7 => "ServiceNotFound", _ => "code " + c,
+    };
+}
+
+/// <summary>One ShareFileData as served: the raw sub-message bytes (kept unchanged) plus the parsed keys.</summary>
+public sealed record ShareItem(ulong Id, int Type, int SubType, string PreviewMd5, ulong CreatorId,
+    IReadOnlyList<uint> SystemTags, IReadOnlyList<int> FieldNumbers, byte[] Raw);
+
+/// <summary>One ShadowFileData as served.</summary>
+public sealed record ShadowItem(ulong Id, int Type, string PreviewMd5, byte[] Raw);
+
+/// <summary>A decoded share list page (A1, A2, A3, A6).</summary>
+public sealed record ShareListPage(int NextCursorId, IReadOnlyList<ShareItem> Files);
+
+/// <summary>
+/// Parses official answers and is the ONLY writer of <see cref="OfficialEvidence"/> (design §5.2 provenance). It
+/// accepts only <see cref="OfficialResponse"/>s, which only <see cref="GatedTransport"/> creates.
+/// </summary>
+public static class ResponseParsers
+{
+    /// <summary>APIResponse; throws <see cref="FormatException"/> when the body is not one.</summary>
+    public static ApiAnswer ParseApiResponse(byte[] body)
+    {
+        if (body.Length == 0) throw new FormatException("empty body");
+        int code = 0; string typeUrl = ""; byte[] value = [];
+        foreach (var f in StrictProto.ReadLenient(body))
+        {
+            if (f.Number == 1 && f.Wire == 0) code = (int)f.Varint;
+            else if (f.Number == 2 && f.Wire == 2)
+            {
+                foreach (var a in StrictProto.ReadLenient(f.Bytes!))
+                {
+                    if (a.Number == 1 && a.Wire == 2) typeUrl = new UTF8Encoding(false, true).GetString(a.Bytes!);
+                    else if (a.Number == 2 && a.Wire == 2) value = a.Bytes!;
+                }
+            }
+        }
+        return new ApiAnswer(code, typeUrl, value);
+    }
+
+    /// <summary>The errorCode of a legacy ugc.client.WebResponse (only to recognise TOKEN_INVALID), or null.</summary>
+    public static int? UgcWebResponseCode(ApiAnswer a)
+    {
+        if (a.TypeUrl != Endpoints.UgcWebResponseTypeUrl) return null;
+        try
+        {
+            return (int)StrictProto.ReadLenient(a.Value).Where(f => f.Number == 1 && f.Wire == 0).Select(f => f.Varint).LastOrDefault();
+        }
+        catch (FormatException) { return null; }
+    }
+
+    /// <summary>Decode a share list answer (GetShareFileRank / GetShareFileBySystemTags: {1 nextCursorId, 2 files};
+    /// GetRecommends / GetShareFile: {1 files}) and record its ids, tags, subTypes, creators and next position.</summary>
+    public static ShareListPage ShareList(OfficialEvidence ev, OfficialResponse resp, ApiAnswer answer)
+    {
+        var shape = resp.Shape ?? throw new ArgumentException("not an /api answer");
+        if (answer.TypeUrl != Endpoints.ResponseTypeUrl(shape.Method)) throw new FormatException("unexpected type_url " + answer.TypeUrl);
+        bool cursorList = shape.Method is ApiMethod.GetShareFileRank or ApiMethod.GetShareFileBySystemTags;
+        bool shareList = cursorList || shape.Method is ApiMethod.GetRecommends or ApiMethod.GetShareFile;
+        if (!shareList) throw new ArgumentException($"{shape.Method} is not a share list");
+        int filesField = cursorList ? 2 : 1;
+
+        int next = 0;
+        var items = new List<ShareItem>();
+        foreach (var f in StrictProto.ReadLenient(answer.Value))
+        {
+            if (cursorList && f.Number == 1 && f.Wire == 0) StrictProto.TryInt32(f.Varint, out next);
+            else if (f.Number == filesField && f.Wire == 2) items.Add(ParseShare(f.Bytes!));
+        }
+
+        foreach (var it in items)
+        {
+            if (it.Id == 0 || it.Type is < 1 or > 12) continue;
+            var t = (UserFileType)it.Type;
+            ev.AddShare(it.Id, t);
+            ev.AddSubType(t, it.SubType);
+            foreach (var tag in it.SystemTags) ev.AddTag(t, tag);
+            ev.AddAvatar(it.CreatorId);
+        }
+        RecordPosition(ev, shape, next, items.Count);
+        return new ShareListPage(next, items);
+    }
+
+    /// <summary>Decode a shadow list answer (GetSystemRecommends / GetShadowRank: {1 files}).</summary>
+    public static IReadOnlyList<ShadowItem> ShadowList(OfficialEvidence ev, OfficialResponse resp, ApiAnswer answer)
+    {
+        var shape = resp.Shape ?? throw new ArgumentException("not an /api answer");
+        if (shape.Method is not (ApiMethod.GetSystemRecommends or ApiMethod.GetShadowRank)) throw new ArgumentException($"{shape.Method} is not a shadow list");
+        if (answer.TypeUrl != Endpoints.ResponseTypeUrl(shape.Method)) throw new FormatException("unexpected type_url " + answer.TypeUrl);
+        var items = new List<ShadowItem>();
+        foreach (var f in StrictProto.ReadLenient(answer.Value).Where(f => f.Number == 1 && f.Wire == 2))
+        {
+            var fs = StrictProto.ReadLenient(f.Bytes!);
+            ulong id = V(fs, 1); int type = (int)V(fs, 2);
+            items.Add(new ShadowItem(id, type, S(fs, 8), f.Bytes!));
+            if (id != 0 && type is >= 1 and <= 12) ev.AddShadow(id, (UserFileType)type);
+        }
+        RecordPosition(ev, shape, 0, items.Count);
+        return items;
+    }
+
+    /// <summary>Decode GetUserInfoByIds ({1 infos rep UserInfoData}) and record the avatar ids.</summary>
+    public static IReadOnlyList<ulong> UserInfos(OfficialEvidence ev, OfficialResponse resp, ApiAnswer answer)
+    {
+        var shape = resp.Shape ?? throw new ArgumentException("not an /api answer");
+        if (shape.Method != ApiMethod.GetUserInfoByIds || answer.TypeUrl != Endpoints.ResponseTypeUrl(shape.Method))
+            throw new FormatException("unexpected answer");
+        var ids = new List<ulong>();
+        foreach (var f in StrictProto.ReadLenient(answer.Value).Where(f => f.Number == 1 && f.Wire == 2))
+        {
+            ulong id = AvatarId(StrictProto.ReadLenient(f.Bytes!));
+            ids.Add(id);
+            ev.AddAvatar(id);
+        }
+        return ids;
+    }
+
+    private static void RecordPosition(OfficialEvidence ev, QueryShape shape, int nextCursor, int itemCount)
+    {
+        if (shape.ListKey == null) return;
+        if (shape.PositionKind == PositionKind.Cursor) ev.AddPosition(shape.ListKey, nextCursor);
+        else if (shape.PositionKind == PositionKind.Start && itemCount >= shape.Count) ev.AddPosition(shape.ListKey, shape.Position + shape.Count);
+    }
+
+    internal static ShareItem ParseShare(byte[] raw)
+    {
+        var fs = StrictProto.ReadLenient(raw);
+        ulong creator = 0;
+        var creatorBytes = fs.Where(f => f.Number == 2 && f.Wire == 2).Select(f => f.Bytes!).LastOrDefault();
+        if (creatorBytes != null) creator = AvatarId(StrictProto.ReadLenient(creatorBytes));
+        var tags = new List<uint>();
+        var extra = fs.Where(f => f.Number == 28 && f.Wire == 2).Select(f => f.Bytes!).LastOrDefault();
+        if (extra != null) tags.AddRange(StrictProto.Varints(StrictProto.ReadLenient(extra), 1).Select(v => (uint)v));
+        StrictProto.TryInt32(V(fs, 7), out int subType);
+        return new ShareItem(V(fs, 1), (int)V(fs, 6), subType, S(fs, 13), creator, tags,
+            fs.Select(f => f.Number).Distinct().Order().ToList(), raw);
+    }
+
+    /// <summary>UserInfoData{9 details AvatarInfo{1 id}}.</summary>
+    private static ulong AvatarId(List<Field> userInfo)
+    {
+        var d = userInfo.Where(f => f.Number == 9 && f.Wire == 2).Select(f => f.Bytes!).LastOrDefault();
+        return d == null ? 0 : V(StrictProto.ReadLenient(d), 1);
+    }
+
+    private static ulong V(List<Field> fs, int n) => fs.Where(f => f.Number == n && f.Wire == 0).Select(f => f.Varint).LastOrDefault();
+
+    private static string S(List<Field> fs, int n)
+    {
+        var b = fs.Where(f => f.Number == n && f.Wire == 2).Select(f => f.Bytes!).LastOrDefault();
+        return b == null ? "" : Encoding.UTF8.GetString(b);
+    }
+}

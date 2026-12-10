@@ -23,7 +23,10 @@ usage: scripts/build.sh <command>
   navgen      dev CLI of the bot navmesh generator: navgen report|assets|tiles [options] (needs CNR_XAPK;
               writes only under build/nav; see docs/design/navmesh.md)
   content     copy build/research/endpoints.json next to the server
-  publish     self-contained cnr-server and cnr-patch for linux-x64, win-x64, osx-arm64 in build/publish
+  workshop-archive probe [--dry-run] [options]
+              step 1 of the read-only official workshop archive (docs/workshop-archive.md): one router check
+              and one list page with no login and no token; writes workshop-work/probe-decision.json
+  publish     self-contained cnr-server, cnr-patch and cnr-workshop-archive for linux-x64, win-x64, osx-arm64 in build/publish
   all         build + test
 USAGE
 }
@@ -109,9 +112,14 @@ navgen() {
   dotnet "tools/navgen/Cnr.NavGen.Cli/bin/$CONFIG/net10.0/cnr-navgen.dll" "$@"
 }
 
+workshop_archive() {
+  dotnet build tools/workshop-archive/Cnr.WorkshopArchive -c "$CONFIG" -nologo -v:q >/dev/null
+  dotnet "tools/workshop-archive/Cnr.WorkshopArchive/bin/$CONFIG/net10.0/cnr-workshop-archive.dll" "$@"
+}
+
 publish() {
   for rid in linux-x64 win-x64 osx-arm64; do
-    for proj in hosts/standalone/Cnr.Standalone.csproj patcher/Cnr.Patcher.csproj; do
+    for proj in hosts/standalone/Cnr.Standalone.csproj patcher/Cnr.Patcher.csproj tools/workshop-archive/Cnr.WorkshopArchive/Cnr.WorkshopArchive.csproj; do
       dotnet publish "$proj" -c Release -r "$rid" --self-contained -p:PublishSingleFile=true \
         -p:IncludeNativeLibrariesForSelfExtract=true -o "build/publish/$rid" -nologo -v:q
     done
@@ -131,6 +139,7 @@ case "$cmd" in
   research) research ;;
   navgen) navgen "$@" ;;
   content) content ;;
+  workshop-archive) workshop_archive "$@" ;;
   publish) publish ;;
   all) build && run_tests ;;
   help|-h|--help) usage ;;

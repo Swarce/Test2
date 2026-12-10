@@ -28,7 +28,8 @@ CNR_XAPK=~/game.xapk CNR_FF_LATE=~/ff_late scripts/build.sh patch
 scripts/build.sh install                 # adb install-multiple + adb reverse
 ```
 
-Players: see [docs/PLAYER-SETUP.md](docs/PLAYER-SETUP.md).
+Players: see [docs/PLAYER-SETUP.md](docs/PLAYER-SETUP.md). Before 16 January 2027, please also run the read-only
+workshop probe: [docs/workshop-archive.md](docs/workshop-archive.md).
 
 ## Documentation
 

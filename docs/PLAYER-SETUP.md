@@ -12,6 +12,12 @@
   and .NET 10 to build the tools from this repository (`scripts/build.sh build`). Later releases will ship
   ready-made tools.
 
+## 0. Before 16 January 2027: the workshop probe (PC only, seconds)
+
+If you want the public workshop (other players' shared weapons, skins, maps...) to stay available offline, run the
+read-only probe on your PC **now** and send back the one file it writes: see
+[workshop-archive.md](workshop-archive.md). It never logs in and never sends anything about you or your game.
+
 ## 1. Before you change anything
 
 - If you still play online before 16 January 2027 and your account is a guest account, link it to Google or

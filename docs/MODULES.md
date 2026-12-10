@@ -12,6 +12,7 @@
 | `tests/Cnr.Tests` | xunit v3 | unit tests on synthetic data, plus real-game tests behind `CNR_*` |
 | `tools/research` | Python + `rvamap` | facts derived from the player's copy; output in `build/research` |
 | `tools/navgen` | `Cnr.NavGen`, `cnr-navgen` | bot navmesh generator used by the patcher (patch time, from the player's copy; outputs never committed) and its dev CLI |
+| `tools/workshop-archive` | `cnr-workshop-archive` | PC-only, one-time, read-only archive of the official workshop before the 16 January 2027 shutdown ([workshop-archive.md](workshop-archive.md)); step 1 (the empty-token probe) so far |
 | `scripts/build.sh` | | single entry point |
 
 ## Rules
@@ -26,7 +27,10 @@
 - **Never block the game.** Unknown calls get a well-formed empty answer and a log line, not an error.
 - **Saves are written atomically** (`AtomicFile`: temp file, flush, rotate five backups, rename) and a file
   that cannot be read is never overwritten.
-- **Deterministic and offline.** No network calls from the server or the patcher. Time comes from `IClock`
+- **Deterministic and offline.** No network calls from the server or the patcher. The only outbound code in the
+  repository is `tools/workshop-archive` (PC only): every request goes through its `SendGate` (one allow list:
+  router-given hosts, `/api/ugc` reads A1-A8, S3 GETs, token absent, ids only from earlier official answers), no
+  server project may reference it, and its tests use fake senders only (never a live call). Time comes from `IClock`
   so tests (and later the events calendar) can move it.
 - **Logs**: one file per start in `<data>/logs`, ten kept. Every request is logged with sizes, status and
   duration; unhandled endpoints are logged as `FALLBACK` / `UNHANDLED` once so they are easy to find.

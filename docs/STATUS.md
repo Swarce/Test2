@@ -1334,3 +1334,22 @@ and in armor rewards (Reward.extraData). ReforgeArmorRequest answers Success + s
 resulting attributes; 42 (attribute exchange) and 43 (card inlay) are mirrored on system armors. Custom (UGC) armors are
 unchanged (attributes live in the UGC file; reforge refused with the empty response). Expected; to be confirmed on a
 device.
+Workshop archive, step 1 (probe slice; design: read-only, no login, empty token first, one-time archive on the
+player's PC): new PC tool `tools/workshop-archive` (`cnr-workshop-archive probe`, `scripts/build.sh workshop-archive`),
+the only outbound code in the repository and referenced by no server project. One send gate checks the final bytes of
+every request: hosts only the front literal (or `--front`, https and public) and the router's FRONTEND / S3 (public
+names or addresses, also after DNS), POST only `/router/ServerCheck` (constant body: `GOOGLEPLAY`, `v18.6.0`) and
+`/api/ugc/{A1-A8}` with the token absent and the exact type_url, GET only `Share|Shadow/(Data|Preview)/UserFileX/{id}` and
+`Show/UserFileUserIcon/{id}`, fixed headers, field bounds, and every id, tag, subType and cursor taken from an earlier
+official answer; the request is re-encoded canonically and must match byte for byte. magicNumbers are never sent:
+all.fds has no nextMagicNumbers in GetShareFileRankResponse (the design assumed one). The probe sends the router check,
+one Weapon / Hot GetShareFileRank page of 12 with no token, and on ACCEPTED one Share/Preview GET; it writes
+`probe-decision.json` (no personal data) with the decision and exit code (ACCEPTED 0, REJECTED_AUTH 10, ROUTER_FAILED 11,
+UNREACHABLE 12, MAINTENANCE 13, REJECTED_OTHER 14, ACCEPTED_EMPTY 15), refuses to probe again within 24 h of a
+REJECTED / EMPTY result without `--reprobe`, warns from 2027-01-17 and refuses from 2027-02-01; `--dry-run` prints every
+request. Tests (fake senders only, synthetic recorded-shape answers; the real HttpClient path over an in-memory
+connection): the gate table over all 81 ugc methods, the legacy WebRequest envelope, the other /api services and a
+verb x host x path matrix; a seeded 120 000-case fuzz; no write type buildable (reflection, IL and string-literal
+scans, project references); every probe decision row. Not run against the official server from here (port 15030 is
+blocked in the build environment): the decision comes from a player's probe. Expected; to be confirmed by the first
+probe-decision.json.
