@@ -27,7 +27,7 @@ public sealed class ProbeOutcome
 }
 
 /// <summary>
-/// Step 1 of the archive (design §6, decision D1): exactly two requests, ONE router check and ONE Weapon/Hot
+/// The probe (design §6, D1): exactly two requests, ONE router check and ONE Weapon/Hot
 /// GetShareFileRank page with an empty (absent) APIRequest token, then a decision with an exit code and
 /// probe-decision.json. Nothing else is sent (no S3 GET: the design allows two requests). On any rejection it stops:
 /// the probe never logs in (the tool has no login of any kind; the one guest belongs to the phone's embedded server).
@@ -95,10 +95,10 @@ public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<D
         try { r1 = await transport.SendAsync(req1, ct).ConfigureAwait(false); }
         catch (TransportFailure tf)
         {
-            rec1.Error = PublicError(tf);
+            rec1.Error = TransportText.PublicError(tf);   // probe-decision.json: never the message (the console shows it)
             output.WriteLine($"      no answer: {tf.Message}");
-            if (tf.Kind == FailureKind.TooLarge) Stop(o, Decision.ROUTER_FAILED, $"the router answer was refused ({FailureText(tf.Kind)})");
-            else Stop(o, Decision.UNREACHABLE, $"the front {Endpoints.FrontDefault} did not answer ({FailureText(tf.Kind)})");
+            if (tf.Kind == FailureKind.TooLarge) Stop(o, Decision.ROUTER_FAILED, $"the router answer was refused ({TransportText.FailureText(tf.Kind)})");
+            else Stop(o, Decision.UNREACHABLE, $"the front {Endpoints.FrontDefault} did not answer ({TransportText.FailureText(tf.Kind)})");
             return;
         }
         Fill(rec1, r1.Http);
@@ -137,10 +137,10 @@ public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<D
         try { r2 = await transport.SendAsync(req2, ct).ConfigureAwait(false); }
         catch (TransportFailure tf)
         {
-            rec2.Error = PublicError(tf);
+            rec2.Error = TransportText.PublicError(tf);
             output.WriteLine($"      no answer: {tf.Message}");
-            if (tf.Kind == FailureKind.TooLarge) Stop(o, Decision.REJECTED_OTHER, $"the workshop answer was refused ({FailureText(tf.Kind)})");
-            else Stop(o, Decision.UNREACHABLE, $"the workshop service (FRONTEND) did not answer ({FailureText(tf.Kind)})");
+            if (tf.Kind == FailureKind.TooLarge) Stop(o, Decision.REJECTED_OTHER, $"the workshop answer was refused ({TransportText.FailureText(tf.Kind)})");
+            else Stop(o, Decision.UNREACHABLE, $"the workshop service (FRONTEND) did not answer ({TransportText.FailureText(tf.Kind)})");
             return;
         }
         Fill(rec2, r2.Http);
@@ -192,14 +192,7 @@ public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<D
     /// <summary>What a garbled official answer can throw while it is decoded (design §6.2: any unexpected answer is
     /// REJECTED_OTHER with the decision file written, never a crash).</summary>
     private static bool IsGarbled(Exception e) =>
-        e is FormatException or OverflowException or ArgumentException or OutOfMemoryException;
-
-    /// <summary>The kind of a transport failure with a fixed text, for probe-decision.json. The exception message is
-    /// NOT written there: it can name the player's proxy (a DNS or CONNECT failure of the proxy hop), which can
-    /// identify their employer or network. The console shows the full message.</summary>
-    internal static string PublicError(TransportFailure tf) => TransportText.PublicError(tf);
-
-    internal static string FailureText(FailureKind k) => TransportText.FailureText(k);
+        e is FormatException or OverflowException or ArgumentException;
 
     private static void Stop(ProbeOutcome o, Decision d, string detail) { o.Decision = d; o.Detail = detail; }
 
@@ -222,12 +215,15 @@ public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<D
             var root = doc.RootElement;
             if (!root.TryGetProperty("decision", out var d) || d.ValueKind != JsonValueKind.String) return false;
             if (!Enum.TryParse<Decision>(d.GetString(), out var dec) || !StopDecisions.Contains(dec)) return false;
-            if (!root.TryGetProperty("utc", out var u) || !DateTimeOffset.TryParse(u.GetString(), CultureInfo.InvariantCulture,
-                    DateTimeStyles.AssumeUniversal, out var when)) return false;
+            if (!root.TryGetProperty("utc", out var u) || u.ValueKind != JsonValueKind.String
+                || !DateTimeOffset.TryParse(u.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var when)) return false;
             previous = dec.ToString();
             return now - when < TimeSpan.FromHours(24) && now >= when;
         }
-        catch (JsonException) { return false; }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            return false;   // an unreadable or malformed earlier decision never blocks a probe and never crashes it
+        }
     }
 
     // ------------------------------------------------------------------ output

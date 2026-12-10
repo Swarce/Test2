@@ -30,8 +30,7 @@ public sealed class LivePolicyTests
             Assert.True(SessionToken.TryCreate(SyntheticGuest.ApiToken, out var t));
             Token = t!;
             var guest = GuestIdentity.ForTest("0123456789abcdef0123456789abcdef", SyntheticGuest.BusinessId, _now);
-            var dir = Path.Combine(Path.GetTempPath(), "cnr-live-none-" + Guid.NewGuid().ToString("N")); // never written
-            Gate.UseSession(() => Token, new GuestLoginRule(guest, new RunBudget(guest, new SessionStore(dir, () => _now), () => _now, () => { })));
+            Gate.UseSession(() => Token, new GuestLoginRule(guest, new RunBudget(guest, () => false, () => _now, () => { })));
             Gate.AcceptRouter(DefaultRouter());
             Transport = new GatedTransport(Gate, Fake, new RateLimiter(() => _now, (d, _) => { _now += d; return Task.CompletedTask; }));
         }
@@ -158,7 +157,7 @@ public sealed class LivePolicyTests
     }
 
     [Fact]
-    public void Live_checks_systemTag_and_subType_by_range_and_the_PC_crawl_by_provenance()
+    public void Live_checks_systemTag_and_subType_by_range_and_a_policy_without_live_ranges_by_provenance()
     {
         var l = new Live().Seeded();
         Assert.True(l.Gate.Allows(OfficialRequests.GetShareFileBySystemTags(l.Fe, UserFileType.Weapon, 0, 77, RankType.Hot, 0, 12, l.Token), out var why), why);
@@ -168,9 +167,9 @@ public sealed class LivePolicyTests
         Assert.False(l.Gate.Allows(OfficialRequests.GetShareFileRank(l.Fe, UserFileType.Weapon, RankType.Hot, SubRankType.All, -1, 0, 12, token: l.Token), out _));
         Assert.False(l.Gate.Allows(OfficialRequests.GetShareFileRank(l.Fe, UserFileType.Weapon, RankType.Hot, SubRankType.All, 1001, 0, 12, token: l.Token), out _));
 
-        var crawl = new GateFixture().Seeded();
-        Assert.False(crawl.Gate.Allows(OfficialRequests.GetShareFileBySystemTags(crawl.Targets.Frontend, UserFileType.Weapon, 0, 77, RankType.Hot, 0, 12), out _));
-        Assert.False(crawl.Gate.Allows(OfficialRequests.GetShareFileRank(crawl.Targets.Frontend, UserFileType.Weapon, RankType.Hot, SubRankType.All, 3, 0, 12), out _));
+        var reads = new GateFixture().Seeded();
+        Assert.False(reads.Gate.Allows(OfficialRequests.GetShareFileBySystemTags(reads.Targets.Frontend, UserFileType.Weapon, 0, 77, RankType.Hot, 0, 12), out _));
+        Assert.False(reads.Gate.Allows(OfficialRequests.GetShareFileRank(reads.Targets.Frontend, UserFileType.Weapon, RankType.Hot, SubRankType.All, 3, 0, 12), out _));
     }
 
     [Fact]

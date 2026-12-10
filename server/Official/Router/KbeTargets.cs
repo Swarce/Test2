@@ -5,8 +5,8 @@ namespace Cnr.Official.Kbe;
 /// <summary>
 /// A game-session (KBEngine) TCP destination: a normalised public host and a port. Only <see cref="KbeTargets"/>
 /// (from an accepted official router answer) and <see cref="KbeGate"/> (the 502 address, after the public-address
-/// check) create these. <see cref="ToString"/> is for the console only; the decision file never holds a baseapp
-/// address (it is not router-published).
+/// check) create these. <see cref="ToString"/> is for tests only; no log line holds a baseapp address (it is not
+/// router-published).
 /// </summary>
 public sealed class KbeEndpoint
 {

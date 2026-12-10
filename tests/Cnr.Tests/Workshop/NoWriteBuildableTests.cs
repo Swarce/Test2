@@ -99,9 +99,8 @@ public sealed class NoWriteBuildableTests
         // the allow-list enum is exactly the nine public reads A1-A9, all from R-ALLOW
         Assert.Equal(9, Enum.GetValues<ApiMethod>().Length);
         foreach (var n in Enum.GetNames<ApiMethod>()) Assert.Contains(n, WorkshopNames.ReadAllow);
-        // the PC policies never enable A9; only the live policy does
+        // the PC probe's policy never enables A9; only the live policy does
         Assert.DoesNotContain(ApiMethod.SearchShareFile, GatePolicy.Probe(null).Methods);
-        Assert.DoesNotContain(ApiMethod.SearchShareFile, GatePolicy.Crawl(null, true, true).Methods);
         Assert.Contains(ApiMethod.SearchShareFile, GatePolicy.Live().Methods);
         // the game-session gate knows exactly the six handshake ids
         Assert.Equal(new ushort[] { 3, 4, 10, 200, 202, 206 }, KbeGate.AllowedIds.Order().ToArray());

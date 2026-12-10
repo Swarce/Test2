@@ -116,9 +116,11 @@ public sealed class RateLimiter
     }
 }
 
-/// <summary>Plain words for a <see cref="FailureKind"/>, for logs and decision files (no host, path or value).</summary>
+/// <summary>Plain words for a <see cref="FailureKind"/>, for logs and the probe's decision file (no host, path or value).</summary>
 public static class TransportText
 {
+    /// <summary>The kind of a transport failure with a fixed text. The exception message is NOT part of it: it can name
+    /// the player's proxy (a DNS or CONNECT failure of the proxy hop), which can identify their employer or network.</summary>
     public static string PublicError(TransportFailure tf) => tf.Kind + ": " + FailureText(tf.Kind);
 
     public static string FailureText(FailureKind k) => k switch

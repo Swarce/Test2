@@ -52,11 +52,10 @@ public sealed class KeepAlivePumpTests : IDisposable
         gate.AcceptRouter(router);
         var transport = new GatedTransport(gate, fake, new RateLimiter(_time.Clock, _time.Delay));
         var sw = new StringWriter();
-        var r = await new GuestLogin(_dir, guest, null, budget, transport, k, _time.Clock, sw, _time.Delay, hold: true, monotonic: _time.Monotonic)
+        var r = await new GuestLogin(_dir, guest, budget, transport, k, _time.Clock, sw, _time.Delay, hold: true, monotonic: _time.Monotonic)
             .RunAsync(router, [], CancellationToken.None);
         Assert.Null(r.Outcome);
         Assert.NotNull(r.Kbe!.Held);
-        Assert.Null(r.Kbe.ClosedUtc);
         Assert.False(File.Exists(Path.Combine(_dir, SessionStore.FileName)));      // hold mode stores no token
         Assert.Contains("held open", sw.ToString());
         Assert.True(k.Streams[0].Disposed);                                         // the loginapp is closed
@@ -361,6 +360,37 @@ public sealed class KeepAlivePumpTests : IDisposable
         _time.Advance(TimeSpan.FromMinutes(3));                   // the cached-app freezer: one big jump
         Ended(HeldCloseReason.Stalled);
         Assert.False(HeldCloseReason.Stalled.ServerEnded());
+    }
+
+    [Fact]
+    public async Task Frames_that_arrive_only_after_a_handshake_tick_are_read_once_and_handed_over_without_a_read()
+    {
+        // the baseapp stays quiet after loginBaseapp until the handshake's first tick (> 15 s on the virtual clock), then
+        // sends the whole burst; the fake completes the outstanding read inside that write, so the read has finished
+        // before the handshake looks for frames again
+        byte[] burst = FakeKbe.DefaultBurst(SyntheticGuest.ApiToken).SelectMany(b => b).ToArray();
+        var h = await HoldAsync(k =>
+        {
+            k.BaseappBurst = [];
+            k.InlineReads = true;
+            k.OnClientFrame = (_, id) => { if (id == KbeGate.BaseappTick) k.Streams[1].Push(burst); };
+        });
+        Assert.NotNull(h.R.Token);
+        Assert.Equal(new ushort[] { 4, 3, 200, 202, 206 }, h.R.KbeFramesSent);
+        Assert.Null(h.Conn.PendingRead);                          // every handshake byte came through an awaited read
+        var pump = Start(h);
+        Assert.Equal(2, pump.InboundBytes);                       // only the tick's 47 followed alias 23 (not the burst again)
+        Assert.False(pump.Closing);
+    }
+
+    [Fact]
+    public async Task An_owner_close_from_another_thread_reaches_the_summary_with_its_reason_and_detail()
+    {
+        var h = await HoldAsync();
+        var pump = Start(h);
+        await Task.Run(() => pump.Close(HeldCloseReason.LiveOff, "switched off by the owner"));
+        Ended(HeldCloseReason.LiveOff);
+        Assert.Equal("switched off by the owner", _closed!.Detail);
     }
 
     [Fact]

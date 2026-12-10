@@ -30,7 +30,7 @@ public enum BlobKind { Data, Preview }
 /// The only /api/ugc methods the library knows (design §4 rows A1-A8, §L.3.2 row A9). All are reads. The URL method
 /// always equals the request type name (V, svcmap), so this enum is also the type_url suffix. Nothing else can be
 /// named: there is no string-taking request API anywhere in the library. SearchShareFile (A9) is enabled only by
-/// <see cref="GatePolicy.Live"/>; the PC policies never allow it.
+/// <see cref="GatePolicy.Live"/>; the PC probe's policy never allows it.
 /// </summary>
 public enum ApiMethod
 {
@@ -101,9 +101,6 @@ public static class Endpoints
     /// Enum.ToString; ugcoff_auth verifier correction 1).</summary>
     public static string TypeSegment(UserFileType t) => "UserFile" + t.ToString();
 
-    /// <summary>The proto OriginalName spelling <c>UserFile_Weapon</c>: only a guarded fallback (§4), off by default.</summary>
-    public static string UnderscoreTypeSegment(UserFileType t) => "UserFile_" + t.ToString();
-
     public static string TypeUrl(ApiMethod m) => TypeUrlPrefix + m.ToString() + "Request";
     public static string ResponseTypeUrl(ApiMethod m) => TypeUrlPrefix + m.ToString() + "Response";
 
@@ -117,7 +114,4 @@ public static class Endpoints
 
     internal static readonly IReadOnlyDictionary<string, UserFileType> TypeBySegment =
         Enum.GetValues<UserFileType>().ToDictionary(TypeSegment, t => t, StringComparer.Ordinal);
-
-    internal static readonly IReadOnlyDictionary<string, UserFileType> TypeByUnderscoreSegment =
-        Enum.GetValues<UserFileType>().ToDictionary(UnderscoreTypeSegment, t => t, StringComparer.Ordinal);
 }

@@ -93,10 +93,10 @@ public sealed class SendGateTableTests
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public void Crawl_options_toggle_history_and_creator_icons(bool history, bool icons)
+    public void The_history_and_creator_icon_options_toggle_A8_and_G3(bool history, bool icons)
     {
         var all = new GateFixture().Seeded();
-        var f = new GateFixture(GatePolicy.Crawl(null, history, icons)).Seeded();
+        var f = new GateFixture(TestPolicies.Reads(history, icons)).Seeded();
         // A8 and G3 need the same evidence; feed the full fixture's ids through this gate's own answers
         var v = ValidRequests(all);
         Assert.Equal(history, f.Gate.Allows(v["A8"], out _));
@@ -207,7 +207,7 @@ public sealed class SendGateTableTests
     [Fact]
     public void Nothing_but_the_router_check_before_a_router_answer()
     {
-        var g = new SendGate(GatePolicy.Crawl(null, true, true), SyntheticUgc.Front);
+        var g = new SendGate(TestPolicies.Reads(true, true), SyntheticUgc.Front);
         var f = new GateFixture().Seeded();
         foreach (var (name, r) in ValidRequests(f))
             Assert.True(g.Allows(r, out var why) == (name == "A0"), $"{name}: {why}");
@@ -407,7 +407,7 @@ public sealed class SendGateTableTests
     public void The_gate_accepts_no_front_but_the_literal(string url)
     {
         Assert.Throws<ArgumentException>(() => new SendGate(GatePolicy.Probe(null), SyntheticUgc.ParseFront(url)));
-        Assert.Throws<ArgumentException>(() => new SendGate(GatePolicy.Crawl(null, true, true), SyntheticUgc.ParseFront(url)));
+        Assert.Throws<ArgumentException>(() => new SendGate(TestPolicies.Reads(true, true), SyntheticUgc.ParseFront(url)));
         var g = new SendGate(GatePolicy.Probe(null), ServerTarget.Front);
         Assert.Equal(Endpoints.FrontDefault, g.Front.Origin);
         // a ServerCheck to another host is refused even when built by the typed builder
@@ -468,12 +468,10 @@ public sealed class SendGateTableTests
     }
 
     [Fact]
-    public void Underscore_spelling_is_off_unless_the_policy_enables_it()
+    public void The_underscore_type_spelling_is_refused()
     {
         var f = new GateFixture().Seeded();
         string url = f.Targets.S3.BaseWithSlash + "Share/Preview/UserFile_Weapon/1001";
         Assert.False(f.Gate.Allows(Req("GET", url, null), out _));
-        var u = new GateFixture(GatePolicy.Crawl(null, false, false) with { UnderscoreSpelling = true }).Seeded();
-        Assert.True(u.Gate.Allows(Req("GET", url, null), out var why), why);
     }
 }

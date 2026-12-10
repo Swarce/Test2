@@ -117,8 +117,6 @@ public static class GuestConstants
 
     // ------------------------------------------------------------------ the guest's budget (§6A.1, §6A.6)
 
-    /// <summary>At most one account login per run.</summary>
-    public const int LoginsPerRun = 1;
     /// <summary>At most 16 logins in a rolling 24 hours per install (design §K.4.4: the stock client logs in on every
     /// launch, after an app pause and on every reconnect, so 10-20 a day is an ordinary player's footprint; the guest
     /// logs in only when the player opens the workshop). Below <see cref="LoginHistory"/>, so the cap stays exact.</summary>
@@ -135,13 +133,8 @@ public static class GuestConstants
     /// <summary>Two consecutive held sessions that the server ended sooner than this after they opened are reported
     /// as SESSION_DROPPED_REPEAT (a diagnostic only, checker C2).</summary>
     public static readonly TimeSpan SessionDropRepeatWindow = TimeSpan.FromMinutes(5);
-    /// <summary>A stored /api token older than this is not presented (I; overridable only downwards).</summary>
-    public static readonly TimeSpan TokenMaxAge = TimeSpan.FromHours(24);
     /// <summary>The /api token: 1..4096 printable ASCII characters (I).</summary>
     public const int TokenMaxLength = 4096;
     /// <summary>guest.json keeps the UTC times of the last logins only (no other data).</summary>
     public const int LoginHistory = 20;
-
-    /// <summary>The folder inside the output folder that holds guest.json and session.json.</summary>
-    public const string GuestFolder = "guest";
 }

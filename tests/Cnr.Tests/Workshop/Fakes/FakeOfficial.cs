@@ -37,6 +37,30 @@ internal sealed class FakeOfficial : IHttpSender
         _ => throw new TransportFailure(kind, message ?? $"synthetic {kind} failure");
 }
 
+/// <summary>The token an owner holds in memory (the phone's held game session), for tests that attach a session.</summary>
+internal sealed class TokenBox
+{
+    public Cnr.Official.Guest.SessionToken? Value { get; set; }
+}
+
+/// <summary>Gate policies that exist only for tests (the product has <see cref="GatePolicy.Live"/> and
+/// <see cref="GatePolicy.Probe"/>).</summary>
+internal static class TestPolicies
+{
+    /// <summary>Token-free reads for gate tests: A1-A7, A8 with <paramref name="withHistory"/>, the share and shadow
+    /// GETs, G3 with <paramref name="withCreatorIcons"/>; no session, no A9.</summary>
+    public static GatePolicy Reads(bool withHistory, bool withCreatorIcons)
+    {
+        var m = new HashSet<ApiMethod>
+        {
+            ApiMethod.GetShareFileRank, ApiMethod.GetShareFileBySystemTags, ApiMethod.GetRecommends,
+            ApiMethod.GetSystemRecommends, ApiMethod.GetShadowRank, ApiMethod.GetShareFile, ApiMethod.GetUserInfoByIds,
+        };
+        if (withHistory) m.Add(ApiMethod.GetShareFileVersionInfo);
+        return new(m, SharePreview: true, ShareData: true, ShadowBlobs: true, CreatorIcons: withCreatorIcons, RouterLanguage: null);
+    }
+}
+
 /// <summary>A gate with an accepted synthetic router answer, fed only through the gated transport + fake.</summary>
 internal sealed class GateFixture
 {
@@ -48,7 +72,7 @@ internal sealed class GateFixture
 
     public GateFixture(GatePolicy? policy = null, byte[]? routerReply = null)
     {
-        Gate = new SendGate(policy ?? GatePolicy.Crawl(null, withHistory: true, withCreatorIcons: true), SyntheticUgc.Front);
+        Gate = new SendGate(policy ?? TestPolicies.Reads(withHistory: true, withCreatorIcons: true), SyntheticUgc.Front);
         // a fake clock that the limiter's waits advance (no real sleeping)
         Transport = new GatedTransport(Gate, Fake, new RateLimiter(() => _now, (d, _) => { _now += d; return Task.CompletedTask; }));
         var router = RouterReply.Parse(routerReply ?? SyntheticUgc.DefaultRouterReply());

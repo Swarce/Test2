@@ -11,11 +11,11 @@ namespace Cnr.Tests.Workshop;
 /// <summary>
 /// Design §6A / §17.13 / §L.5(a): the completed guest login of the shared library (<see cref="GuestLogin"/>), driven the
 /// way the phone's embedded server drives it (LiveSession: the install's one guest, a random R from the server's own
-/// random source, the live gate policy, the process budget of one login plus one re-login, the router check through
-/// the gate, then one login only when no token is stored), against fakes BELOW both gates: <see cref="FakeOfficial"/>
+/// random source, the live gate policy, the process budget, the router check through the gate, then one login in hold
+/// mode whose token lives in memory only), against fakes BELOW both gates: <see cref="FakeOfficial"/>
 /// (router, account /api, ugc reads) and <see cref="FakeKbe"/> (loginapp + baseapp, frames built with our own server's
 /// KBE encoders). Synthetic recorded-SHAPE answers only; nothing leaves the test (no socket is opened). The PC tool has
-/// no login path (user decisions (1) and (2)); the session-level flows (token reuse across restarts, a refused token,
+/// no login path (user decisions (1) and (2)); the session-level flows (reuse of the held token, a refused token,
 /// no business id) are covered end to end in <see cref="LiveGalleryTests"/>.
 /// </summary>
 public sealed class GuestLoginTests : IDisposable
@@ -23,13 +23,14 @@ public sealed class GuestLoginTests : IDisposable
     private static readonly DateTimeOffset Today = new(2026, 12, 10, 12, 0, 0, TimeSpan.Zero);
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "cnr-guest-test-" + Guid.NewGuid().ToString("N"));
     private readonly FakeTime _time = new(Today);
-    private string GuestDir => Path.Combine(_dir, GuestConstants.GuestFolder);
+    private string GuestDir => Path.Combine(_dir, "guest");
 
     public void Dispose() { try { Directory.Delete(_dir, true); } catch (IOException) { } }
 
-    /// <summary>One phone process: <paramref name="R"/> is null when a fresh stored token made the login unnecessary.</summary>
-    internal sealed record Run(GuestLoginResult? R, FakeOfficial Http, FakeKbe Kbe, string Console, SessionStore Session,
-        GatedTransport Transport, RouterResult Router, RunBudget Budget);
+    /// <summary>One phone process with one login. <paramref name="BaseappHeld"/>: the baseapp connection was still open
+    /// at the hand-over (the helper closes it afterwards, like an owner that ends the session).</summary>
+    internal sealed record Run(GuestLoginResult R, FakeOfficial Http, FakeKbe Kbe, string Console, GatedTransport Transport,
+        RouterResult Router, RunBudget Budget, bool BaseappHeld);
 
     private async Task<Run> Login(Action<FakeOfficial>? http = null, Action<FakeKbe>? kbe = null, IRandomSource? random = null)
     {
@@ -40,22 +41,22 @@ public sealed class GuestLoginTests : IDisposable
         Directory.CreateDirectory(GuestDir);
         // the install's one guest: loaded, or created once from the server's random source (saved right before L1)
         var guest = GuestIdentity.Load(GuestDir) ?? GuestIdentity.Create(SyntheticGuest.BusinessId, _time.Now, random ?? new CountingRandom());
-        var session = new SessionStore(GuestDir, _time.Clock);
-        var budget = new RunBudget(guest, session, _time.Clock, () => guest.Save(GuestDir), loginSlots: RunBudget.MaxLoginsPerBudget);
+        var token = new TokenBox();
+        var budget = new RunBudget(guest, () => token.Value != null, _time.Clock, () => guest.Save(GuestDir), loginSlots: RunBudget.MaxLoginsPerBudget);
         var gate = new SendGate(GatePolicy.Live(), Front);
-        gate.UseSession(() => session.Current, new GuestLoginRule(guest, budget));
+        gate.UseSession(() => token.Value, new GuestLoginRule(guest, budget));
         var transport = new GatedTransport(gate, fake, new RateLimiter(_time.Clock, _time.Delay));
         var r0 = await transport.SendAsync(OfficialRequests.ServerCheck(Front, null), CancellationToken.None);
         var router = RouterReply.Parse(r0.Http.Body);
         Assert.NotNull(router.Targets);
         gate.AcceptRouter(router);
-        session.Bind(router.Targets!.Frontend.Origin);
         var sw = new StringWriter();
-        GuestLoginResult? result = null;
-        if (session.Current == null)
-            result = await new GuestLogin(GuestDir, guest, session, budget, transport, k, _time.Clock, sw, _time.Delay)
-                .RunAsync(router, new List<RequestRecord>(), CancellationToken.None);
-        var run = new Run(result, fake, k, sw.ToString(), session, transport, router, budget);
+        var result = await new GuestLogin(GuestDir, guest, budget, transport, k, _time.Clock, sw, _time.Delay, hold: true, monotonic: _time.Monotonic)
+            .RunAsync(router, new List<RequestRecord>(), CancellationToken.None);
+        token.Value = result.Token;
+        bool held = result.Kbe?.Held != null && k.Streams.Count == 2 && !k.Streams[1].Disposed;
+        result.Kbe?.Held?.Close();
+        var run = new Run(result, fake, k, sw.ToString(), transport, router, budget, held);
         AssertNoGuestValueLeaks(run);
         return run;
     }
@@ -105,23 +106,26 @@ public sealed class GuestLoginTests : IDisposable
         Assert.Equal(guest.Id, SyntheticGuest.RequestAccountName(l1));
         Assert.Null(TokenField(l1)); // APIRequest.token is never on the account login
 
-        // the game-session handshake: exactly hello, login, hello, loginBaseapp; nothing else; both closed
+        // the game-session handshake: exactly hello, login, hello, loginBaseapp; nothing else; the baseapp held open at
+        // the token, and closed with the held session
         Assert.Equal(new ushort[] { 4, 3, 200, 202 }, r.Kbe.Received.Select(x => x.Id).ToArray());
         Assert.Empty(r.Kbe.Unexpected);
         Assert.Equal(["kbe.example:20013", "kbe-proxy.example:20013"], r.Kbe.Connects);
+        Assert.True(r.BaseappHeld);
         Assert.All(r.Kbe.Streams, s => Assert.True(s.Disposed));
         Assert.Equal(new ushort[] { 4, 3, 200, 202 }, r.R.KbeFramesSent);
 
-        // guest.json and session.json
+        // guest.json; the token in memory only
         Assert.True(guest.KbeLoginCompleted);
         Assert.Single(guest.LoginUtc);
         Assert.Equal("OK", guest.LastOutcome);
-        Assert.True(new SessionStore(GuestDir, _time.Clock).HasFreshStoredToken);
+        Assert.NotNull(r.R.Token);
+        Assert.False(File.Exists(Path.Combine(GuestDir, SessionStore.FileName)));
         Assert.Equal(1, r.Budget.LoginsThisRun);
 
         // a read through the same gate carries exactly the token from alias 23 (not the account token)
         var read = await r.Transport.SendAsync(OfficialRequests.GetShareFileRank(r.Router.Targets!.Frontend, UserFileType.Weapon,
-            RankType.Hot, SubRankType.All, 0, 0, Endpoints.ProbeCount, token: r.Session.Current), CancellationToken.None);
+            RankType.Hot, SubRankType.All, 0, 0, Endpoints.ProbeCount, token: r.R.Token), CancellationToken.None);
         Assert.Equal(200, read.Http.Status);
         Assert.Equal(Encoding.ASCII.GetBytes(SyntheticGuest.ApiToken), TokenField(r.Http.Requests[2]));
     }
@@ -163,24 +167,11 @@ public sealed class GuestLoginTests : IDisposable
     }
 
     [Fact]
-    public async Task A_second_process_with_a_fresh_stored_token_sends_no_login()
-    {
-        await Login();
-        _time.Advance(TimeSpan.FromHours(1));
-        var r = await Login();
-        Assert.Null(r.R);
-        Assert.Equal(["POST /router/ServerCheck"], Paths(r.Http));
-        Assert.Empty(r.Kbe.Connects);
-        Assert.NotNull(r.Session.Current);
-        Assert.Single(GuestIdentity.Load(GuestDir)!.LoginUtc);
-    }
-
-    [Fact]
-    public async Task After_24_hours_the_token_is_not_presented_and_the_sign_in_shape_is_used_with_the_same_R()
+    public async Task A_later_login_uses_the_sign_in_shape_with_the_same_R()
     {
         await Login();
         var firstId = GuestIdentity.Load(GuestDir)!.Id;
-        _time.Advance(TimeSpan.FromHours(25));
+        _time.Advance(TimeSpan.FromHours(1));
         var r = await Login(random: new ThrowingRandom());       // never a second guest: no new R is drawn
         Assert.Null(r.R!.Outcome);
         var l1 = r.Http.Requests[1];
@@ -198,7 +189,6 @@ public sealed class GuestLoginTests : IDisposable
         {
             var ok = await Login();
             Assert.Null(ok.R!.Outcome);
-            new SessionStore(GuestDir, _time.Clock).Invalidate(); // force a login next time
             _time.Advance(TimeSpan.FromHours(1));
         }
         var r = await Login();
@@ -270,7 +260,7 @@ public sealed class GuestLoginTests : IDisposable
         Assert.Single(r.Kbe.Connects);
         Assert.DoesNotContain(r.Http.Requests, q => q.Url.Contains("/api/ugc/", StringComparison.Ordinal));
         Assert.False(GuestIdentity.Load(GuestDir)!.KbeLoginCompleted);
-        Assert.Null(r.Session.Current);
+        Assert.Null(r.R.Token);
     }
 
     [Fact]
@@ -294,7 +284,7 @@ public sealed class GuestLoginTests : IDisposable
         var ids = r.Kbe.Received.Select(x => x.Id).ToArray();
         Assert.Equal(new ushort[] { 4, 3, 200, 202, 206 }, ids);
         Assert.All(r.Kbe.Streams, s => Assert.True(s.Disposed));
-        Assert.False(new SessionStore(GuestDir, _time.Clock).HasFreshStoredToken);
+        Assert.Null(r.R.Token);
     }
 
     private static List<byte[]> DefaultBurstWithout23()
@@ -316,7 +306,7 @@ public sealed class GuestLoginTests : IDisposable
     {
         var r = await Login(kbe: k => { k.Chunk = 1; k.BaseappBurst = FakeKbe.DefaultBurst(SyntheticGuest.ApiToken, extended23: true); });
         Assert.Null(r.R!.Outcome);
-        Assert.NotNull(r.Session.Current);
+        Assert.NotNull(r.R.Token);
     }
 
     [Fact]
@@ -401,20 +391,19 @@ public sealed class GuestLoginTests : IDisposable
         var kbe = new FakeKbe();
         Directory.CreateDirectory(GuestDir);
         var guest = GuestIdentity.Create(SyntheticGuest.BusinessId, Today, new CountingRandom());
-        var session = new SessionStore(GuestDir, _time.Clock);
-        var budget = new RunBudget(guest, session, _time.Clock, () => guest.Save(GuestDir), loginSlots: 50);
+        var token = new TokenBox();
+        var budget = new RunBudget(guest, () => token.Value != null, _time.Clock, () => guest.Save(GuestDir), loginSlots: 50);
         Assert.Equal(GuestConstants.LoginsPerProcess, budget.LoginSlots);
-        var (gate, transport, router) = LiveGate(fake, guest, budget, session);
+        var (gate, transport, router) = LiveGate(fake, guest, budget, token);
         for (int i = 0; i < GuestConstants.LoginsPerProcess; i++)
         {
             var k = new FakeKbe();
-            var login = new GuestLogin(GuestDir, guest, session, budget, transport, k, _time.Clock, TextWriter.Null, _time.Delay);
-            Assert.Null((await login.RunAsync(router, [], CancellationToken.None)).Outcome);
-            session.Invalidate();               // the token went stale
+            var r = await HoldLogin(guest, budget, transport, k).RunAsync(router, [], CancellationToken.None);
+            Assert.Null(r.Outcome);
+            r.Kbe!.Held!.Close();               // the held session ended: its token died with it
             _time.Advance(TimeSpan.FromMinutes(2));
         }
-        var ninth = await new GuestLogin(GuestDir, guest, session, budget, transport, kbe, _time.Clock, TextWriter.Null, _time.Delay)
-            .RunAsync(router, [], CancellationToken.None);
+        var ninth = await HoldLogin(guest, budget, transport, kbe).RunAsync(router, [], CancellationToken.None);
         Assert.Equal(GuestOutcome.LOGIN_BUDGET, ninth.Outcome);
         Assert.Equal(GuestConstants.LoginsPerProcess, fake.Requests.Count(q => q.Url.EndsWith(GuestConstants.ReqLoginPath, StringComparison.Ordinal)));
         Assert.Equal(GuestConstants.LoginsPerProcess, budget.LoginsThisRun);
@@ -427,21 +416,23 @@ public sealed class GuestLoginTests : IDisposable
     {
         var kbe = new FakeKbe();
         var guest = GuestIdentity.Create(SyntheticGuest.BusinessId, Today, new CountingRandom());
-        var session = new SessionStore(GuestDir, _time.Clock);
-        var budget = new RunBudget(guest, session, _time.Clock, () => guest.Save(GuestDir));
-        var (_, transport, router) = LiveGate(fake, guest, budget, session);
-        var result = await new GuestLogin(GuestDir, guest, session, budget, transport, kbe, _time.Clock, TextWriter.Null, _time.Delay)
-            .RunAsync(router, [], CancellationToken.None);
+        var token = new TokenBox();
+        var budget = new RunBudget(guest, () => token.Value != null, _time.Clock, () => guest.Save(GuestDir));
+        var (_, transport, router) = LiveGate(fake, guest, budget, token);
+        var result = await HoldLogin(guest, budget, transport, kbe).RunAsync(router, [], CancellationToken.None);
+        result.Kbe?.Held?.Close();
         return (result, kbe);
     }
 
-    private (SendGate, GatedTransport, RouterResult) LiveGate(FakeOfficial fake, GuestIdentity guest, RunBudget budget, SessionStore session)
+    private GuestLogin HoldLogin(GuestIdentity guest, RunBudget budget, GatedTransport transport, FakeKbe kbe) =>
+        new(GuestDir, guest, budget, transport, kbe, _time.Clock, TextWriter.Null, _time.Delay, hold: true, monotonic: _time.Monotonic);
+
+    private (SendGate, GatedTransport, RouterResult) LiveGate(FakeOfficial fake, GuestIdentity guest, RunBudget budget, TokenBox token)
     {
         var gate = new SendGate(GatePolicy.Live(), Front);
-        gate.UseSession(() => session.Current, new GuestLoginRule(guest, budget));
+        gate.UseSession(() => token.Value, new GuestLoginRule(guest, budget));
         var router = DefaultRouter();
         gate.AcceptRouter(router);
-        session.Bind(router.Targets!.Frontend.Origin);
         return (gate, new GatedTransport(gate, fake, new RateLimiter(_time.Clock, _time.Delay)), router);
     }
 }

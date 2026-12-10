@@ -5,9 +5,9 @@ namespace Cnr.Official;
 /// system tags and subTypes per type, and the paging positions (cursor + magicNumbers) each list answered with. Filled ONLY by
 /// <see cref="ResponseParsers"/> from an <see cref="OfficialResponse"/> (which only <see cref="GatedTransport"/>
 /// creates), and read by <see cref="SendGate"/>: every id, tag, subType and cursor the tool sends must be in here.
+/// <para>With an <see cref="ISeenIds"/> (the phone's persistent seen sets, design §L.3.3) the share, shadow and avatar
+/// ids are also looked up in, and added to, that store; tags, subTypes and positions stay per process.</para>
 /// </summary>
-/// With an <see cref="ISeenIds"/> (the phone's persistent seen sets, design §L.3.3) the share, shadow and avatar ids
-/// are also looked up in, and added to, that store; tags, subTypes and positions stay per process.
 public sealed class OfficialEvidence(ISeenIds? seen = null)
 {
     private readonly Dictionary<ulong, UserFileType> _shares = new();

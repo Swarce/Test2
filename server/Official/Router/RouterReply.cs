@@ -80,7 +80,7 @@ public static class RouterReply
                 groups.Add((new RouterGroup(id, name, state), servers));
             }
         }
-        catch (Exception e) when (e is FormatException or OverflowException or ArgumentException or OutOfMemoryException)
+        catch (Exception e) when (e is FormatException or OverflowException or ArgumentException)
         {
             return new RouterResult(0, [], null, null, false, "the router answer is not a valid GetServerAddrResponse: " + e.Message);
         }

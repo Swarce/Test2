@@ -17,13 +17,13 @@ public sealed class GateRefused(string reason) : Exception("send gate refused: "
 /// <see cref="TokenRequired"/> (design §6A.5, D4): every /api/ugc read must carry exactly the session's /api token,
 /// and the one account login (rule L1) may be enabled with <see cref="SendGate.UseSession"/>; without it the token
 /// must be absent and no account path passes.
+/// <para><see cref="LiveRanges"/> (design §L.3.2 + checker C5, live only): systemTag and subType come from the client's
+/// own pickers, so they are range-checked instead of requiring provenance. <see cref="SearchKeyword"/> (LU1, default
+/// off): A9 may carry the player's typed keyword.</para>
 /// </summary>
-/// <see cref="LiveRanges"/> (design §L.3.2 + checker C5, live only): systemTag and subType come from the client's own
-/// pickers, so they are range-checked instead of requiring provenance. <see cref="SearchKeyword"/> (LU1, default off):
-/// A9 may carry the player's typed keyword.
 public sealed record GatePolicy(
     IReadOnlySet<ApiMethod> Methods, bool SharePreview, bool ShareData, bool ShadowBlobs, bool CreatorIcons,
-    int? RouterLanguage, bool UnderscoreSpelling = false, bool TokenRequired = false, bool LiveRanges = false,
+    int? RouterLanguage, bool TokenRequired = false, bool LiveRanges = false,
     bool SearchKeyword = false)
 {
     /// <summary>
@@ -47,17 +47,6 @@ public sealed record GatePolicy(
         new(new HashSet<ApiMethod> { ApiMethod.GetShareFileRank }, SharePreview: false, ShareData: false,
             ShadowBlobs: false, CreatorIcons: false, routerLanguage);
 
-    /// <summary>The full crawl's policy (later slice): A1-A7, A8 with --with-history, G3 with --with-creator-icons.</summary>
-    public static GatePolicy Crawl(int? routerLanguage, bool withHistory, bool withCreatorIcons)
-    {
-        var m = new HashSet<ApiMethod>
-        {
-            ApiMethod.GetShareFileRank, ApiMethod.GetShareFileBySystemTags, ApiMethod.GetRecommends,
-            ApiMethod.GetSystemRecommends, ApiMethod.GetShadowRank, ApiMethod.GetShareFile, ApiMethod.GetUserInfoByIds,
-        };
-        if (withHistory) m.Add(ApiMethod.GetShareFileVersionInfo);
-        return new(m, SharePreview: true, ShareData: true, ShadowBlobs: true, CreatorIcons: withCreatorIcons, routerLanguage);
-    }
 }
 
 /// <summary>How a list is paged: by an opaque cursor the server returns, or by start += count.</summary>
@@ -91,11 +80,11 @@ public sealed record QueryShape(
 /// message's fields, inside their bounds;</item>
 /// <item>every id, systemTag, non-zero subType, paging position and magicNumbers echo comes from an earlier official answer
 /// (<see cref="OfficialEvidence"/>);</item>
-/// <item>exactly the fixed header set; GET without a body.</item>
-/// </list>
+/// <item>exactly the fixed header set; GET without a body;</item>
 /// <item>D4, with an attached session only: rule L1, the one account login of the stored guest at exactly the
-/// FRONTEND's account login path, checked byte for byte by <see cref="GuestLoginRule"/> and limited by the run
+/// FRONTEND's account login path, checked byte for byte by <see cref="GuestLoginRule"/> and limited by the login
 /// budget.</item>
+/// </list>
 /// The legacy ugc WebRequest/SubRequest envelope, any other /api service or account method, the gateway and storage
 /// paths and every write method are refused because nothing outside this allow list passes. The game-session (TCP)
 /// handshake has its own gate (Kbe.KbeGate).
@@ -541,9 +530,7 @@ public sealed class SendGate
         throw new GateRefused("GET path family is not allowed (only Share/, Shadow/ and Show/UserFileUserIcon/)");
     }
 
-    private bool TryType(string segment, out UserFileType type) =>
-        Endpoints.TypeBySegment.TryGetValue(segment, out type)
-        || (Policy.UnderscoreSpelling && Endpoints.TypeByUnderscoreSegment.TryGetValue(segment, out type));
+    private static bool TryType(string segment, out UserFileType type) => Endpoints.TypeBySegment.TryGetValue(segment, out type);
 
     private static ulong ParseId(string s)
     {

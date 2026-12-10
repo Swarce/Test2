@@ -94,7 +94,7 @@ public sealed class LiveSession : IAsyncDisposable
         string next = denial == null ? "now" : denial.StartsWith("LOGIN_CAP: next login allowed in ", StringComparison.Ordinal)
             ? denial["LOGIN_CAP: next login allowed ".Length..] : denial == "a token is held" ? "not needed (a token is held)" : denial;
         string held = b.StillHeldCount > 0 ? $"; \"previous session still held\" answers in this episode: {b.StillHeldCount}" : "";
-        return $"guest logins: this run {b.LoginsThisRun} of {b.LoginSlots}, last 24 h {b.Guest.LoginsInLast24h(_o.Now())} of {GuestConstants.LoginsPer24h}, next allowed {next}{held}";
+        return $"guest logins: this run {b.LoginsThisRun} of {b.LoginSlots}, last 24 h {b.LoginsInLast24h} of {GuestConstants.LoginsPer24h}, next allowed {next}{held}";
     }
 
     /// <summary>Make sure the router is accepted and a token is held (a login only if none is), waiting at most
@@ -157,7 +157,7 @@ public sealed class LiveSession : IAsyncDisposable
             var startedAt = _o.Monotonic();
             (gen, var cancel) = _guestSession.BeginOpening();
             int g = gen;
-            var guestLogin = new GuestLogin(_o.Dir, _guest!, null, _budget!, _transport!, _connector, _o.Now, new LogWriter(), _o.Delay,
+            var guestLogin = new GuestLogin(_o.Dir, _guest!, _budget!, _transport!, _connector, _o.Now, new LogWriter(), _o.Delay,
                 hold: true, onGate: kg => _guestSession.RegisterGate(g, kg), monotonic: _o.Monotonic);
             var result = await guestLogin.RunAsync(_router!, new List<RequestRecord>(), cancel).ConfigureAwait(false);
             gen = -1;

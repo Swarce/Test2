@@ -18,12 +18,6 @@ public sealed class KbeResult
     public int? Code { get; init; }
     public SessionToken? Token { get; init; }
     public string Detail { get; init; } = "";
-    /// <summary>504 never came before alias 23 (accepted, noted).</summary>
-    public bool CreatedProxiesMissing { get; init; }
-    public int TicksSent { get; init; }
-    /// <summary>When the connections were closed (UTC), for "seconds since the disconnect" in the decision file; null
-    /// when the baseapp connection is held.</summary>
-    public DateTimeOffset? ClosedUtc { get; init; }
     /// <summary>Hold mode (design §K, D6): the baseapp connection, still open, in the gate's keep-alive phase.</summary>
     public KbeHeldConnection? Held { get; init; }
 }
@@ -49,7 +43,6 @@ public sealed class KbeGuestClient(KbeGate gate, Func<DateTimeOffset> clock, Tex
     private const byte AliasOnConnectInitSuccessNew = 23; // Avatar client method utype 146 (V, avatar table)
     private readonly Func<TimeSpan, CancellationToken, Task> _delay = delay ?? ((d, ct) => Task.Delay(d, ct));
     private DateTimeOffset _deadline;
-    private int _ticks;
     private readonly Dictionary<KbeChannel, Task<int>> _pending = new();
 
     private sealed class Stop(KbeOutcome outcome, string detail, int? code = null) : Exception(detail)
@@ -69,26 +62,26 @@ public sealed class KbeGuestClient(KbeGate gate, Func<DateTimeOffset> clock, Tex
             // the owner sealed the gate or cancelled (live switched off during the handshake): nothing more is sent
             gate.Seal();
             log.WriteLine($"      game session: CANCELLED: stopped by the owner ({e.GetType().Name})");
-            return new KbeResult { Outcome = KbeOutcome.CANCELLED, Detail = "stopped by the owner during the handshake", TicksSent = _ticks, ClosedUtc = clock() };
+            return new KbeResult { Outcome = KbeOutcome.CANCELLED, Detail = "stopped by the owner during the handshake" };
         }
         catch (Stop s)
         {
             gate.Seal();
             log.WriteLine($"      game session: {s.Outcome}{(s.Code is int c ? " code=" + c : "")}: {s.Message}");
-            return new KbeResult { Outcome = s.Outcome, Code = s.Code, Detail = s.Message, TicksSent = _ticks, ClosedUtc = clock() };
+            return new KbeResult { Outcome = s.Outcome, Code = s.Code, Detail = s.Message };
         }
         catch (Exception e) when (e is KbeProtocolError or KbeShort or FormatException or OverflowException)
         {
             gate.Seal();
             string why = e is KbeShort ? "a frame body is shorter than its fields" : e.Message;
             log.WriteLine($"      game session: KBE_PROTOCOL: {why}");
-            return new KbeResult { Outcome = KbeOutcome.KBE_PROTOCOL, Detail = why, TicksSent = _ticks, ClosedUtc = clock() };
+            return new KbeResult { Outcome = KbeOutcome.KBE_PROTOCOL, Detail = why };
         }
         catch (Exception e) when (e is IOException or ObjectDisposedException or KbeConnectFailed or System.Net.Sockets.SocketException)
         {
             gate.Seal();
             log.WriteLine($"      game session: KBE_TIMEOUT: {e.Message}");
-            return new KbeResult { Outcome = KbeOutcome.KBE_TIMEOUT, Detail = "connection failed or lost: " + e.Message, TicksSent = _ticks, ClosedUtc = clock() };
+            return new KbeResult { Outcome = KbeOutcome.KBE_TIMEOUT, Detail = "connection failed or lost: " + e.Message };
         }
         finally
         {
@@ -176,15 +169,13 @@ public sealed class KbeGuestClient(KbeGate gate, Func<DateTimeOffset> clock, Tex
                         _pending.Remove(ba, out var pendingRead);
                         _held = new KbeHeldConnection(gate, ba, pendingRead, eid);
                         log.WriteLine($"      game session: onConnectInitSuccessNew; {token}; connection held open (keep-alive only)");
-                        return new KbeResult { Outcome = KbeOutcome.OK, Detail = "token received; connection held", Token = token,
-                            CreatedProxiesMissing = eid == null, TicksSent = _ticks, Held = _held };
+                        return new KbeResult { Outcome = KbeOutcome.OK, Detail = "token received; connection held", Token = token, Held = _held };
                     }
                     gate.Seal();        // nothing more can be sent; both connections are closed now
-                    var closed = clock();
                     if (token == null)
-                        return Done(KbeOutcome.NO_TOKEN, "onConnectInitSuccessNew came without LoginExtraData field 3", null, eid == null, closed);
+                        return new KbeResult { Outcome = KbeOutcome.NO_TOKEN, Detail = "onConnectInitSuccessNew came without LoginExtraData field 3" };
                     log.WriteLine($"      game session: onConnectInitSuccessNew; {token}; disconnected at once");
-                    return Done(KbeOutcome.OK, "token received", token, eid == null, closed);
+                    return new KbeResult { Outcome = KbeOutcome.OK, Detail = "token received", Token = token };
                 }
                 case KbeFrames.OnRemoteMethodCallOptimized:
                     log.WriteLine($"      game session: skipped onRemoteMethodCallOptimized ({f.Body.Length} bytes)");
@@ -194,9 +185,6 @@ public sealed class KbeGuestClient(KbeGate gate, Func<DateTimeOffset> clock, Tex
             Skip(f);
         }
     }
-
-    private KbeResult Done(KbeOutcome o, string detail, SessionToken? token, bool noProxies, DateTimeOffset closed) =>
-        new() { Outcome = o, Detail = detail, Token = token, CreatedProxiesMissing = noProxies, TicksSent = _ticks, ClosedUtc = closed };
 
     private async Task ExpectHelloCb(KbeChannel ch, CancellationToken ct)
     {
@@ -236,7 +224,9 @@ public sealed class KbeGuestClient(KbeGate gate, Func<DateTimeOffset> clock, Tex
     {
         while (true)
         {
-            if (ch.TryTakeFrame(out var f))
+            // a read still outstanding owns the channel's frame reader (it appends on a pool thread): frames are
+            // taken only once it has completed and been awaited below, never next to it
+            if (!_pending.ContainsKey(ch) && ch.TryTakeFrame(out var f))
             {
                 if (f!.Id == KbeFrames.OnAppActiveTickCB) continue;
                 return f;
@@ -248,7 +238,6 @@ public sealed class KbeGuestClient(KbeGate gate, Func<DateTimeOffset> clock, Tex
             if (untilTick < TimeSpan.Zero && !read.IsCompleted)
             {
                 await gate.SendTickAsync(ch, ct).ConfigureAwait(false);
-                _ticks++;
                 continue;
             }
             if (!read.IsCompleted)

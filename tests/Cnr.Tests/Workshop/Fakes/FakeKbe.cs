@@ -35,6 +35,9 @@ internal sealed class FakeKbe : IKbeConnector
     public Action<KbeRole, ushort>? OnClientFrame { get; set; }
     /// <summary>The clock that stamps <see cref="TickTimes"/> (the test's virtual monotonic clock).</summary>
     public Func<TimeSpan>? Mono { get; set; }
+    /// <summary>Complete a waiting client read inline, inside the server-side write or push that queues its bytes (the
+    /// read has finished before that write returns: a deterministic interleaving). Default: on the thread pool.</summary>
+    public bool InlineReads { get; set; }
     /// <summary>When each client tick (10 / 206) arrived, on <see cref="Mono"/>.</summary>
     public List<TimeSpan> TickTimes { get; } = new();
 
@@ -203,7 +206,7 @@ internal sealed class FakeKbeStream(FakeKbe server, KbeRole role) : Stream
                     return n;
                 }
                 if (_serverClosed) return 0;
-                _waiter ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _waiter ??= new TaskCompletionSource(server.InlineReads ? TaskCreationOptions.None : TaskCreationOptions.RunContinuationsAsynchronously);
                 wait = _waiter.Task;
             }
             await wait.WaitAsync(ct).ConfigureAwait(false);

@@ -9,7 +9,7 @@ namespace Cnr.WorkshopArchive.Net;
 
 /// <summary>
 /// The real sender (design §7): HttpClient over SocketsHttpHandler, HTTP/1.1, no redirects, no cookies, no automatic
-/// decompression (Data must stay byte-exact gzip), 15 s connect timeout, 2 connections per server, the OS's default
+/// decompression (answers stay byte-exact), 15 s connect timeout, 2 connections per server, the OS's default
 /// certificate validation (no custom callback, and there is no --insecure option), the system proxy respected.
 /// The target's addresses must all be public after the tool's own DNS resolution (design §5.2): on a direct
 /// connection the connect step checks the addresses it connects to; whenever a proxy may be used, the target name

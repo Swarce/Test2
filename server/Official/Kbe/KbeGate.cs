@@ -149,7 +149,7 @@ public sealed class KbeGate
     public int TicksSent { get { lock (_lock) return _ticks; } }
     /// <summary>Monotonic time of the run's last tick, or of the loginapp connect before the first tick.</summary>
     public TimeSpan RunLastTickMono { get { lock (_lock) return _runLastTick; } }
-    /// <summary>Frames that left, in order (ids only; for the decision file and tests). A snapshot.</summary>
+    /// <summary>Frames that left, in order (ids only; for the login result and tests). A snapshot.</summary>
     public IReadOnlyList<ushort> SentIds { get { lock (_lock) return _sent.ToArray(); } }
     private readonly List<ushort> _sent = new();
 

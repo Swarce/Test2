@@ -165,8 +165,13 @@ public sealed class KbeKeepAlive
     /// which closes the socket at once; the pump ends at its next step.</summary>
     public void Close(HeldCloseReason reason, string detail)
     {
-        if (Interlocked.CompareExchange(ref _closeState, 1, 0) != 0) return;
-        _reason = reason; _detail = detail;
+        lock (_countsLock)
+        {
+            // the reason is in place before Closing turns true, so a pump that sees Closing reports this reason
+            if (Volatile.Read(ref _closeState) != 0) return;
+            _reason = reason; _detail = detail;
+            Volatile.Write(ref _closeState, 1);
+        }
         _gate.Seal();
         _signal.TrySetResult();
         try { _cts.Cancel(); } catch (ObjectDisposedException) { }
@@ -202,11 +207,16 @@ public sealed class KbeKeepAlive
     {
         var now = _hooks.Mono();
         string top;
+        HeldCloseReason reason;
+        string detail;
         lock (_countsLock)
+        {
             top = string.Join(", ", _counts.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key).Take(5)
                 .Select(kv => $"{KbeFrames.Name(kv.Key)} ({kv.Key}) x{kv.Value}"));
+            reason = _reason; detail = _detail;
+        }
         TimeSpan? lastAck = Acks > 0 ? now - LastAckMono : null;
-        return new KeepAliveSummary(_reason, _detail, now - _opened, Ticks, Acks, lastAck, InboundFrames, InboundBytes, top);
+        return new KeepAliveSummary(reason, detail, now - _opened, Ticks, Acks, lastAck, InboundFrames, InboundBytes, top);
     }
 
     private async Task LoopAsync()

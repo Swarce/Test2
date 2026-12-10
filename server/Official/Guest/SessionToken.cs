@@ -6,8 +6,8 @@ namespace Cnr.Official.Guest;
 /// <summary>
 /// The /api browsing token (LoginExtraData field 3, pushed by the baseapp in alias 23; design §6A.3 step 6). Opaque:
 /// there is no public string getter and <see cref="ToString"/> prints only its length. It is written into
-/// APIRequest field 1 with <see cref="Write"/>, compared with <see cref="Matches"/>, and stored only by
-/// <see cref="SessionStore"/> in guest/session.json (the git-ignored work dir; never packed, never printed).
+/// APIRequest field 1 with <see cref="Write"/> and compared with <see cref="Matches"/>; it lives in memory only, as long
+/// as its game session (never stored, never printed).
 /// </summary>
 public sealed class SessionToken
 {
@@ -32,10 +32,7 @@ public sealed class SessionToken
 
     internal bool SameAs(SessionToken? other) => other != null && other._value == _value;
 
-    /// <summary>Only <see cref="SessionStore"/> persists the value.</summary>
-    internal string ValueForStore => _value;
-
-    /// <summary>Tests and leak checks only: the bytes as they would appear on the wire or in a file.</summary>
+    /// <summary>Tests and leak checks only: the bytes as they would appear on the wire or in a log.</summary>
     internal byte[] Utf8 => Encoding.ASCII.GetBytes(_value);
 
     public override string ToString() => $"token: present ({Length} chars)";

@@ -292,7 +292,7 @@ public sealed class ProbeDecisionTests : IDisposable
         string json = File.ReadAllText(Path.Combine(_dir, ProbeRunner.DecisionFile));
         Assert.DoesNotContain(ProxyName, json, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("employer", json, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(kind + ": " + ProbeRunner.FailureText(kind), r.Json!.Value.GetProperty("requests")[0].GetProperty("error").GetString());
+        Assert.Equal(kind + ": " + TransportText.FailureText(kind), r.Json!.Value.GetProperty("requests")[0].GetProperty("error").GetString());
         Assert.Contains(message, r.Console); // the player still sees the full reason on the screen
 
         var r2 = await Probe(f => f.Api = FakeOfficial.Throws(kind, message), reprobe: true);
@@ -323,6 +323,20 @@ public sealed class ProbeDecisionTests : IDisposable
         Assert.Equal(Decision.ACCEPTED, forced.Outcome.Decision);
         var later = await Probe(f => f.Api = _ => new RawHttpResponse(401, []), now: Today.AddHours(25));
         Assert.Equal(Decision.REJECTED_AUTH, later.Outcome.Decision);
+    }
+
+    [Theory]
+    [InlineData("{\"decision\": \"REJECTED_AUTH\", \"utc\": 5}")]
+    [InlineData("{\"decision\": 7, \"utc\": \"2026-12-10T11:00:00Z\"}")]
+    [InlineData("[\"REJECTED_AUTH\"]")]
+    [InlineData("{ not json")]
+    public async Task A_malformed_earlier_decision_file_neither_blocks_nor_crashes_the_probe(string earlier)
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(Path.Combine(_dir, ProbeRunner.DecisionFile), earlier);
+        var r = await Probe();
+        Assert.Equal(Decision.ACCEPTED, r.Outcome.Decision);
+        Assert.DoesNotContain("REFUSED", r.Console);
     }
 
     [Fact]

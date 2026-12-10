@@ -89,8 +89,9 @@ public sealed class LiveGalleryTests : IDisposable
     {
         var e = Env();
         Directory.CreateDirectory(e.LiveDir);
-        Assert.True(SessionToken.TryCreate("tok-from-an-older-build", out var old));
-        new SessionStore(e.LiveDir, () => Today).Save(old!, "https://frontend.example:8443");
+        // the shape an older build wrote (synthetic token)
+        File.WriteAllText(Path.Combine(e.LiveDir, SessionStore.FileName),
+            "{\"format\":\"cnr-workshop-session\",\"formatVersion\":1,\"token\":\"tok-from-an-older-build\",\"obtainedUtc\":\"2026-12-10T12:00:00Z\",\"frontendOrigin\":\"https://frontend.example:8443\"}");
         Assert.True(File.Exists(Path.Combine(e.LiveDir, SessionStore.FileName)));
         Assert.Equal(12, (await e.Rank(1, 1, 0, 12)).Count);
         Assert.False(File.Exists(Path.Combine(e.LiveDir, SessionStore.FileName)));

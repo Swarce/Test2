@@ -46,6 +46,11 @@ public sealed class TcpKbeConnector : IKbeConnector
             socket.Dispose();
             throw new KbeConnectFailed($"connection failed: {e.SocketErrorCode}", e);
         }
+        catch
+        {
+            socket.Dispose();   // the owner cancelled, or anything else: the socket does not wait for its finalizer
+            throw;
+        }
     }
 
     /// <summary>A NetworkStream whose Dispose first shuts the sending side down (a clean FIN), as design §6A.3

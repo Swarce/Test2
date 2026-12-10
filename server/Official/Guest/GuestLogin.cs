@@ -16,18 +16,18 @@ public sealed class GuestLoginResult
 }
 
 /// <summary>
-/// One login of the stored guest (design §6A.3 steps 1-8, the same code on the PC and the phone): the identity is on
-/// disk (in <paramref name="guestDir"/>) before anything is sent; L1
-/// through the gated HTTP transport (the SendGate's L1 rule consumes the run's login slot and saves the login time
-/// first); the L1 answer with the echo check; the game-session handshake through <see cref="KbeGate"/>; then
-/// guest.json (kbeLoginCompleted, lastOutcome) and, without <paramref name="hold"/>, session.json (the token). With
-/// <paramref name="hold"/> (the phone, design §K, D6) the token is not stored anywhere by this class: it comes back in
-/// the result together with the still-open baseapp connection (<see cref="KbeResult.Held"/>), whose owner keeps it in
-/// memory only for as long as that game session lives. The account token and createTime live only in memory for these
-/// seconds. No retry anywhere. <paramref name="onGate"/> gets the game-session gate as soon as it exists (so the owner
-/// can seal it mid-handshake); a cancelled token stops the login with CANCELLED or an <see cref="OperationCanceledException"/>.
+/// One login of the stored guest (design §6A.3 steps 1-8; the phone's embedded server is its only user): the identity
+/// is on disk (in <paramref name="guestDir"/>) before anything is sent; L1 through the gated HTTP transport (the
+/// SendGate's L1 rule consumes the budget's login slot and saves the login time first); the L1 answer with the echo
+/// check; the game-session handshake through <see cref="KbeGate"/>; then guest.json (kbeLoginCompleted, lastOutcome).
+/// The token is never stored by this class: it comes back in the result. With <paramref name="hold"/> (the phone,
+/// design §K, D6) it comes together with the still-open baseapp connection (<see cref="KbeResult.Held"/>), whose owner
+/// keeps it in memory only for as long as that game session lives; without it the handshake closes both connections
+/// at alias 23. The account token and createTime live only in memory for these seconds. No retry anywhere.
+/// <paramref name="onGate"/> gets the game-session gate as soon as it exists (so the owner can seal it mid-handshake);
+/// a cancelled token stops the login with CANCELLED or an <see cref="OperationCanceledException"/>.
 /// </summary>
-public sealed class GuestLogin(string guestDir, GuestIdentity guest, SessionStore? session, RunBudget budget,
+public sealed class GuestLogin(string guestDir, GuestIdentity guest, RunBudget budget,
     GatedTransport transport, IKbeConnector connector, Func<DateTimeOffset> clock, TextWriter output,
     Func<TimeSpan, CancellationToken, Task>? delay = null, bool hold = false, Action<KbeGate>? onGate = null,
     Func<TimeSpan>? monotonic = null)
@@ -44,7 +44,6 @@ public sealed class GuestLogin(string guestDir, GuestIdentity guest, SessionStor
         // design §8: a missing or invalid game-session entry ends the run before L1, so no account call is wasted
         if (router.SessionTargets == null)
             return new() { Outcome = GuestOutcome.KBE_PROTOCOL, Detail = router.SessionTargetsFailure ?? "the router named no game-session server" };
-        if (!hold && session == null) throw new ArgumentNullException(nameof(session), "a login without hold stores its token in session.json");
         if (budget.LoginDenial is { } denied)
             return new() { Outcome = GuestOutcome.LOGIN_BUDGET, Detail = "a login is needed, but it is not permitted now: " + denied };
 
@@ -79,7 +78,7 @@ public sealed class GuestLogin(string guestDir, GuestIdentity guest, SessionStor
             return Persist(new() { Outcome = o, AccountStep = acc.Step, Detail = detail });
         }
 
-        // steps 4-7: the game-session handshake, sealed and closed as soon as the token arrives
+        // steps 4-7: the game-session handshake (held open at the token with hold; else sealed and closed)
         var gate = new KbeGate(router.SessionTargets, budget, guest, connector, clock, monotonic);
         gate.BindAccountLogin(acc.Token!, acc.CreateTime);
         onGate?.Invoke(gate);
@@ -106,13 +105,9 @@ public sealed class GuestLogin(string guestDir, GuestIdentity guest, SessionStor
         try
         {
             guest.MarkKbeLoginCompleted();
-            if (hold)
-                output.WriteLine($"      {kbe.Token}; memory only; game session held open after {sent.Count} frames sent (keep-alive only from now on)");
-            else
-            {
-                session!.Save(kbe.Token, frontend.Origin);
-                output.WriteLine($"      {kbe.Token}; stored in the guest folder; game session closed after {sent.Count} frames sent");
-            }
+            output.WriteLine(hold
+                ? $"      {kbe.Token}; memory only; game session held open after {sent.Count} frames sent (keep-alive only from now on)"
+                : $"      {kbe.Token}; memory only; game session closed after {sent.Count} frames sent");
             return Persist(new() { AccountStep = "OK", Kbe = kbe, Token = kbe.Token, KbeFramesSent = sent.ToArray(), Detail = "token received" });
         }
         catch

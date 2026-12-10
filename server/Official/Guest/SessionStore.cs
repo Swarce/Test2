@@ -1,18 +1,15 @@
-using System.Text.Json;
-
 namespace Cnr.Official.Guest;
 
 /// <summary>
-/// session.json in the guest folder: the /api token of the guest, when it was obtained and the FRONTEND origin it was obtained for
-/// (design §6A.4, §6A.6, §8, §L.3.7). A stored token is valid only until (a) an /api read rejects it or (b) it is older than
-/// 24 hours; and it is presented only to the FRONTEND origin it was obtained for. A rejected, expired or
-/// foreign-origin token is deleted at once. The file lives in the guest folder (the phone's internal app storage; the PC
-/// tool has no login and no guest folder), and its value is never printed (logs say <c>token: present (n chars)</c>).
-/// The phone no longer writes it (design §K.4.4: a token dies with its game session, so a stored token is useless after
-/// a restart); <see cref="DeleteStoredFile"/> removes a file left by an older build, unread.
+/// The <c>session.json</c> an older build kept in the guest folder (the /api token, design §6A.6). The token now lives
+/// in memory only, as long as its game session (design §K.4.4: a token dies with its game session, so a stored token
+/// is useless after a restart); nothing writes or reads the file any more, and <see cref="DeleteStoredFile"/> removes
+/// one left behind, unread.
 /// </summary>
-public sealed class SessionStore
+public static class SessionStore
 {
+    public const string FileName = "session.json";
+
     /// <summary>Delete <c>session.json</c> in <paramref name="guestDir"/> without reading it; true when one was there.</summary>
     public static bool DeleteStoredFile(string guestDir)
     {
@@ -25,117 +22,20 @@ public sealed class SessionStore
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
-
-    public const string FileName = "session.json";
-    public const string Format = "cnr-workshop-session";
-    public const int FormatVersion = 1;
-
-    private readonly string _path;
-    private readonly Func<DateTimeOffset> _clock;
-    private readonly TimeSpan _maxAge;
-    private SessionToken? _stored;
-    private string? _storedOrigin;
-    private DateTimeOffset _storedUtc;
-
-    /// <summary>The token that may be presented to the bound FRONTEND origin, or null.</summary>
-    public SessionToken? Current { get; private set; }
-    /// <summary>True when <see cref="Current"/> was obtained by a login in this run (not loaded from disk).</summary>
-    public bool CurrentFromThisRun { get; private set; }
-    /// <summary>When the current token was obtained (UTC).</summary>
-    public DateTimeOffset? CurrentObtainedUtc => Current == null ? null : _storedUtc;
-
-    /// <param name="guestDir">The guest folder (the same folder as guest.json).</param>
-    /// <param name="maxAge">At most <see cref="GuestConstants.TokenMaxAge"/> (overridable only downwards).</param>
-    public SessionStore(string guestDir, Func<DateTimeOffset> clock, TimeSpan? maxAge = null)
-    {
-        _path = Path.Combine(guestDir, FileName);
-        _clock = clock;
-        _maxAge = maxAge is { } m && m < GuestConstants.TokenMaxAge ? m : GuestConstants.TokenMaxAge;
-        LoadFile();
-    }
-
-    /// <summary>True when a token is stored on disk (whatever its origin) that is not yet too old: used before the
-    /// router check to predict whether a login will be needed.</summary>
-    public bool HasFreshStoredToken
-    {
-        get
-        {
-            var now = _clock();
-            return _stored != null && now >= _storedUtc && now - _storedUtc < _maxAge;
-        }
-    }
-
-    /// <summary>Bind to the FRONTEND origin of this run's accepted router answer. A stored token for another origin,
-    /// an expired one or one from the future is deleted and never presented.</summary>
-    public void Bind(string frontendOrigin)
-    {
-        Current = null; CurrentFromThisRun = false;
-        if (_stored == null) return;
-        if (_storedOrigin != frontendOrigin || !HasFreshStoredToken) { Invalidate(); return; }
-        Current = _stored;
-    }
-
-    /// <summary>Store this run's new token for <paramref name="frontendOrigin"/> (atomic write).</summary>
-    public void Save(SessionToken token, string frontendOrigin)
-    {
-        var now = _clock();
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        using var ms = new MemoryStream();
-        using (var w = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
-        {
-            w.WriteStartObject();
-            w.WriteString("format", Format);
-            w.WriteNumber("formatVersion", FormatVersion);
-            w.WriteString("note", "The throwaway workshop guest's reading pass. Not yours, but do not post this file.");
-            w.WriteString("token", token.ValueForStore);
-            w.WriteString("obtainedUtc", GuestIdentity.Iso(now));
-            w.WriteString("frontendOrigin", frontendOrigin);
-            w.WriteEndObject();
-        }
-        AtomicFile.Write(_path, ms.ToArray());
-        _stored = token; _storedOrigin = frontendOrigin; _storedUtc = DateTimeOffset.FromUnixTimeSeconds(now.ToUnixTimeSeconds());
-        Current = token; CurrentFromThisRun = true;
-    }
-
-    /// <summary>Delete the stored token (an /api read rejected it, it expired, or FRONTEND changed).</summary>
-    public void Invalidate()
-    {
-        Current = null; CurrentFromThisRun = false; _stored = null; _storedOrigin = null;
-        try { if (File.Exists(_path)) File.Delete(_path); } catch (IOException) { }
-    }
-
-    private void LoadFile()
-    {
-        if (!File.Exists(_path)) return;
-        try
-        {
-            using var doc = JsonDocument.Parse(File.ReadAllBytes(_path));
-            var e = doc.RootElement;
-            if (S(e, "format") != Format || !e.TryGetProperty("formatVersion", out var v) || v.GetInt32() != FormatVersion) { Invalidate(); return; }
-            if (!SessionToken.TryCreate(S(e, "token"), out var t)) { Invalidate(); return; }
-            var origin = S(e, "frontendOrigin");
-            var when = S(e, "obtainedUtc");
-            if (origin == null || when == null) { Invalidate(); return; }
-            _stored = t; _storedOrigin = origin; _storedUtc = GuestIdentity.Time(when);
-        }
-        catch (Exception x) when (x is JsonException or FormatException or InvalidOperationException) { Invalidate(); }
-    }
-
-    private static string? S(JsonElement e, string n) => e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 }
 
 /// <summary>
-/// The run's shared login budget, passed to both gates (design §6A.5, §L.3.7, §K.4.4). <see cref="LoginPermitted"/> is
+/// The process's shared login budget, passed to both gates (design §6A.5, §L.3.7, §K.4.4). <see cref="LoginPermitted"/> is
 /// true only when no token is held, this budget's login slots are not used up, the guest is usable, the rolling daily
 /// cap (<see cref="GuestConstants.LoginsPer24h"/> per guest) allows it and, where a minimum spacing is set (the phone:
-/// 60 s), the previous L1 is long enough ago (in-process on the monotonic clock, across restarts from guest.json). A PC
-/// run has ONE slot; the phone's process budget has <see cref="GuestConstants.LoginsPerProcess"/>; never more. L1 and the
+/// 60 s), the previous L1 is long enough ago (in-process on the monotonic clock, across restarts from guest.json). The
+/// phone's process budget has <see cref="GuestConstants.LoginsPerProcess"/> slots, never more. L1 and the
 /// game-session handshake each consume their slot BEFORE the send (the L1 slot also records the login time in
 /// guest.json and saves it first), so a failure after the send still counts and nothing can loop. One handshake per L1.
 /// </summary>
 public sealed class RunBudget
 {
-    /// <summary>The most logins one budget (one PC run, one phone process) may ever hold.</summary>
+    /// <summary>The most logins one budget (one phone process) may ever hold.</summary>
     public const int MaxLoginsPerBudget = GuestConstants.LoginsPerProcess;
 
     private readonly Func<bool> _tokenHeld;
@@ -150,11 +50,8 @@ public sealed class RunBudget
     private int _stillHeld;
     private TimeSpan? _stillHeldUntil;
 
-    /// <param name="loginSlots">1 (PC run, the default) up to <see cref="MaxLoginsPerBudget"/> (a phone process).</param>
-    public RunBudget(GuestIdentity guest, SessionStore session, Func<DateTimeOffset> clock, Action persist, int loginSlots = 1)
-        : this(guest, () => session.Current != null, clock, persist, loginSlots) { }
-
     /// <param name="tokenHeld">True while a token is held (no login is needed then).</param>
+    /// <param name="loginSlots">1 (the default) up to <see cref="MaxLoginsPerBudget"/> (the phone's process budget).</param>
     /// <param name="minSpacing">The least time between two L1 sends (the phone: <see cref="GuestConstants.MinLoginSpacing"/>).</param>
     /// <param name="monotonic">The in-process clock of the spacing (null: the wall clock from guest.json only).</param>
     /// <param name="settleUntil">The phone (embLIVE2 F4): until when (monotonic) the official server is still releasing
@@ -173,7 +70,11 @@ public sealed class RunBudget
     public bool L1Used => LoginsThisRun > 0;
 
     /// <summary>The daily cap allows one more login now.</summary>
-    public bool DailyCapAllows => Guest.LoginsInLast24h(_clock()) < GuestConstants.LoginsPer24h;
+    public bool DailyCapAllows => LoginsInLast24h < GuestConstants.LoginsPer24h;
+
+    /// <summary>The guest's logins in the rolling 24 hours (read under the budget's lock: a login records into the same
+    /// list on another thread).</summary>
+    public int LoginsInLast24h { get { lock (_sync) return Guest.LoginsInLast24h(_clock()); } }
 
     public bool LoginPermitted => LoginDenial == null;
 
@@ -189,7 +90,7 @@ public sealed class RunBudget
                 if (_kbe != _l1) return "the previous login's game-session step has not run";
                 if (_l1 >= LoginSlots) return $"LOGIN_CAP: all {LoginSlots} logins of this run are used";
                 var now = _clock();
-                if (!DailyCapAllows)
+                if (Guest.LoginsInLast24h(now) >= GuestConstants.LoginsPer24h)    // one clock read for the check and the wait
                 {
                     var inWindow = Guest.LoginUtc.Where(t => t <= now && now - t < TimeSpan.FromHours(24)).OrderBy(t => t).ToList();
                     var next = inWindow[inWindow.Count - GuestConstants.LoginsPer24h] + TimeSpan.FromHours(24) - now;

@@ -68,7 +68,7 @@ public sealed class GatedTransportTests
         var reply = RouterReplyBytes(1, Group(0, "1", "product", DefaultServers(frontendProto: 1, s3Proto: 1)));
         var peer = new InMemoryHttpPeer();
         using var sender = new HttpClientSender(peer.Connect, useProxy: false);
-        var gate = new SendGate(GatePolicy.Crawl(null, false, false), Front);
+        var gate = new SendGate(TestPolicies.Reads(false, false), Front);
         gate.AcceptRouter(Cnr.Official.RouterReply.Parse(reply));
         var transport = new GatedTransport(gate, sender, new RateLimiter(() => DateTimeOffset.UnixEpoch, (_, _) => Task.CompletedTask));
 
@@ -108,7 +108,7 @@ public sealed class GatedTransportTests
         var reply = RouterReplyBytes(1, Group(0, "1", "product", DefaultServers(frontendProto: 1, s3Proto: 1)));
         var peer = new InMemoryHttpPeer();
         using var sender = new HttpClientSender(peer.Connect, useProxy: false);
-        var gate = new SendGate(GatePolicy.Crawl(null, false, false), Front);
+        var gate = new SendGate(TestPolicies.Reads(false, false), Front);
         gate.AcceptRouter(Cnr.Official.RouterReply.Parse(reply));
         var transport = new GatedTransport(gate, sender, new RateLimiter(() => DateTimeOffset.UnixEpoch, (_, _) => Task.CompletedTask));
         peer.Respond = _ => (200, DefaultRankAnswer(), null);

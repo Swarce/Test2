@@ -22,11 +22,11 @@ public sealed class GuestGateTests : IDisposable
 
     private const string R = "0123456789abcdef0123456789abcdef";
 
-    private (GuestIdentity, SessionStore, RunBudget) Guest(bool kbeDone = false)
+    private (GuestIdentity, TokenBox, RunBudget) Guest(bool kbeDone = false)
     {
         var g = GuestIdentity.ForTest(R, SyntheticGuest.BusinessId, Today, kbeDone);
-        var s = new SessionStore(_dir, _time.Clock);
-        return (g, s, new RunBudget(g, s, _time.Clock, () => { }));
+        var s = new TokenBox();
+        return (g, s, new RunBudget(g, () => s.Value != null, _time.Clock, () => { }));
     }
 
     private static byte[] L1Body(string id = R, bool country = true, bool autoCreate = true, string? token = null,
@@ -82,16 +82,16 @@ public sealed class GuestGateTests : IDisposable
     }
 
     [Fact]
-    public void L1_only_once_per_PC_run_and_never_with_a_token_stored_or_an_unusable_guest()
+    public void L1_only_once_per_budget_slot_and_never_with_a_token_held_or_an_unusable_guest()
     {
-        var (g, s, b) = Guest();
+        var (g, _, b) = Guest();
         var rule = new GuestLoginRule(g, b);
         rule.Check(GuestRequests.Body(g));
         Assert.Throws<GateRefused>(() => rule.Check(GuestRequests.Body(g)));
 
         var (g2, s2, b2) = Guest();
         Assert.True(SessionToken.TryCreate("stored-token", out var t));
-        s2.Save(t!, "https://frontend.example:8443");
+        s2.Value = t;
         Assert.Throws<GateRefused>(() => new GuestLoginRule(g2, b2).Check(GuestRequests.Body(g2)));
 
         var (g3, _, b3) = Guest();
@@ -111,7 +111,7 @@ public sealed class GuestGateTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => probe.UseSession(() => null, new GuestLoginRule(g, b)));
 
         var gate = new SendGate(GatePolicy.Live(), Front);
-        gate.UseSession(() => s.Current, new GuestLoginRule(g, b));
+        gate.UseSession(() => s.Value, new GuestLoginRule(g, b));
         Assert.False(gate.Allows(l1, out why)); // no router answer yet
         gate.AcceptRouter(DefaultRouter());
         var elsewhere = l1 with { Url = "https://gateway.example:16001" + GuestConstants.ReqLoginPath };
@@ -129,14 +129,14 @@ public sealed class GuestGateTests : IDisposable
     {
         var (g, s, b) = Guest();
         var gate = new SendGate(GatePolicy.Live(), Front);
-        gate.UseSession(() => s.Current, new GuestLoginRule(g, b));
+        gate.UseSession(() => s.Value, new GuestLoginRule(g, b));
         gate.AcceptRouter(DefaultRouter());
         var fe = gate.Targets!.Frontend;
         Assert.False(gate.Allows(OfficialRequests.GetShareFileRank(fe, UserFileType.Weapon, RankType.Hot, SubRankType.All, 0, 0, 12), out var why));
         Assert.Contains("no session token", why);
         Assert.True(SessionToken.TryCreate("tok-a", out var a));
         Assert.True(SessionToken.TryCreate("tok-b", out var other));
-        s.Save(a!, fe.Origin);
+        s.Value = a;
         Assert.True(gate.Allows(OfficialRequests.GetShareFileRank(fe, UserFileType.Weapon, RankType.Hot, SubRankType.All, 0, 0, 12, token: a), out why), why);
         Assert.False(gate.Allows(OfficialRequests.GetShareFileRank(fe, UserFileType.Weapon, RankType.Hot, SubRankType.All, 0, 0, 12, token: other), out _));
         Assert.False(gate.Allows(OfficialRequests.GetShareFileRank(fe, UserFileType.Weapon, RankType.Hot, SubRankType.All, 0, 0, 12), out _));
@@ -147,28 +147,41 @@ public sealed class GuestGateTests : IDisposable
     }
 
     [Fact]
-    public void A_stored_token_is_presented_only_to_its_FRONTEND_origin_and_only_for_24_hours()
+    public void The_daily_cap_reads_the_clock_once_so_a_wall_clock_step_back_cannot_break_it()
+    {
+        var g = GuestIdentity.ForTest(R, SyntheticGuest.BusinessId, Today);
+        g.RecordLogin(Today - TimeSpan.FromHours(24.5));
+        for (int i = 0; i < GuestConstants.LoginsPer24h - 1; i++) g.RecordLogin(Today - TimeSpan.FromHours(2));
+        // the first clock read is "now"; every later one sees an NTP step back of one hour, which would pull the oldest
+        // login into the window: the denial must be judged on one reading (15 logins in the 24 hours before it)
+        int reads = 0;
+        var b = new RunBudget(g, () => false, () => reads++ == 0 ? Today : Today - TimeSpan.FromHours(1), () => { });
+        Assert.Null(b.LoginDenial);
+    }
+
+    [Fact]
+    public void A_token_prints_only_its_length()
     {
         Assert.True(SessionToken.TryCreate("tok-a", out var t));
-        new SessionStore(_dir, _time.Clock).Save(t!, "https://frontend.example:8443");
-        var s = new SessionStore(_dir, _time.Clock);
-        s.Bind("https://other.example:8443");
-        Assert.Null(s.Current);
-        Assert.False(File.Exists(Path.Combine(_dir, SessionStore.FileName))); // deleted at once
-
-        new SessionStore(_dir, _time.Clock).Save(t!, "https://frontend.example:8443");
-        _time.Advance(TimeSpan.FromHours(24));
-        var old = new SessionStore(_dir, _time.Clock);
-        old.Bind("https://frontend.example:8443");
-        Assert.Null(old.Current);
         Assert.Equal("token: present (5 chars)", t!.ToString());
+    }
+
+    [Fact]
+    public void An_old_session_file_is_deleted_without_being_read()
+    {
+        Directory.CreateDirectory(_dir);
+        var path = Path.Combine(_dir, SessionStore.FileName);
+        File.WriteAllText(path, "not even JSON");                 // an older build's file, whatever is in it
+        Assert.True(SessionStore.DeleteStoredFile(_dir));
+        Assert.False(File.Exists(path));
+        Assert.False(SessionStore.DeleteStoredFile(_dir));        // nothing there any more
     }
 
     // ------------------------------------------------------------------ KbeGate
 
     private async Task<(KbeGate Gate, KbeChannel Loginapp, FakeKbe Fake)> OpenGate()
     {
-        var (g, s, b) = Guest();
+        var (g, _, b) = Guest();
         b.ConsumeL1();
         var targets = DefaultRouter().SessionTargets!;
         var fake = new FakeKbe { HelloReply = [] }; // the server stays quiet: the test drives the frames

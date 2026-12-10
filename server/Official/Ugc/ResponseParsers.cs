@@ -22,10 +22,9 @@ public sealed record ShareItem(ulong Id, int Type, int SubType, string PreviewMd
 /// <summary>One ShadowFileData as served.</summary>
 public sealed record ShadowItem(ulong Id, int Type, string PreviewMd5, byte[] Raw);
 
-/// <summary>A decoded share list page (A1, A2, A3, A6). <see cref="NextMagicNumbers"/> only exists in
-/// GetShareFileRankResponse (field 3, V all.fds); empty otherwise.</summary>
-/// <see cref="NextCursor64"/> is SearchShareFile's u64 next cursor (A9); the int32 lists leave it equal to
-/// <see cref="NextCursorId"/>.
+/// <summary>A decoded share list page (A1, A2, A3, A6, A9). <see cref="NextMagicNumbers"/> only exists in
+/// GetShareFileRankResponse (field 3, V all.fds); empty otherwise. <see cref="NextCursor64"/> is SearchShareFile's
+/// u64 next cursor (A9); the int32 lists leave it equal to <see cref="NextCursorId"/>.</summary>
 public sealed record ShareListPage(int NextCursorId, IReadOnlyList<ShareItem> Files, IReadOnlyList<ulong> NextMagicNumbers,
     long NextCursor64 = 0);
 

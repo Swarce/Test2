@@ -46,7 +46,7 @@ public static class ExitCodes
     public static string Explain(Decision d) => d switch
     {
         Decision.ACCEPTED =>
-            "The official workshop answered a list without any login or token. A full read-only archive should be possible (expected; to be confirmed by the full run).",
+            "The official workshop answered a list without any login or token. Please send probe-decision.json to the project.",
         Decision.ACCEPTED_EMPTY =>
             "The official workshop accepted the request without a token but returned no usable item. That is ambiguous; the tool stops here. Please send probe-decision.json to the project.",
         Decision.REJECTED_AUTH =>
