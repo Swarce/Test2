@@ -78,6 +78,18 @@ expected behaviour, to be confirmed on a device.
   LoginExtraData 11/18/22/23/24 and CommonNotify EventVIPNotice; pumpkins / Xmas items 1000 + 500 a day). Every coupon
   spent fills the recharge counter. INFERRED tables (stage, exchange, tier rewards, prices) are named in
   `Online/Events/EventTables.cs` and the handler constants. Theme chests stay refused (NotInEvent) until their tables exist.
+- **Battle pass and tasks** (step 4; expected, to be confirmed on a device): `Online/BattlePass` (`/api battle-pass/*`
+  with GetCurrentSeason answered from the persisted state, tier claims from the generated tier table or a fallback,
+  free golden unlock, level upgrade, extra gifts past the last tier; the task collection generated per day / week from
+  the client's AllBattlePassTaskConfigs, deterministic per account, pushed at login as CommonNotify
+  BattlePassTaskCollection and moved by the one-minute timer, claims and the match hook; post-match exp capped at 50 a
+  day (moved out of KbeListener); game battle counter (LoginExtraData 16), level speed-up (LoginExtraData 26), growth
+  fund (AvatarData 30, records[32] while the premium pass is on), season weapon vote, extra match reward, handbook only
+  with `Handbook`) and `Online/Tasks` (achievement and daily tasks from the client's `task` table: ReceiveTaskRewards
+  with the task.client type_url, TaskNotify at login and after progress). Task progress mapping, the "Classic" modes,
+  handbook claim exp and level size, growth-fund gems and extra-gift contents are INFERRED and named in
+  `BattlePassTasks.cs`, `Progression.cs` and `Tasks/TaskHandlers.cs`. The season state resets when the one-year window
+  rolls forward.
 - **Client-baked tables** (battle-pass tiers, newbie, weekly retain, basic chest, COCGacha) are git-ignored `*.g.cs`
   partials next to `Config/Baked/BakedTables.cs`, written by `tools/gen_baked_tables.py` from the research extractors'
   output when `CNR_BAKED` is set for `scripts/build.sh`; absent, the tables are empty and the features fall back.

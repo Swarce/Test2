@@ -112,8 +112,8 @@ public sealed class BattlePassSeeder : IOnlineSeeder
 }
 
 /// <summary>
-/// The battle-pass match hook (design §2.4 "Match hook"): a newly recorded match moves today's, this week's and the
-/// fixed tasks it maps to (<see cref="BattlePassTasks.Progress"/>; one BattlePassTaskValueChanged each, absolute counts;
+/// The battle-pass match hook (design §2.4 "Match hook"): a newly recorded match moves today's and this week's tasks it
+/// maps to (the fixed season tasks 78 / 79 have no offline source) (<see cref="BattlePassTasks.Progress"/>; one BattlePassTaskValueChanged each, absolute counts;
 /// only while the ServerSwitches push is on, since the client needs the collection), the game battle counter of its
 /// mode and level speed-up key 4 (while the events are on), and handbook daily task 2 (while the handbook is on).
 /// </summary>
