@@ -12,7 +12,8 @@
 | `tests/Cnr.Tests` | xunit v3 | unit tests on synthetic data, plus real-game tests behind `CNR_*` |
 | `tools/research` | Python + `rvamap` | facts derived from the player's copy; output in `build/research` |
 | `tools/navgen` | `Cnr.NavGen`, `cnr-navgen` | bot navmesh generator used by the patcher (patch time, from the player's copy; outputs never committed) and its dev CLI |
-| `tools/workshop-archive` | `cnr-workshop-archive` | PC-only, one-time, read-only archive of the official workshop before the 16 January 2027 shutdown ([workshop-archive.md](workshop-archive.md)); step 1 (the empty-token probe) so far |
+| `server/Official` | `Cnr.Official` | read-only official-workshop client code shared by the PC tool and (later) the embedded server's live gallery: the HTTP send gate and typed builders (A0-A9, G1-G3), the router reply, the one throwaway guest login (account L1 + game-session handshake, gated), a random source and a managed SHA-256. No crypto library, no HttpClient, no P/Invoke; references only the wire primitives of `Cnr.Services` |
+| `tools/workshop-archive` | `cnr-workshop-archive` | PC-only, read-only probe tool for the official workshop ([workshop-archive.md](workshop-archive.md)): `probe` (no login) and the guest pre-flight `login` / `guest-check`, on top of `Cnr.Official`; the PC archive crawl is dropped (live on the phone instead) |
 | `scripts/build.sh` | | single entry point |
 
 ## Rules
@@ -28,9 +29,13 @@
 - **Saves are written atomically** (`AtomicFile`: temp file, flush, rotate five backups, rename) and a file
   that cannot be read is never overwritten.
 - **Deterministic and offline.** No network calls from the server or the patcher. The only outbound code in the
-  repository is `tools/workshop-archive` (PC only): every request goes through its `SendGate` (one allow list:
-  router-given hosts, `/api/ugc` reads A1-A8, S3 GETs, token absent, ids only from earlier official answers), no
-  server project may reference it, and its tests use fake senders only (never a live call). Time comes from `IClock`
+  repository is `server/Official` (`Cnr.Official`) and the PC tool on top of it: every HTTP request goes through
+  the one `SendGate` (allow list: router-given hosts, `/api/ugc` reads A1-A9 by policy, S3 GETs, the guest's account
+  login L1 only with an attached session and its run budget, the token absent or exactly the guest's, ids only from
+  official answers), and every game-session byte through `KbeGate` (six handshake ids, then sealed). `Socket.Connect`
+  appears only in `Kbe/TcpKbeConnector`, `HttpClient` only in the tool's `Net/HttpClientSender`. `Cnr.Core` and
+  `Cnr.Services` reference neither; IL scans in the tests pin all of this, and the tests use fakes only (never a live
+  call). Time comes from `IClock`
   so tests (and later the events calendar) can move it.
 - **Logs**: one file per start in `<data>/logs`, ten kept. Every request is logged with sizes, status and
   duration; unhandled endpoints are logged as `FALLBACK` / `UNHANDLED` once so they are easy to find.

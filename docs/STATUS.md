@@ -1368,3 +1368,28 @@ As decided, the probe stopped: no login was attempted, nothing was created. The 
 object-storage bucket (downloads by known id need no token, as the client code shows); one anonymous bucket-listing
 request (player-approved) was refused with AccessDenied, so the catalogue cannot be enumerated without the listing API.
 Next decision (player): a single throwaway guest login for listing, downloads by known id only, or stop.
+
+**Live official workshop, part (a): shared library + guest login (2026-12-10).** User decisions: one throwaway guest
+login like a fresh install's guest start (random id made by the server, one guest per install, never the player's
+account or device id), the workshop shown live on the phone (PC crawl / pack / import dropped), strictly read-only
+beyond the login, the rest stays offline. New project `server/Official` (`Cnr.Official`, AOT/trim analyzers on): the send
+gate, builders and router code moved out of the PC tool (`git mv`), plus the completed guest login: L1
+`account/ReqLogin` (223-byte first-launch / 221-byte sign-in shape, re-checked byte for byte by rule L1), the
+game-session handshake through `KbeGate` (ids 4, 3, 10, 200, 202, 206 only, in order, once each, then sealed and
+closed as soon as LoginExtraData field 3 arrives), token extraction, `guest.json` / `session.json` stores (atomic;
+R written before L1), the run budget (one login per PC run, at most two per phone process, at most 3 per 24 h, lock
+codes make the guest unusable for good), `IRandomSource` (`/dev/urandom` on the phone, the OS CSPRNG in the PC tool) and
+a managed SHA-256 for the Greetings-constant check (no System.Security.Cryptography in the library). The businessId is
+looked up in candidate files of the player's own copy; nothing game-derived is committed. `GatePolicy.Live` (reads
+A1-A9 with the guest token, G1-G3, never a write), A9 SearchShareFile (an official creator's page; a typed keyword only
+with live search on, default off), systemTag / subType by range under the live policy (checker C5), and an
+`ISeenIds` hook for the phone's persistent seen ids. The PC tool now references only `Cnr.Official`; `probe` is
+unchanged, `login` / `guest-check` run the same library code (Windows and Linux builds checked: linux-x64 dry runs
+here). Tests: the end-to-end guest flow against a fake account API (also one built on our own server's
+`AccountHandlers`) and a fake KBE built with our server's KBE encoders (outcomes, budgets, token reuse / re-login /
+TOKEN_REJECTED, timeouts with one tick per connection, loopback / private baseapp refused), rule L1, the token rule,
+`KbeGate`, the frame reader, FIPS SHA-256 vectors, `/dev/urandom`, the live policy and A9, IL scans (no crypto, no
+HttpClient, no P/Invoke in the library; literals pinned to `GuestConstants` / `RouterReply`). No live call anywhere;
+this container cannot reach the official FRONTEND or KBE. Not yet wired into the embedded server (parts b and c).
+Expected; to be confirmed on a device.
+

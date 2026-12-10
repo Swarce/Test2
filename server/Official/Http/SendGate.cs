@@ -87,8 +87,8 @@ public sealed record QueryShape(
     IReadOnlyList<ulong> Ids);
 
 /// <summary>
-/// THE single outbound send gate (design §5.1 layer 2, §5.2). <see cref="GatedTransport"/> is the only code that
-/// touches the network and it calls <see cref="Check"/> on the final verb, URL, headers and body bytes of every
+/// THE single outbound HTTP send gate (design §5.1 layer 2, §5.2, §L.4.4), the same code on the PC and the phone.
+/// <see cref="GatedTransport"/> is the only code that touches the network and it calls <see cref="Check"/> on the final verb, URL, headers and body bytes of every
 /// request first. The gate is independent of the request builders: it parses the bytes itself, validates every
 /// field, re-encodes the request canonically and requires byte equality, so nothing it did not understand can pass.
 /// Rules (all must hold):
@@ -96,7 +96,8 @@ public sealed record QueryShape(
 /// <item>scheme https (http only where the router reply said Http for that key); host and port exactly the front
 /// literal (no override exists), or FRONTEND / S3 from an accepted official router reply; canonical URL, no query, fragment,
 /// percent-escape, backslash, user info, "..", "//" or trailing "/";</item>
-/// <item>POST only for {front}/router/ServerCheck and {FRONTEND}/api/ugc/{M} with M in the policy (A1-A8);
+/// <item>POST only for {front}/router/ServerCheck and {FRONTEND}/api/ugc/{M} with M in the policy (A1-A8; A9
+/// SearchShareFile only under <see cref="GatePolicy.Live"/>);
 /// GET only on S3 for Share|Shadow/(Data|Preview)/{TypeName}/{id} and Show/UserFileUserIcon/{id};</item>
 /// <item>the router body is exactly the stock fresh-install body {1 1, 2 "GOOGLEPLAY", 3 "v18.6.0", 4 "v0.0.0"} (field 1 changed only when the player chose
 /// --router-language); an /api body is APIRequest with the token (field 1) ABSENT (probe) or exactly the session's

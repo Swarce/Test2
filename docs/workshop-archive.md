@@ -12,6 +12,16 @@ of the tool; it can only be built once we know the probe's answer.
 Expected; to be confirmed by your probe result. Nobody on the project can run the probe for you: the official port
 is blocked from our build machines.
 
+> **Update (10 December 2026): the plan changed.** The probe answered REJECTED_AUTH (listing needs a login), and you
+> decided: (1) one throwaway **guest** login is allowed, made exactly like a fresh install's guest start (never your
+> Google account, never your account, never your phone's real device id: a random id, one guest per install);
+> (2) the workshop will be shown **live on the phone**: the patched game's own built-in server asks the official
+> workshop while you browse, until the shutdown; (3) strictly read-only beyond that login. So the **PC archive
+> (crawl, pack, import) is dropped** and will not be built. This tool keeps the `probe` command unchanged and gains
+> `login` and `guest-check` (see [The guest commands](#the-guest-commands-optional-pre-flight)): they run the very
+> same guest-login code the phone will use, so you can try it on a PC first if you like. The live phone feature comes
+> in a later build. Expected; to be confirmed on a device.
+
 ## What the probe does
 
 It sends **at most two requests**, in this order, and stops at the first problem:
@@ -118,6 +128,29 @@ If your PC uses a proxy (the system proxy setting), the tool uses it too. It sti
 names itself first and refuses to send if a name points into a private network; if your PC cannot look up names
 without the proxy, the result is UNREACHABLE.
 
+## The guest commands (optional pre-flight)
+
+`login` and `guest-check` use the same shared code as the phone (`server/Official` in the repository):
+
+- `login`: the router check and, only when no valid reading pass is stored, **one** guest login: the account login
+  (`POST {FRONTEND}/api/account/ReqLogin`, byte for byte the shape a fresh install sends, with a random 32-character id
+  made by the tool as account name, password and device id) and the game-session handshake (TCP to the router's
+  game-session server and the second server it names: hello, login, hello, loginBaseapp, at most one keep-alive tick
+  each, nothing else), which hands out the reading pass. Both connections are closed at once.
+- `guest-check`: the same, then **one** Weapon / Hot list page with the reading pass. It writes
+  `guest-decision.json` (no personal data, no guest id, no token).
+
+Rules enforced by the send gates (tests check every one): at most one login per run and at most **3 per 24 hours** per
+folder; a stored reading pass is reused for up to 24 hours instead of logging in again; a lock or ban answer marks the
+guest unusable and nothing is ever sent for it again; no other account method, no game-session call beyond the
+handshake, and no write of any kind. The first run needs the game's public Greetings constant once (your own game file
+with `--game-file`, or `CNR_XAPK`, or `--business-id`); `--dry-run` shows every byte with placeholders.
+
+The guest lives in `<out>/guest/` (`guest.json`: the random id and generic device strings; `session.json`: the
+reading pass). Neither is your data, but **do not post that folder**, and do not start a new folder to get a second
+guest. Outgoing ports 15030, 15443 and 20013 (and the second game-session port) must be open. Expected; to be confirmed
+by your run.
+
 ## The results
 
 | result | exit code | meaning | what to do |
@@ -154,7 +187,7 @@ them, and they must not be committed anywhere.
 ## Timeline
 
 - **Now:** run the probe (seconds) and send `probe-decision.json`.
-- **Then:** if the result is ACCEPTED, a later release adds the full archive run (it can take a day or more; start
-  it as early as possible, by 2 January 2027 at the latest).
+- **Then:** the probe answered REJECTED_AUTH; the PC archive run is dropped (see the update at the top). The
+  workshop will be shown live on the phone by a later build, until the shutdown.
 - **16 January 2027:** the official servers close.
 - **1 February 2027:** the tool refuses to run.
