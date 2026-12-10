@@ -49,6 +49,15 @@ public static class UgcRules
     public static int Limit(LocalAccount a, uint type)
         => AvatarProfileCodec.UgcSeededTypes.Contains(type) ? (int)a.UgcLimits.GetValueOrDefault(type) : UnlimitedTypeCap;
 
+    /// <summary>Largest XxxProperty a file, share or shadow stores (the same bound as the KBE 67 echo,
+    /// <see cref="Cnr.Services.Kbe.AvatarStoreHandlers.MaxEchoBlobBytes"/>; the real properties are small). Bigger ones are refused: the
+    /// properties travel in the single login frame (AvatarData 8), which must stay under the KBE payload limit.</summary>
+    public const int MaxPropertyBytes = 4096;
+
+    /// <summary><paramref name="p"/> when it fits <see cref="MaxPropertyBytes"/>, else the empty (default) property; for
+    /// copies from records written before the cap.</summary>
+    public static byte[] Capped(byte[] p) => p.Length <= MaxPropertyBytes ? p : [];
+
     /// <summary>Bound on shares, shadows and follows per account.</summary>
     public const int MaxShares = 200, MaxShadows = 50, MaxFollows = 200, MaxHistory = 50;
 
@@ -168,13 +177,27 @@ public static class UgcCodec
         return w.ToArray();
     }
 
+    /// <summary>Most bytes of UGC properties one login's AvatarData 8 carries (<see cref="UgcItemValue(uint, uint, UgcIndexRef?, ref int)"/>).
+    /// The whole login goes out as one KBE frame (65535-byte payload limit; a bigger one is dropped and the client stalls
+    /// on loading), so the properties get a fixed share of it.</summary>
+    public const int LoginPropertyBudget = 16 * 1024;
+
     /// <summary>
     /// The value of one AvatarData.ugcItems entry: UgcItemData{1 limit, 2 nextId, &lt;oneof&gt;{1 properties: map&lt;uint32
     /// index, XxxProperty&gt;}}. nextId only once the type has handed out an index; the oneof only for a type that has one
     /// and holds files (entries in ascending index; an empty property is a valid default XxxProperty). With no UGC
-    /// state this is exactly the old <c>{limit}</c> value.
+    /// state this is exactly the old <c>{limit}</c> value. No byte budget (single-type callers).
     /// </summary>
     public static byte[] UgcItemValue(uint type, uint limit, UgcIndexRef? ugc)
+    {
+        int unlimited = int.MaxValue;
+        return UgcItemValue(type, limit, ugc, ref unlimited);
+    }
+
+    /// <summary>As <see cref="UgcItemValue(uint, uint, UgcIndexRef?)"/>, but the type's properties map is written only when
+    /// it fits <paramref name="budget"/> (then subtracted); otherwise the value is just {limit, nextId} and the client
+    /// has to fetch those files through GetUserFile. Expected; to be confirmed on a device.</summary>
+    public static byte[] UgcItemValue(uint type, uint limit, UgcIndexRef? ugc, ref int budget)
     {
         var value = new ProtoWriter();
         value.OptVarint(1, limit);
@@ -191,7 +214,12 @@ public static class UgcCodec
                 e.LenField(2, f.Property);
                 props.LenField(1, e.ToArray());
             }
-            value.LenField(oneof, props.ToArray());
+            var bytes = props.ToArray();
+            if (bytes.Length <= budget)
+            {
+                budget -= bytes.Length;
+                value.LenField(oneof, bytes);
+            }
         }
         return value.ToArray();
     }

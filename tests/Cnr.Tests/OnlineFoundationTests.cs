@@ -239,6 +239,44 @@ public sealed class OnlineFoundationTests
         Assert.True(frame.Length > 20_000, "the synthetic account should be large");
     }
 
+    [Fact]
+    public void Login_frame_stays_under_the_KBE_limit_with_large_UGC_properties_and_a_config_backed_seed()
+    {
+        // The same populated account plus: every UGC slot used with properties at the per-file cap (design §1.8), and a
+        // runtime config whose cosmetic tables make the ownership seed emit hundreds of ids per family (synthetic ids).
+        var a = new LocalAccount { AvatarId = 10_000_001 };
+        OnlineMigration.Run(a, DateTimeOffset.FromUnixTimeSeconds(T0), new OnlineSettings());
+        var o = a.Online;
+        for (uint i = 1; i <= 600; i++) { a.SystemWeapons.Add(i); a.WeaponLevels[i] = 30; o.Weapons.Plates[i] = [i, i + 1]; }
+        for (uint i = 1; i <= 800; i++) { a.SystemSkins.Add(i); a.SystemWeaponSkins.Add(5000 + i); }
+        for (uint i = 1; i <= 300; i++) a.SystemArmors.Add(i);
+        foreach (var t in AvatarProfileCodec.UgcSeededTypes) a.UgcLimits[t] = 150;
+        var big = new byte[Cnr.Services.Online.Ugc.UgcRules.MaxPropertyBytes];
+        big[0] = 0xa2; big[1] = 0x01;                                   // field 20, length-delimited (synthetic)
+        foreach (var t in new uint[] { 1, 2, 3, 7, 9, 12, 5, 8 })
+            for (uint i = 1; i <= 40; i++)
+                o.Ugc.Files.Add(new Cnr.Services.Online.Ugc.UgcFile { Type = t, Index = i, Property = big });
+        var cfg = new GameConfig(null);
+        foreach (var table in Enum.GetValues<CosmeticTable>())
+            cfg.Preload<IReadOnlyList<IdRow>>(GameConfig.CosmeticTableName(table),
+                Enumerable.Range(1, 400).Select(i => new IdRow((uint)(20_000 + i), false)).ToList());
+        cfg.Preload<IReadOnlyDictionary<uint, ArmorInlayRow>>("armor_inlay",
+            Enumerable.Range(1, 400).ToDictionary(i => (uint)(30_000 + i), i => new ArmorInlayRow((uint)(30_000 + i), 1)));
+        cfg.Preload<IReadOnlyDictionary<uint, ChatPhizRow>>("chat_phiz",
+            Enumerable.Range(1, 200).ToDictionary(i => (uint)(40_000 + i), i => new ChatPhizRow((uint)(40_000 + i), "pkg", true)));
+        var ctx = new LoginContext((ulong)T0, cfg, new OnlineSettings());
+        var datas = AvatarDataBuilder.Build(a, ctx);
+        var extra = LoginExtraDataBuilder.Build(a, ctx);
+        var args = new KbeWriter(); args.U64(a.AvatarId); args.U64((ulong)T0); args.Blob(datas); args.Blob(extra);
+        var frame = KbeMsg.RemoteMethodCall(KbeListener.AvatarEid, true, AvatarDef.Method_onConnectInitSuccessNew, args.ToArray());
+        // The UGC properties stay within their login budget, the seed is really there, and the frame fits with margin.
+        var ugc = new ProtoWriter();
+        AvatarProfileCodec.WriteUgcItems(ugc, a.UgcLimits, o.Ugc);
+        Assert.True(ugc.ToArray().Length < Cnr.Services.Online.Ugc.UgcCodec.LoginPropertyBudget + 1024, $"ugcItems {ugc.ToArray().Length} B");
+        Assert.Contains(TestData.Varint(20_400), Hex(datas));
+        Assert.True(frame.Length < KbeListener.MaxPayload - 4096, $"login frame {frame.Length} B");
+    }
+
     // ---- refusal table -------------------------------------------------------------------------------------
 
     /// <summary>The success shape of each refused kind's response (field 1), written by hand from the client's message

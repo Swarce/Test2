@@ -113,8 +113,9 @@ expected behaviour, to be confirmed on a device.
   CopyShadowFile always carry the file, so the client wrapper no longer throws; a local gallery of the player's own
   shares; instant review pass; own rows on the ranks; election and reviewer kinds "not in an election" / "not a
   checker"), `BytesStorageApi` answers `/api bytes-storage/*` (palette and homeland layout; a success always has its
-  detail), `UgcGetRouter` serves the S3 and STORAGE GETs in `GameServer` before the fallback (404 when absent, never
-  500). AvatarData 8 carries nextId and the per-type property maps; KBE 66/67/68/70 mirror the property the client now
+  detail; at most 8 keys per account), `UgcGetRouter` serves the S3 and STORAGE GETs in `GameServer` before the fallback (404 when absent, never
+  500). AvatarData 8 carries nextId and the per-type property maps (each property capped at 4 KB, all of them within a
+  16 KB login budget so the one-frame login stays under the KBE limit); KBE 66/67/68/70 mirror the property the client now
   holds (72 is not mirrored: the field depends on the weapon-effect config); custom icons use negative ids with
   AvatarInfo.iconMD5. MD5 and SHA-1 are managed code (`UgcHash`), because the OpenSSL shim is absent in the game
   process. INFERRED: the GetBattleSeasonMapStatus week flag, the share counter keys, the homeland content file name,

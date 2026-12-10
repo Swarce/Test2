@@ -173,7 +173,10 @@ public static class AvatarDataBuilder
         // stored limit (0 = locked, which reads exactly like a missing key). Seeded at every login so a code=1
         // NewExtendUgcItemLimit reply never hits the client's KeyNotFound (see AvatarProfileCodec.WriteUgcItems).
         // The online wave adds nextId and the per-type property maps of the player's own UGC files (design §2.9).
-        AvatarProfileCodec.WriteUgcItems(w, a.UgcLimits, a.Online.Ugc);
+        // The properties share a fixed login budget; types over it are logged (the client then fetches them itself).
+        var leftOut = AvatarProfileCodec.WriteUgcItems(w, a.UgcLimits, a.Online.Ugc);
+        if (leftOut.Count > 0)
+            Cnr.Core.Log.Warn("login", $"ugcItems: properties of type(s) {string.Join(",", leftOut)} left out (over the {Online.Ugc.UgcCodec.LoginPropertyBudget} B login budget)");
 
         // field 10: systemArmors map<uint32 armorId, SystemArmorExtraData{}> (empty value)
         foreach (var id in a.SystemArmors)

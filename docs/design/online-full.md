@@ -103,7 +103,14 @@ event exchange 5, ...) and reach the client through `onDailyContent` at login an
   the feature epoch, `isC2Open = true` (the client inverts it on arrival, so the stored value stays false as before).
   Never set: survival season, time-limited modes, theme-chest fields (unless `ThemeChests`), puzzle, check-ins, gift
   packs. Behind `PushServerSwitches` and `EventsAlwaysOn`.
-* The login AvatarData stays well under the 64 KB KBE frame limit (a budget test on a fully populated synthetic account).
+* The login goes out as ONE KBE frame (65535-byte payload limit; a bigger one is dropped and the client stalls on
+  loading), so the unbounded part, the UGC properties in AvatarData 8, is bounded twice: each stored property is capped
+  at 4 KB (`UgcRules.MaxPropertyBytes`: AddUserFile and the copies refuse a bigger one, the KBE write-through keeps the
+  old one), and the properties of one login share a 16 KB budget (`UgcCodec.LoginPropertyBudget`); a type whose map no
+  longer fits goes out as {limit, nextId} only and its properties are left to the client's GetUserFile path (logged).
+  Two budget tests: a fully populated synthetic account (under 48 KB), and the same with every UGC slot at the
+  property cap plus a config-backed ownership seed (under the frame limit with margin). Expected; to be confirmed on a
+  device (in particular, how the client treats a type sent without its property map).
 
 ### 1.6 Settings
 

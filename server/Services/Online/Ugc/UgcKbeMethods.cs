@@ -64,6 +64,7 @@ public sealed class UgcCustomItemMethod(ushort utype) : IKbeMethodHandler
             var next = edit(f.Property);
             if (next == null) { result = $"; UGC file ({type},{id}) property malformed, kept"; return false; }
             if (next.AsSpan().SequenceEqual(f.Property)) { result = $"; UGC file ({type},{id}) property unchanged"; return false; }
+            if (next.Length > UgcRules.MaxPropertyBytes) { result = $"; UGC file ({type},{id}) property {next.Length} B over the cap, kept"; return false; }
             f.Property = next;
             f.UpdateTime = ctx.UnixNow;
             result = $"; UGC file ({type},{id}) property mirrored ({next.Length} B)";
@@ -94,7 +95,7 @@ public sealed class UgcCommonHandlers : ICommonHandler
                 if (UgcRules.Find(a.Online.Ugc, UgcRules.Skin, skin) is not { } file) return false;
                 ok = true;
                 var next = UgcCodec.SetInt32Fields(file.Property, (1, 1));
-                if (next == null || next.AsSpan().SequenceEqual(file.Property)) return false;
+                if (next == null || next.Length > UgcRules.MaxPropertyBytes || next.AsSpan().SequenceEqual(file.Property)) return false;
                 file.Property = next;
                 return true;
             });

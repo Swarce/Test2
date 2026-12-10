@@ -299,17 +299,28 @@ public static class AvatarProfileCodec
     /// device): the seeded types as above, plus every type that holds files; per type UgcItemData{1 limit, 2 nextId,
     /// &lt;oneof by type&gt;{1 properties: index -&gt; XxxProperty}} (<see cref="Online.Ugc.UgcCodec.UgcItemValue"/>). The client's
     /// login reader builds its custom-item caches from these maps, so created items survive a relogin or a reinstall.
-    /// With no UGC state (or an untouched one) the bytes are exactly the seeded <c>{limit}</c> entries.
+    /// With no UGC state (or an untouched one) the bytes are exactly the seeded <c>{limit}</c> entries. The properties
+    /// share a fixed byte budget (<see cref="Online.Ugc.UgcCodec.LoginPropertyBudget"/>, ascending type order): a type whose
+    /// map does not fit any more goes out as {limit, nextId} only, so the login frame stays under the KBE limit.
+    /// Returns those types (empty when everything fit).
     /// </summary>
-    public static void WriteUgcItems(ProtoWriter w, IReadOnlyDictionary<uint, uint> limits, Online.Ugc.UgcIndexRef? ugc)
+    public static List<uint> WriteUgcItems(ProtoWriter w, IReadOnlyDictionary<uint, uint> limits, Online.Ugc.UgcIndexRef? ugc)
     {
+        int budget = Online.Ugc.UgcCodec.LoginPropertyBudget;
+        var skipped = new List<uint>();
         foreach (var type in Online.Ugc.UgcCodec.EmittedTypes(UgcSeededTypes, ugc))
         {
             var entry = new ProtoWriter();
             entry.VarintField(1, type);               // map key
-            entry.LenField(2, Online.Ugc.UgcCodec.UgcItemValue(type, limits.GetValueOrDefault(type), ugc)); // map value (always present)
+            int before = budget;
+            var value = Online.Ugc.UgcCodec.UgcItemValue(type, limits.GetValueOrDefault(type), ugc, ref budget);
+            // A written map always costs bytes (each entry carries its index), so an unchanged budget means left out.
+            if (budget == before && ugc != null && Online.Ugc.UgcRules.OneofField(type) != null && ugc.Files.Any(f => f.Type == type))
+                skipped.Add(type);
+            entry.LenField(2, value);                 // map value (always present)
             w.LenField(FUgcItems, entry.ToArray());
         }
+        return skipped;
     }
 
     /// <summary>NewExtendUgcItemLimitResponse{code = 1: Success, limit = 2: int32 new absolute limit}. The client

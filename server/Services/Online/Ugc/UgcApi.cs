@@ -140,7 +140,8 @@ public sealed class UgcApi
 
     /// <summary>AddUserFileRequest{1 type, 2 content, 3 initProperty, 4 index} -&gt; {1 errorCode (SUCCESS 0 omitted),
     /// 2 file UserFileData, 3 property = initProperty}. The index is the requested one when free, else the next counter
-    /// value. QUANTITY_LIMITED (2) at the slot limit, INVALID_TYPE (3) for an unknown type.</summary>
+    /// value. QUANTITY_LIMITED (2) at the slot limit or for an initProperty over <see cref="UgcRules.MaxPropertyBytes"/>
+    /// (it would ride in every login frame), INVALID_TYPE (3) for an unknown type.</summary>
     public ApiResult AddUserFile(ApiCall c)
     {
         var req = RequestFields.Parse(c.Request);
@@ -149,6 +150,8 @@ public sealed class UgcApi
         var acc = Account(c);
         if (req == null || acc == null) return Code(c, "AddUserFileResponse", AddAvatarOffline, req == null ? "malformed request" : "no account");
         if (!UgcRules.IsValidType(type)) return Code(c, "AddUserFileResponse", AddInvalidType, $"type {type}");
+        if (init.Length > UgcRules.MaxPropertyBytes)
+            return Code(c, "AddUserFileResponse", AddQuantityLimited, $"type {type}: initProperty {init.Length} B over {UgcRules.MaxPropertyBytes} B");
         ulong now = Now;
         UgcFile? made = null;
         int limit = 0, count = 0;
@@ -370,7 +373,7 @@ public sealed class UgcApi
             share.CouponPrice = req.U32(12);
             share.UpdateTime = now;
             share.Size = f.Size;
-            share.Property = f.Property;
+            share.Property = UgcRules.Capped(f.Property);
             if (shot.Length > 0) share.PreviewMd5 = UgcHash.Md5Hex(shot);
             share.History.Add(new UgcShareVersion { Version = share.Version, Info = req.Str(6), CreateTime = now });
             if (share.History.Count > UgcRules.MaxHistory) share.History.RemoveAt(0);
@@ -546,6 +549,8 @@ public sealed class UgcApi
                                string what, Action<LocalAccount> also, bool writePrice)
     {
         if (!UgcRules.IsValidType(type)) return Code(c, response, CopyInvalidType, $"{what}: type {type}");
+        if (property.Length > UgcRules.MaxPropertyBytes)
+            return Code(c, response, CopyQuantityLimited, $"{what}: property {property.Length} B over {UgcRules.MaxPropertyBytes} B");
         ulong now = Now;
         UgcFile? made = null;
         Ctx(acc.AccountId).Mutate(a =>
@@ -935,7 +940,7 @@ public sealed class UgcApi
             {
                 ShadowId = UgcRules.ShadowId(a.AvatarId, u.NextShadowId++), Type = type, Index = index, ShareId = f.ShareId,
                 ShareVersion = f.ShareVersion, Name = req?.Str(3) ?? "", ContentMd5 = f.Md5, Size = f.Size, CreateTime = now,
-                Property = f.Property,
+                Property = UgcRules.Capped(f.Property),
             };
             u.Shadows.Add(made);
             if (u.Shadows.Count > UgcRules.MaxShadows) { dropped = u.Shadows[0].ShadowId; u.Shadows.RemoveAt(0); }

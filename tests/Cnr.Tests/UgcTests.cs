@@ -183,6 +183,55 @@ public sealed class UgcTests
     }
 
     [Fact]
+    public void AddUserFile_refuses_an_initProperty_over_the_per_file_cap()
+    {
+        var e = new Env();
+        var over = new byte[UgcRules.MaxPropertyBytes + 1];
+        var r = Ok(e.Ugc.AddUserFile(Call("AddUserFile", w => { w.VarintField(1, 1); w.LenField(3, over); })), "AddUserFileResponse");
+        Assert.Equal("0802", Hex(r));                                      // QUANTITY_LIMITED, nothing stored
+        Assert.Empty(e.Acc.Online.Ugc.Files);
+        e.Add(1, init: new byte[UgcRules.MaxPropertyBytes]);               // exactly at the cap: accepted
+        Assert.Equal(UgcRules.MaxPropertyBytes, Assert.Single(e.Acc.Online.Ugc.Files).Property.Length);
+    }
+
+    [Fact]
+    public void Write_through_keeps_the_property_when_the_edit_would_pass_the_cap()
+    {
+        var e = new Env();
+        // A well-formed WeaponProperty at the cap: field 20 (length-delimited) filling it.
+        var w = new ProtoWriter();
+        w.LenField(20, new byte[UgcRules.MaxPropertyBytes - 4]);       // 2-byte tag + 2-byte length
+        var atCap = w.ToArray();
+        Assert.Equal(UgcRules.MaxPropertyBytes, atCap.Length);
+        var (i, _) = e.Add(1, init: atCap);
+        var r = e.K.Method(66, k => { k.U32(i); k.I32(50); });            // adds aimRate / maxAimRate
+        Assert.Single(r.Pushes);                                           // the reply still goes out
+        Assert.Contains("over the cap, kept", r.Log);
+        Assert.Equal(atCap, e.Acc.Online.Ugc.Files[0].Property);
+    }
+
+    [Fact]
+    public void Login_ugcItems_leave_out_property_maps_past_the_login_budget()
+    {
+        var e = new Env();
+        e.K.Edit(a => { a.UgcLimits[1] = 150; a.UgcLimits[2] = 150; });
+        for (int n = 0; n < 6; n++) e.Add(1, init: new byte[UgcRules.MaxPropertyBytes]);   // 24 KB of weapon properties
+        e.Add(2, init: [0x08, 0x01]);                                                         // one small skin property
+        var w = new ProtoWriter();
+        var leftOut = AvatarProfileCodec.WriteUgcItems(w, e.Acc.UgcLimits, e.Acc.Online.Ugc);
+        Assert.Equal([1u], leftOut);
+        Assert.True(w.ToArray().Length < 1024, $"ugcItems {w.ToArray().Length} B");
+        var entries = FieldChunks.Split(w.ToArray()).Items.Select(c => FieldChunks.Split(FieldChunks.Payload(c.Raw))).ToList();
+        // type 1: {1 limit 150, 2 nextId 7} only; type 2 still carries its map (oneof 4).
+        var t1 = FieldChunks.Split(FieldChunks.Payload(entries[0].Items.First(c => c.Field == 2).Raw));
+        Assert.Equal([1, 2], t1.Items.Select(c => c.Field).ToArray());
+        var t2 = FieldChunks.Split(FieldChunks.Payload(entries[1].Items.First(c => c.Field == 2).Raw));
+        Assert.Contains(4, t2.Items.Select(c => c.Field));
+        // Unbudgeted single-type encoding still writes the whole map.
+        Assert.True(UgcCodec.UgcItemValue(1, 150, e.Acc.Online.Ugc).Length > 6 * UgcRules.MaxPropertyBytes);
+    }
+
+    [Fact]
     public void ModUserFile_replaces_the_content_and_resets_the_review()
     {
         var e = new Env();
