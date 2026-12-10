@@ -33,6 +33,7 @@ public static class OnlineHandlers
         new Single.CancelMatchMethod(),
         new Single.ReqMatchMethod(),
         new Single.CustomModeResultMethod(),
+        new Benefit.CustomActionMethod(),
     ];
 
     /// <summary>Hooks run once per newly recorded match (CompetitionResultRequest), after the alias 42 push.</summary>

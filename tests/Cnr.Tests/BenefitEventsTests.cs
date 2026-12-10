@@ -164,6 +164,22 @@ public sealed class BenefitEventsTests
         Assert.Empty(k.Common("MoonLightEventGetGlobalLightsRequest").Value);                                // value 0
     }
 
+    [Fact]
+    public void Watch_ads_for_gem_becomes_a_grant_with_a_reward_list_and_other_actions_keep_200()
+    {
+        var k = new OnlineKit();
+        Action<KbeWriter> call(int action) => w => { w.I32(action); w.Unicode(""); w.I32(5); w.I32(0); w.I32(0); };
+        // onCustomActionResultNew(200, 1, 5, RewardList{Gem x50}).
+        var r = k.Method(AvatarDef.Req.NotifyCustomAction, call(1));
+        var p = Assert.Single(r.Pushes);
+        Assert.Equal((AvatarDef.Method_onCustomActionResultNew, "c8000000" + "01000000" + "05000000" + "06000000" + "0a0408021032"), (p.Alias, Hex(p.Args)));
+        for (int i = 1; i < CustomActionMethod.WatchAdsForGemDailyCap; i++) k.Method(AvatarDef.Req.NotifyCustomAction, call(1));
+        Assert.StartsWith("ffffffff", Hex(k.Method(AvatarDef.Req.NotifyCustomAction, call(1)).Pushes[0].Args));   // daily cap
+        // Action 3 keeps its 200 with no rewards and persists records[6] = 1, as before.
+        Assert.Equal("c8000000" + "03000000" + "05000000" + "00000000", Hex(k.Method(AvatarDef.Req.NotifyCustomAction, call(3)).Pushes[0].Args));
+        Assert.Equal(1u, k.Acc.Records[6]);
+    }
+
     // ---- chests ----------------------------------------------------------------------------------------------------
 
     [Fact]

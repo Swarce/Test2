@@ -67,6 +67,17 @@ expected behaviour, to be confirmed on a device.
   rows (70 custom armor, 74 mould, 103/104 card bag, 108 components). INFERRED constants (chest odds, debris rates, the
   card exchange cost, component rates) are named and commented in `Online/Weapons/WeaponTables.cs` and
   `Online/Badges/BadgeHandlers.cs`.
+- **Rewards and events** (step 3; expected, to be confirmed on a device): `Online/Benefit` (the coupon skip-ad path:
+  every ad ends in `SkipAdsRequest{Coupon}`, answered with the stored balance, never 0; ads / newbie / daily free gift /
+  FreeVip / rookie gifts; KBE 54 notifyCustomAction with WatchAdsForGem as a grant; `/api benefit/*` incl. the
+  GetWeeklyRetain / GetOfflineRewards / GetDailyTimeRangeRewards polled at every login and local redemption codes
+  (`RedemptionCodes`: "type,num[,itemId[,level]];..."); `/api recall/*` typed refusals; both /api services are registered
+  in `GameServer`) and `Online/Events` (CommonSlots, GetCustomSkinEntryReward, BuyItemWithCoupon from the client's
+  AllCouponItemGroups, PurchaseWithCoupon catalog, special offers in LoginExtraData 8 generated per day, COCGacha light
+  event, FestivalGacha EventVIP, cumulative recharge with ConfigNotify 23, DailyBattle counted by a match hook; login
+  LoginExtraData 11/18/22/23/24 and CommonNotify EventVIPNotice; pumpkins / Xmas items 1000 + 500 a day). Every coupon
+  spent fills the recharge counter. INFERRED tables (stage, exchange, tier rewards, prices) are named in
+  `Online/Events/EventTables.cs` and the handler constants. Theme chests stay refused (NotInEvent) until their tables exist.
 - **Client-baked tables** (battle-pass tiers, newbie, weekly retain, basic chest, COCGacha) are git-ignored `*.g.cs`
   partials next to `Config/Baked/BakedTables.cs`, written by `tools/gen_baked_tables.py` from the research extractors'
   output when `CNR_BAKED` is set for `scripts/build.sh`; absent, the tables are empty and the features fall back.
