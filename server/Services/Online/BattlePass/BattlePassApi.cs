@@ -51,12 +51,15 @@ public sealed class BattlePassApi
         R("UnlockGoldenRewards", h.UnlockGoldenRewards);
         R("UpgradeLevel", h.UpgradeLevel);
         R("ReceiveNextExtraGifts", h.ReceiveNextExtraGifts);
-        R("SlotBox", c =>
-        {
-            Log.Info("api", "<- battle-pass/SlotBox -> isSuccess=false (rerun pools need config 24, not sent)");
-            return ApiResult.Ok(Pkg + "SlotBoxResponse", []);
-        });
+        R("SlotBox", h.SlotBox);
         return h;
+    }
+
+    /// <summary>SlotBoxRequest -> isSuccess=false: the rerun pools need ConfigNotify 24, which is not in the client.</summary>
+    public ApiResult SlotBox(ApiCall c)
+    {
+        Log.Info("api", "<- battle-pass/SlotBox -> isSuccess=false (rerun pools need config 24, not sent)");
+        return ApiResult.Ok(Pkg + "SlotBoxResponse", []);
     }
 
     // ---- GetCurrentSeason -------------------------------------------------------------------------------------------
