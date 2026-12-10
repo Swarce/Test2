@@ -25,7 +25,10 @@ public sealed class FrontendService
 
     public IReadOnlyCollection<string> Registered => _handlers.Keys;
 
-    public HttpResponse Handle(HttpRequest req)
+    /// <summary>Synchronous form of <see cref="HandleAsync"/> (tests; never used by the HTTP server).</summary>
+    public HttpResponse Handle(HttpRequest req) => HandleAsync(req).GetAwaiter().GetResult();
+
+    public async Task<HttpResponse> HandleAsync(HttpRequest req)
     {
         // "/api/{service}/{method}"
         var parts = req.Path.Split('/', StringSplitOptions.RemoveEmptyEntries);
@@ -54,14 +57,17 @@ public sealed class FrontendService
         }
         else Log.Info("api", $"{service}/{method} {reqType} {WireMessage.Describe(reqBytes, 300)}");
         Stats.Inc("api.call");
-        return Reply(Dispatch(call));
+        return Reply(await DispatchAsync(call).ConfigureAwait(false));
     }
 
-    public ApiResult Dispatch(ApiCall call)
+    /// <summary>Synchronous form of <see cref="DispatchAsync"/> (tests and in-process callers).</summary>
+    public ApiResult Dispatch(ApiCall call) => DispatchAsync(call).GetAwaiter().GetResult();
+
+    public async Task<ApiResult> DispatchAsync(ApiCall call)
     {
         if (_handlers.TryGetValue($"{call.Service}/{call.Method}", out var h))
         {
-            try { return h.Handle(call); }
+            try { return h is IAsyncApiHandler a ? await a.HandleAsync(call).ConfigureAwait(false) : h.Handle(call); }
             catch (Exception e)
             {
                 Log.Error("api", $"{call.Service}/{call.Method} handler failed", e);

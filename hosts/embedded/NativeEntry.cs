@@ -58,7 +58,12 @@ public static class NativeEntry
                     ? $"https bridge: table from the loader (state {t.BridgeState()}: 0 = not tried yet)"
                     : "https bridge: none handed over (no live workshop)");
 
-                var server = new GameServer(settings);
+                // The live official workshop (design §L.3): only with the loader's HTTPS bridge; nothing is sent at start.
+                var server = new GameServer(settings, null, Live.LiveWiring.Factory(dataDir));
+                server.BridgeSelfCheck = Live.LiveWiring.SelfCheck();
+                Log.Info("embedded", server.OfficialGallery is { } g
+                    ? $"live workshop: {g.Status().State}"
+                    : "live workshop: not available (no HTTPS bridge); the gallery shows own shares only");
                 server.Start();
                 _server = server;
                 Log.Info("embedded", $"ready: http={settings.HttpPort} kbe={settings.KbePort}");

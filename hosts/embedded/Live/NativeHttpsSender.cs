@@ -109,6 +109,11 @@ internal sealed class NativeHttpsSender : IHttpSender
         catch (TimeoutException) { abandon.Cancel(); return NativeHttpsError.Timeout; }
     }
 
+    /// <summary>The status page's self-check over the handed-over table (the sender is made here, so no other type
+    /// ever constructs one outside a gated transport).</summary>
+    internal static Task<NativeHttpsError> SelfCheckAsync(NativeTransportFns fns, int httpPort, CancellationToken ct) =>
+        new NativeHttpsSender(fns, LiveIo.Shared).BridgeEchoCheckAsync(httpPort, ct);
+
     private static uint ClampMs(TimeSpan t) => (uint)Math.Clamp(t.TotalMilliseconds, 500, 20000);
 
     /// <summary>What a worker copied out of one native answer (all managed; nothing native survives the call).</summary>

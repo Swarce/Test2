@@ -13,6 +13,7 @@
 | `tools/research` | Python + `rvamap` | facts derived from the player's copy; output in `build/research` |
 | `tools/navgen` | `Cnr.NavGen`, `cnr-navgen` | bot navmesh generator used by the patcher (patch time, from the player's copy; outputs never committed) and its dev CLI |
 | `server/Official` | `Cnr.Official` | read-only official-workshop client code shared by the PC tool and (later) the embedded server's live gallery: the HTTP send gate and typed builders (A0-A9, G1-G3), the router reply, the one throwaway guest login (account L1 + game-session handshake, gated), a random source and a managed SHA-256. No crypto library, no HttpClient, no P/Invoke; references only the wire primitives of `Cnr.Services` |
+| `server/WorkshopLive` | `Cnr.WorkshopLive` | the live, read-only official workshop inside the embedded server (design §L.3): implements `Cnr.Services`' network-free `IOfficialGallery` on top of `Cnr.Official` (lazy guest session, live lists with merged offsets, item cache, bounded disk cache of S3 objects, copy sources, settings / kill switch / end of life, circuit breaker). It never holds a raw sender: the host's factory wraps its sender in a `GatedTransport` around the gate it builds. Wired only by `hosts/embedded`, only with the loader's HTTPS bridge |
 | `tools/workshop-archive` | `cnr-workshop-archive` | PC-only, read-only probe tool for the official workshop ([workshop-archive.md](workshop-archive.md)): `probe` (no login) and the guest pre-flight `login` / `guest-check`, on top of `Cnr.Official`; the PC archive crawl is dropped (live on the phone instead) |
 | `scripts/build.sh` | | single entry point |
 
@@ -36,7 +37,10 @@
   appears only in `Kbe/TcpKbeConnector`, `HttpClient` only in the tool's `Net/HttpClientSender` (the .NET transport for
   the PC and the tests). On the phone HTTPS goes through libcnrboot's JNI bridge (`hosts/embedded/native/https_bridge.c`,
   Java `HttpsURLConnection`), whose function table the loader hands to `cnr_set_native_transport`; there is no
-  DllImport of libcnrboot, and the native function pointers are called only in `Live/NativeHttpsSender`. `Cnr.Core` and
+  DllImport of libcnrboot, and the native function pointers are called only in `Live/NativeHttpsSender`. The live
+  gallery (`Cnr.WorkshopLive`) builds no request and opens no connection of its own: it gets a gated transport from the
+  host's factory and the game-session connector for the guest login; `Cnr.Services` sees it only as the network-free
+  `IOfficialGallery`, and every client write on an official item is answered locally. `Cnr.Core` and
   `Cnr.Services` reference neither; IL scans in the tests pin all of this, and the tests use fakes only (never a live
   call). Time comes from `IClock`
   so tests (and later the events calendar) can move it.

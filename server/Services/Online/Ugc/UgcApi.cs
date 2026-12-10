@@ -52,17 +52,23 @@ public sealed class UgcApi
     private readonly OnlineServices _online;
     private readonly UgcStore _blobs;
 
-    public UgcApi(AccountStore store, OnlineServices online, UgcStore blobs)
+    /// <summary>The live official workshop (design §L.3), or null: then every answer is exactly the local one.</summary>
+    public IOfficialGallery? Gallery { get; }
+
+    public UgcApi(AccountStore store, OnlineServices online, UgcStore blobs, IOfficialGallery? gallery = null)
     {
         _store = store;
         _online = online;
         _blobs = blobs;
+        Gallery = gallery;
     }
 
-    public static UgcApi Register(FrontendService api, AccountStore store, OnlineServices online, UgcStore blobs)
+    public static UgcApi Register(FrontendService api, AccountStore store, OnlineServices online, UgcStore blobs, IOfficialGallery? gallery = null)
     {
-        var h = new UgcApi(store, online, blobs);
+        var h = new UgcApi(store, online, blobs, gallery);
         void R(string method, Func<ApiCall, ApiResult> fn) => api.Register(new ApiHandler("ugc", method, fn));
+        // the live-capable reads and the "use" of official items (design §L.3.2, §L.3.5): async, local-only without a gallery
+        void A(string method, Func<ApiCall, Task<ApiResult>> fn) => api.Register(new AsyncApiHandler("ugc", method, fn));
         // own files
         R("AddUserFile", h.AddUserFile);
         R("ModUserFile", h.ModUserFile);
@@ -78,13 +84,13 @@ public sealed class UgcApi
         // sharing (local gallery)
         R("AddOrUpdateShareFile", h.AddOrUpdateShareFile);
         R("CancelShareFile", h.CancelShareFile);
-        R("SearchShareFile", h.SearchShareFile);
-        R("GetShareFile", h.GetShareFile);
-        R("GetShareFileRank", h.GetShareFileRank);
-        R("GetShareFileBySystemTags", h.GetShareFileBySystemTags);
-        R("GetShareFileVersionInfo", h.GetShareFileVersionInfo);
-        R("CopyShareFile", h.CopyShareFile);
-        R("BatchDownloadShareFiles", h.BatchDownloadShareFiles);
+        A("SearchShareFile", h.SearchShareFileAsync);
+        A("GetShareFile", h.GetShareFileAsync);
+        A("GetShareFileRank", h.GetShareFileRankAsync);
+        A("GetShareFileBySystemTags", h.GetShareFileBySystemTagsAsync);
+        A("GetShareFileVersionInfo", h.GetShareFileVersionInfoAsync);
+        A("CopyShareFile", h.CopyShareFileAsync);
+        A("BatchDownloadShareFiles", h.BatchDownloadShareFilesAsync);
         R("RateShareFile", h.RateShareFile);
         R("GetRateDetails", h.GetRateDetails);
         R("ViewShareFile", h.ViewShareFile);
@@ -94,13 +100,13 @@ public sealed class UgcApi
         R("AddRecommend", h.AddRecommend);
         R("DelRecommend", h.DelRecommend);
         R("GetRecommendLikes", h.GetRecommendLikes);
-        R("GetRecommends", h.GetRecommends);
-        R("GetSystemRecommends", c => h.Empty(c, "GetSystemRecommendsResponse", "no official maps offline"));
+        A("GetRecommends", h.GetRecommendsAsync);
+        A("GetSystemRecommends", h.GetSystemRecommendsAsync);
         // follows, users, ranks
         R("AddUserFollow", h.AddUserFollow);
         R("DelUserFollow", h.DelUserFollow);
         R("GetUserFollow", h.GetUserFollow);
-        R("GetUserInfoByIds", h.GetUserInfoByIds);
+        A("GetUserInfoByIds", h.GetUserInfoByIdsAsync);
         R("GetUserRank", h.GetUserRank);
         R("GetCreatorRank", h.GetCreatorRank);
         // rewards
@@ -112,11 +118,11 @@ public sealed class UgcApi
         // suits
         R("MakeSuit", h.MakeSuit);
         R("DropSuit", h.DropSuit);
-        R("BuySuit", c => h.Code(c, "BuySuitResponse", BuySuitTargetInvalid, "TARGET_FILE_INVALID (no other players' suits)"));
+        A("BuySuit", h.BuySuitAsync);
         // custom-mode rooms (shadow files)
         R("AddShadowFile", h.AddShadowFile);
-        R("CopyShadowFile", h.CopyShadowFile);
-        R("GetShadowRank", h.GetShadowRank);
+        A("CopyShadowFile", h.CopyShadowFileAsync);
+        A("GetShadowRank", h.GetShadowRankAsync);
         R("JoinGameRecord", c => h.Success(c, "JoinGameRecordResponse", "accepted"));
         R("UpdateCustomModeScore", c => h.Success(c, "UpdateCustomModeScoreResponse", "accepted"));
         // battle-season maps, elections, reviewer tools, complaints
@@ -421,85 +427,164 @@ public sealed class UgcApi
 
     /// <summary>SearchShareFileRequest{1 type, 2 subType, 3 keyword, 4 userId, 5 cursorId, 6 count} -&gt; {1 nextCursorId,
     /// 2 files}: the player's own shares of the type whose name contains the keyword (another user id: none), newest
-    /// first; cursorId is an offset, 0 when there is no next page.</summary>
-    public ApiResult SearchShareFile(ApiCall c)
+    /// first; cursorId is an offset into the merged list. Live (design §L.3.2 A9): an official creator's id (mapped) and
+    /// no keyword is that creator's page; a keyword goes to the official side only when live search is on (LU1),
+    /// otherwise official items already seen are matched by name. nextCursorId is always cursor + returned (checker C4:
+    /// never 0 with a full page; the client stops on a short page).</summary>
+    public ApiResult SearchShareFile(ApiCall c) => SearchShareFileAsync(c).GetAwaiter().GetResult();
+
+    public async Task<ApiResult> SearchShareFileAsync(ApiCall c)
     {
         var req = RequestFields.Parse(c.Request);
         uint type = req?.U32(1) ?? 0;
+        int subType = req?.I32(2) ?? 0;
         string keyword = req?.Str(3) ?? "";
         ulong user = req?.V(4) ?? 0, cursor = req?.V(5) ?? 0;
-        int count = Count(req?.I32(6) ?? 0);
+        int requested = req?.I32(6) ?? 0, count = Count(requested);
+        int offset = (int)Math.Min(cursor, int.MaxValue);
         var acc = Account(c);
         var w = new ProtoWriter();
-        int n = 0;
-        if (acc != null && (user == 0 || user == acc.AvatarId))
-        {
-            var list = acc.Online.Ugc.Shares
+        if (acc == null) return Reply(c, "SearchShareFileResponse", w, "0 own share(s)");
+        var own = new List<byte[]>();
+        if (user == 0 || user == acc.AvatarId)
+            own = acc.Online.Ugc.Shares
                 .Where(s => (type == 0 || s.Type == type) && (keyword.Length == 0 || s.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase)))
-                .OrderByDescending(s => s.UpdateTime).ThenByDescending(s => s.ShareId).ToList();
-            var page = list.Skip((int)Math.Min(cursor, int.MaxValue)).Take(count).ToList();
-            ulong next = cursor + (ulong)page.Count;
-            w.OptVarint(1, next < (ulong)list.Count ? next : 0);
-            foreach (var s in page) { w.LenField(2, UgcCodec.ShareFileData(acc, s)); n++; }
+                .OrderByDescending(s => s.UpdateTime).ThenByDescending(s => s.ShareId).Select(s => UgcCodec.ShareFileData(acc, s)).ToList();
+        OfficialListQuery? live = null;
+        ulong creator = OfficialIds.ToOfficial(user);
+        if (UgcRules.IsValidType(type) && user != acc.AvatarId)
+        {
+            if (keyword.Length == 0 && creator != 0) live = new(OfficialList.CreatorPage, type, SubType: subType, CreatorId: creator, ClientCount: requested);
+            else if (keyword.Length > 0 && (user == 0 || creator != 0)) live = new(OfficialList.Search, type, SubType: subType, CreatorId: creator, Keyword: keyword, ClientCount: requested);
         }
-        return Reply(c, "SearchShareFileResponse", w, $"{n} own share(s)");
+        var (rows, liveRows) = await Merged(acc, own, offset, count, live).ConfigureAwait(false);
+        if (live?.List == OfficialList.Search && liveRows < 0 && Gallery is { IsActive: true })
+        {
+            // live search off or failed: match the official items already seen by name (no traffic)
+            var seen = Gallery.CachedSharesMatching(type, keyword, MaxPage * 4)
+                .Where(raw => creator == 0 || OfficialRewrite.ShareCreator(raw) == creator)
+                .Select(raw => OfficialRewrite.Share(raw, acc)).OfType<byte[]>().ToList();
+            var all = own.Concat(seen).ToList();
+            rows = all.Skip(offset).Take(count).ToList();
+            liveRows = Math.Max(0, rows.Count - Math.Max(0, own.Count - offset));
+        }
+        w.OptVarint(1, (ulong)offset + (ulong)rows.Count);
+        foreach (var r in rows) w.LenField(2, r);
+        return Reply(c, "SearchShareFileResponse", w, $"{rows.Count - Math.Max(0, liveRows)} own + {Math.Max(0, liveRows)} official share(s)");
     }
 
-    public ApiResult GetShareFile(ApiCall c)
+    /// <summary>GetShareFileRequest{1 shareIds} -&gt; {1 files}: own shares by id, and official-range ids from the live
+    /// workshop (item cache, else one read for ids seen before). Request order; unknown ids are simply absent.</summary>
+    public ApiResult GetShareFile(ApiCall c) => GetShareFileAsync(c).GetAwaiter().GetResult();
+
+    public async Task<ApiResult> GetShareFileAsync(ApiCall c)
     {
         var ids = U64s(c.Request, 1);
         var acc = Account(c);
         var w = new ProtoWriter();
-        int n = 0;
+        int n = 0, live = 0;
         if (acc != null)
+        {
+            var official = new Dictionary<ulong, byte[]>();
+            var wanted = ids.Where(OfficialIds.IsOfficial).Select(OfficialIds.ToOfficial).Distinct().ToList();
+            if (wanted.Count > 0 && Gallery != null)
+                foreach (var raw in await Gallery.SharesAsync(wanted, CancellationToken.None).ConfigureAwait(false))
+                    if (OfficialRewrite.Share(raw, acc) is { } mapped) official[OfficialIds.ToLocal(OfficialRewrite.ShareKey(raw).Id)] = mapped;
             foreach (var id in ids)
+            {
                 if (acc.Online.Ugc.Shares.Find(s => s.ShareId == id) is { } s) { w.LenField(1, UgcCodec.ShareFileData(acc, s)); n++; }
-        return Reply(c, "GetShareFileResponse", w, $"{n} of {ids.Count} share(s) known");
+                else if (official.TryGetValue(id, out var o)) { w.LenField(1, o); n++; live++; }
+            }
+        }
+        return Reply(c, "GetShareFileResponse", w, $"{n} of {ids.Count} share(s) known ({live} official)");
     }
 
-    /// <summary>GetShareFileRankRequest{1 userfile, 2 rank, 3 subRank, 4 subType, 5 cursorId, 6 count} -&gt; {1 nextCursorId,
-    /// 2 files}: the own shares of the type in the board's order; official / election / coupon boards are empty.</summary>
-    public ApiResult GetShareFileRank(ApiCall c)
+    /// <summary>GetShareFileRankRequest{1 userfile, 2 rank, 3 subRank, 4 subType, 5 cursorId, 6 count, 7 magicNumbers}
+    /// -&gt; {1 nextCursorId, 2 files}: the own shares of the type in the board's order, followed by the official board
+    /// (live; every rank 1-11, so the official-only boards fill too). magicNumbers are ignored and nextMagicNumbers is
+    /// never sent (the official ones stay in the live list). Count 5 (the rookie tip's top five) stays local
+    /// (checker C7).</summary>
+    public ApiResult GetShareFileRank(ApiCall c) => GetShareFileRankAsync(c).GetAwaiter().GetResult();
+
+    public Task<ApiResult> GetShareFileRankAsync(ApiCall c)
     {
         var req = RequestFields.Parse(c.Request);
-        return RankedShares(c, "GetShareFileRankResponse", req?.U32(1) ?? 0, req?.I32(2) ?? 0, req?.I32(5) ?? 0, req?.I32(6) ?? 0, null);
+        uint type = req?.U32(1) ?? 0;
+        int rank = req?.I32(2) ?? 0, subRank = req?.I32(3) ?? 0, subType = req?.I32(4) ?? 0, count = req?.I32(6) ?? 0;
+        OfficialListQuery? live = UgcRules.IsValidType(type) && rank is >= 1 and <= 11 && subRank is >= 0 and <= 2 && count != 5
+            ? new(OfficialList.Rank, type, rank, subRank, subType, ClientCount: count) : null;
+        return RankedShares(c, "GetShareFileRankResponse", type, rank, req?.I32(5) ?? 0, count, null, live);
     }
 
-    /// <summary>GetShareFileBySystemTagsRequest{1 userfile, 2 subType, 3 systemTag, 4 rank, 5 cursorId, 6 count}.</summary>
-    public ApiResult GetShareFileBySystemTags(ApiCall c)
+    /// <summary>GetShareFileBySystemTagsRequest{1 userfile, 2 subType, 3 systemTag, 4 rank, 5 cursorId, 6 count}; the
+    /// official list follows the own shares when the tag is in the live range (checker C5).</summary>
+    public ApiResult GetShareFileBySystemTags(ApiCall c) => GetShareFileBySystemTagsAsync(c).GetAwaiter().GetResult();
+
+    public Task<ApiResult> GetShareFileBySystemTagsAsync(ApiCall c)
     {
         var req = RequestFields.Parse(c.Request);
-        return RankedShares(c, "GetShareFileBySystemTagsResponse", req?.U32(1) ?? 0, req?.I32(4) ?? 0, req?.I32(5) ?? 0, req?.I32(6) ?? 0, req?.U32(3) ?? 0);
+        uint type = req?.U32(1) ?? 0, tag = req?.U32(3) ?? 0;
+        int rank = req?.I32(4) ?? 0, subType = req?.I32(2) ?? 0, count = req?.I32(6) ?? 0;
+        OfficialListQuery? live = UgcRules.IsValidType(type) && rank is >= 1 and <= 11 && tag is >= 1 and <= 1000
+            ? new(OfficialList.SystemTags, type, rank, SubType: subType, Tag: tag, ClientCount: count) : null;
+        return RankedShares(c, "GetShareFileBySystemTagsResponse", type, rank, req?.I32(5) ?? 0, count, tag, live);
     }
 
-    private ApiResult RankedShares(ApiCall c, string response, uint type, int rank, int cursor, int count, uint? tag)
+    private async Task<ApiResult> RankedShares(ApiCall c, string response, uint type, int rank, int cursor, int count, uint? tag, OfficialListQuery? live)
     {
         var acc = Account(c);
         var w = new ProtoWriter();
-        int n = 0;
-        if (acc != null && (LocalRanks.Contains(rank) || tag != null))
+        if (acc == null) return Reply(c, response, w, $"rank {rank}: no account");
+        var own = new List<byte[]>();
+        if (LocalRanks.Contains(rank) || tag != null)
         {
             var src = acc.Online.Ugc.Shares.Where(s => (type == 0 || s.Type == type) && (tag == null || s.SystemTags.Contains(tag.Value)));
-            var list = (rank switch
+            own = (rank switch
             {
                 2 => src.OrderByDescending(s => s.Reviews == 0 ? 0 : (double)s.ScoreSum / s.Reviews),
                 3 => src.OrderByDescending(s => s.CreateTime),
                 5 => src.OrderByDescending(s => s.Downloads),
                 6 => src.OrderByDescending(s => s.Recommends),
                 _ => src.OrderByDescending(UgcCodec.HotScore),
-            }).ThenByDescending(s => s.ShareId).ToList();
-            int start = Math.Max(0, cursor);
-            var page = list.Skip(start).Take(Count(count)).ToList();
-            int next = start + page.Count;
-            CommonCodec.WriteInt32(w, 1, next < list.Count ? next : 0);
-            foreach (var s in page) { w.LenField(2, UgcCodec.ShareFileData(acc, s)); n++; }
+            }).ThenByDescending(s => s.ShareId).Select(s => UgcCodec.ShareFileData(acc, s)).ToList();
         }
-        return Reply(c, response, w, $"rank {rank}: {n} own share(s)");
+        int start = Math.Max(0, cursor);
+        var (rows, liveRows) = await Merged(acc, own, start, Count(count), live).ConfigureAwait(false);
+        CommonCodec.WriteInt32(w, 1, start + rows.Count);
+        foreach (var r in rows) w.LenField(2, r);
+        return Reply(c, response, w, $"rank {rank}: {rows.Count - Math.Max(0, liveRows)} own + {Math.Max(0, liveRows)} official share(s)");
+    }
+
+    /// <summary>
+    /// One page of a merged list (design §L.3.3): <paramref name="own"/> (already encoded, today's order and filters)
+    /// first, then the official items of <paramref name="live"/> (rewritten on serve), the client's offset counting over
+    /// both. Returns the rows and how many came from the official list (-1 when none could be asked: no gallery, live
+    /// off, an unknown list, or a failure; then the page is exactly the local one).
+    /// </summary>
+    private async Task<(List<byte[]> Rows, int LiveRows)> Merged(LocalAccount acc, List<byte[]> own, int offset, int count, OfficialListQuery? live)
+    {
+        var rows = own.Skip(offset).Take(count).ToList();
+        int need = count - rows.Count;
+        if (need <= 0 || live == null || Gallery is not { IsActive: true } g) return (rows, live == null || need <= 0 ? 0 : -1);
+        var slice = await g.ListAsync(live, Math.Max(0, offset - own.Count), need, CancellationToken.None).ConfigureAwait(false);
+        if (slice == null) return (rows, -1);
+        int added = 0;
+        foreach (var raw in slice.Items)
+        {
+            var mapped = live.IsShadowList ? OfficialRewrite.Shadow(raw) : OfficialRewrite.Share(raw, acc);
+            if (mapped == null) continue;
+            rows.Add(mapped);
+            added++;
+        }
+        return (rows, added);
     }
 
     /// <summary>GetShareFileVersionInfoRequest{1 shareId, 2 isIncreasing, 3 cursorId, 4 count} -&gt; {1 hasMore, 2 rep
-    /// ShareFileVersionInfoData{1 version, 2 info, 3 createTime}}.</summary>
-    public ApiResult GetShareFileVersionInfo(ApiCall c)
+    /// ShareFileVersionInfoData{1 version, 2 info, 3 createTime}}. An official share's history is read live (A8) and
+    /// passed through (it carries no ids).</summary>
+    public ApiResult GetShareFileVersionInfo(ApiCall c) => GetShareFileVersionInfoAsync(c).GetAwaiter().GetResult();
+
+    public async Task<ApiResult> GetShareFileVersionInfoAsync(ApiCall c)
     {
         var req = RequestFields.Parse(c.Request);
         ulong id = req?.V(1) ?? 0;
@@ -507,7 +592,13 @@ public sealed class UgcApi
         int cursor = (int)Math.Min(req?.U32(3) ?? 0, int.MaxValue), count = Count(req?.I32(4) ?? 0);
         var w = new ProtoWriter();
         int n = 0;
-        if (Account(c)?.Online.Ugc.Shares.Find(s => s.ShareId == id) is { } share)
+        var acc = Account(c);
+        if (acc != null && OfficialIds.IsOfficial(id) && Gallery is { IsActive: true } g)
+        {
+            var value = await g.VersionInfoAsync(OfficialIds.ToOfficial(id), inc, (uint)cursor, Math.Min(count, 30), CancellationToken.None).ConfigureAwait(false);
+            if (value != null) return Reply(c, "GetShareFileVersionInfoResponse", ProtoWriterOf(value), $"official share {id}: history passed through");
+        }
+        if (acc?.Online.Ugc.Shares.Find(s => s.ShareId == id) is { } share)
         {
             var list = inc ? share.History.OrderBy(h => h.Version).ToList() : share.History.OrderByDescending(h => h.Version).ToList();
             var page = list.Skip(cursor).Take(count).ToList();
@@ -525,15 +616,27 @@ public sealed class UgcApi
         return Reply(c, "GetShareFileVersionInfoResponse", w, $"share {id}: {n} version(s)");
     }
 
+    private static ProtoWriter ProtoWriterOf(byte[] raw)
+    {
+        var w = new ProtoWriter();
+        w.Raw(raw);
+        return w;
+    }
+
     /// <summary>CopyShareFileRequest{1 shareId, 2 copyOption, 3 payOption, ...} -&gt; {1 errorCode, 2 file, 3 property,
     /// 4 actualPrice 0}: a new own file from the share snapshot (Downloads + 1). TARGET_FILE_INVALID for an unknown share,
-    /// QUANTITY_LIMITED at the slot limit. Never deducts coupons (actualPrice 0).</summary>
-    public ApiResult CopyShareFile(ApiCall c)
+    /// QUANTITY_LIMITED at the slot limit. Never deducts coupons (actualPrice 0). An official share (design §L.3.5) is
+    /// copied LOCALLY from its Data (read live or from the disk cache); no official copy call is ever made.</summary>
+    public ApiResult CopyShareFile(ApiCall c) => CopyShareFileAsync(c).GetAwaiter().GetResult();
+
+    public async Task<ApiResult> CopyShareFileAsync(ApiCall c)
     {
         var req = RequestFields.Parse(c.Request);
         ulong id = req?.V(1) ?? 0;
         var acc = Account(c);
         if (acc == null) return Code(c, "CopyShareFileResponse", CopyTargetInvalid, "no account");
+        if (OfficialIds.IsOfficial(id))
+            return await CopyOfficial(c, "CopyShareFileResponse", acc, id, shadow: false, copyOption: req?.I32(2) ?? 0, writePrice: true).ConfigureAwait(false);
         var share = acc.Online.Ugc.Shares.Find(s => s.ShareId == id);
         if (share == null) return Code(c, "CopyShareFileResponse", CopyTargetInvalid, $"share {id} unknown (no other players offline)");
         byte[] content = _blobs.Read(UgcStore.SharePath(acc.AvatarId, id)) ?? [];
@@ -543,14 +646,90 @@ public sealed class UgcApi
         }, writePrice: true);
     }
 
+    /// <summary>Copy failures of an official item, as (errorCode, log note).</summary>
+    private sealed record CopyPlan(uint Type, byte[] Property, byte[] Content, string Name, uint Version, int Error, string Note);
+
+    /// <summary>
+    /// Design §L.3.5 / §13: the local copy of an official share or shadow. The item comes from the live item cache (or
+    /// one GetShareFile), the Data from the disk cache (or one S3 GET); the Data must gunzip to a protobuf message
+    /// (else TARGET_FILE_INVALID). COPY_MODEL on a weapon makes a WeaponModel (4); COPY_MODEL on anything else is
+    /// INVALID_TYPE. Property per type: skins get level &gt;= 1; maps, map prefabs and weapon models an empty property;
+    /// the rest the served property (capped). Bookkeeping: a local downloads delta and a copiedFrom record. Nothing
+    /// official is called for the copy itself.
+    /// </summary>
+    private async Task<CopyPlan> PlanOfficialCopy(ulong id, bool shadow, int copyOption)
+    {
+        string what = $"official {(shadow ? "shadow" : "share")} {id}";
+        if (Gallery == null) return new(0, [], [], "", 0, CopyTargetInvalid, $"{what}: no live workshop in this build");
+        var src = await Gallery.CopySourceAsync(shadow, OfficialIds.ToOfficial(id), CancellationToken.None).ConfigureAwait(false);
+        if (src == null) return new(0, [], [], "", 0, CopyTargetInvalid, $"{what}: item or Data not available (offline, or the official side did not answer)");
+        var (_, itemType, name) = shadow ? OfficialRewrite.ShadowKey(src.Item) : OfficialRewrite.ShareKey(src.Item);
+        if (!IsUgcMessage(src.Data)) return new(0, [], [], "", 0, CopyTargetInvalid, $"{what}: Data is not a gzip'd creation");
+        uint type = itemType;
+        if (copyOption == CopyModel)
+        {
+            if (type != UgcRules.Weapon) return new(type, [], [], "", 0, CopyInvalidType, $"{what}: COPY_MODEL on type {type}");
+            type = UgcRules.WeaponModel;
+        }
+        byte[] property = UgcRules.Capped(OfficialRewrite.Property(src.Item, shadow));
+        if (!shadow && type is UgcRules.Map or UgcRules.MapPrefab or UgcRules.WeaponModel) property = [];
+        if (type == UgcRules.Skin)
+        {
+            int level = 0;
+            try { level = unchecked((int)CommonCodec.Varints(property).GetValueOrDefault(1)); } catch (FormatException) { property = []; }
+            if (level < 1) property = UgcCodec.SetInt32Fields(property, (1, 1)) ?? [];
+        }
+        uint version = 0;
+        try { if (!shadow) version = (uint)CommonCodec.Varints(src.Item).GetValueOrDefault(9); } catch (FormatException) { }
+        return new(type, property, src.Data, name, version, 0, what);
+    }
+
+    /// <summary>COPY_MODEL (CopyOption 1, all.fds).</summary>
+    private const int CopyModel = 1;
+
+    /// <summary>True when <paramref name="data"/> gunzips to a non-empty, well-formed protobuf message (the UGCxxxFile).</summary>
+    internal static bool IsUgcMessage(byte[] data)
+    {
+        var raw = UgcHash.Gunzip(data);
+        if (raw == null || raw.Length == 0) return false;
+        try { return CommonCodec.ReadFields(raw).Count > 0; }
+        catch (FormatException) { return false; }
+    }
+
+    private async Task<ApiResult> CopyOfficial(ApiCall c, string response, LocalAccount acc, ulong id, bool shadow, int copyOption, bool writePrice)
+    {
+        var plan = await PlanOfficialCopy(id, shadow, copyOption).ConfigureAwait(false);
+        if (plan.Error != 0) return Code(c, response, plan.Error, plan.Note);
+        return CopyInto(c, response, acc, plan.Type, plan.Property, plan.Content, plan.Name, plan.Note, a =>
+        {
+            var u = a.Online.Ugc;
+            u.OfficialDownloads[id] = u.OfficialDownloads.GetValueOrDefault(id) + 1;
+        }, writePrice, f => { f.CopiedFrom = id; f.CopiedVersion = plan.Version; });
+    }
+
     /// <summary>A new own file of <paramref name="type"/> holding <paramref name="content"/> and <paramref name="property"/>
     /// (Copy*File). {1 errorCode, 2 file, 3 property[, 4 actualPrice 0]}.</summary>
     private ApiResult CopyInto(ApiCall c, string response, LocalAccount acc, uint type, byte[] property, byte[] content, string name,
-                               string what, Action<LocalAccount> also, bool writePrice)
+                               string what, Action<LocalAccount> also, bool writePrice, Action<UgcFile>? edit = null)
     {
-        if (!UgcRules.IsValidType(type)) return Code(c, response, CopyInvalidType, $"{what}: type {type}");
+        var made = MakeCopy(acc, type, property, content, name, also, edit, out int error, out string note);
+        if (made == null) return Code(c, response, error, $"{what}: {note}");
+        var w = new ProtoWriter();
+        w.LenField(2, UgcCodec.UserFileData(acc.AvatarId, made));
+        w.LenField(3, property);
+        if (writePrice) w.OptVarint(4, 0);
+        return Reply(c, response, w, $"{what} copied to file ({type},{made.Index}), {content.Length} B");
+    }
+
+    /// <summary>The new own file of a copy (or null with errorCode and note): type check, property cap, slot limit,
+    /// content blob.</summary>
+    private UgcFile? MakeCopy(LocalAccount acc, uint type, byte[] property, byte[] content, string name, Action<LocalAccount> also,
+                              Action<UgcFile>? edit, out int error, out string note)
+    {
+        error = 0; note = "";
+        if (!UgcRules.IsValidType(type)) { error = CopyInvalidType; note = $"type {type}"; return null; }
         if (property.Length > UgcRules.MaxPropertyBytes)
-            return Code(c, response, CopyQuantityLimited, $"{what}: property {property.Length} B over {UgcRules.MaxPropertyBytes} B");
+        { error = CopyQuantityLimited; note = $"property {property.Length} B over {UgcRules.MaxPropertyBytes} B"; return null; }
         ulong now = Now;
         UgcFile? made = null;
         Ctx(acc.AccountId).Mutate(a =>
@@ -563,30 +742,34 @@ public sealed class UgcApi
                 CreateTime = now, UpdateTime = now, Property = property, CheckStatus = Checked,
             };
             SetContent(made, content);
+            edit?.Invoke(made);
             u.Files.Add(made);
             also(a);
             return true;
         });
-        if (made == null) return Code(c, response, CopyQuantityLimited, $"{what}: type {type} slots full");
+        if (made == null) { error = CopyQuantityLimited; note = $"type {type} slots full"; return null; }
         if (content.Length > 0) _blobs.Write(UgcStore.FilePath(acc.AvatarId, type, made.Index), content);
-        var w = new ProtoWriter();
-        w.LenField(2, UgcCodec.UserFileData(acc.AvatarId, made));
-        w.LenField(3, property);
-        if (writePrice) w.OptVarint(4, 0);
-        return Reply(c, response, w, $"{what} copied to file ({type},{made.Index}), {content.Length} B");
+        return made;
     }
 
-    /// <summary>BatchDownloadShareFilesRequest{1 shareIds} -&gt; {1 files map&lt;uint64, bytes&gt;}: the stored (gzip) snapshots.</summary>
-    public ApiResult BatchDownloadShareFiles(ApiCall c)
+    /// <summary>BatchDownloadShareFilesRequest{1 shareIds} -&gt; {1 files map&lt;uint64, bytes&gt;}: the stored (gzip) snapshots;
+    /// official ids get their Data (disk cache or one S3 GET) under the mapped id.</summary>
+    public ApiResult BatchDownloadShareFiles(ApiCall c) => BatchDownloadShareFilesAsync(c).GetAwaiter().GetResult();
+
+    public async Task<ApiResult> BatchDownloadShareFilesAsync(ApiCall c)
     {
         var ids = U64s(c.Request, 1);
         var acc = Account(c);
         var w = new ProtoWriter();
         int n = 0;
         if (acc != null)
-            foreach (var id in ids.Distinct())
+            foreach (var id in ids.Distinct().Take(MaxPage))
             {
-                if (acc.Online.Ugc.Shares.All(s => s.ShareId != id) || _blobs.Read(UgcStore.SharePath(acc.AvatarId, id)) is not { } b) continue;
+                byte[]? b;
+                if (OfficialIds.IsOfficial(id))
+                    b = Gallery == null ? null : (await Gallery.CopySourceAsync(false, OfficialIds.ToOfficial(id), CancellationToken.None).ConfigureAwait(false))?.Data;
+                else b = acc.Online.Ugc.Shares.All(s => s.ShareId != id) ? null : _blobs.Read(UgcStore.SharePath(acc.AvatarId, id));
+                if (b == null) continue;
                 var e = new ProtoWriter();
                 e.VarintField(1, id);
                 e.LenField(2, b);
@@ -608,6 +791,13 @@ public sealed class UgcApi
             Ctx(acc.AccountId).Mutate(a =>
             {
                 var u = a.Online.Ugc;
+                if (OfficialIds.IsOfficial(id))
+                {
+                    // an official item: the rating stays local and is overlaid on what is served (design §L.3.6)
+                    if (!u.Rated.ContainsKey(id) && u.Rated.Count(kv => OfficialIds.IsOfficial(kv.Key)) >= MaxOfficialMarks) return false;
+                    u.Rated[id] = score;
+                    return ok = true;
+                }
                 if (u.Shares.Find(s => s.ShareId == id) is not { } s) return false;
                 if (u.Rated.TryGetValue(id, out var old)) s.ScoreSum -= old; else s.Reviews++;
                 s.ScoreSum += score;
@@ -690,7 +880,21 @@ public sealed class UgcApi
         ulong id = RequestFields.Parse(c.Request)?.V(1) ?? 0;
         var acc = Account(c);
         uint type = 0;
-        if (acc != null)
+        if (acc != null && OfficialIds.IsOfficial(id))
+        {
+            // an official item (design §L.3.6): local only; its type comes from the item cache
+            uint t = Gallery?.CachedShare(OfficialIds.ToOfficial(id)) is { } raw ? OfficialRewrite.ShareKey(raw).Type : 0;
+            if (UgcRules.IsValidType(t))
+                Ctx(acc.AccountId).Mutate(a =>
+                {
+                    var u = a.Online.Ugc;
+                    if (u.Recommended.TryGetValue(t, out var old) && old != id && u.Shares.Find(x => x.ShareId == old) is { } prev && prev.Recommends > 0) prev.Recommends--;
+                    u.Recommended[t] = id;
+                    type = t;
+                    return true;
+                });
+        }
+        else if (acc != null)
             Ctx(acc.AccountId).Mutate(a =>
             {
                 var u = a.Online.Ugc;
@@ -743,19 +947,41 @@ public sealed class UgcApi
     }
 
     /// <summary>GetRecommendsRequest{1 recommendType, 2 userFileType, 3 subType, 4 start, 5 count} -&gt; {1 files}: own
-    /// shares of the type, newest first.</summary>
-    public ApiResult GetRecommends(ApiCall c)
+    /// shares of the type, newest first, then the official recommendations (live, A3). The client adds files.Count to
+    /// start (LC.1), so start is an offset into the merged list.</summary>
+    public ApiResult GetRecommends(ApiCall c) => GetRecommendsAsync(c).GetAwaiter().GetResult();
+
+    public async Task<ApiResult> GetRecommendsAsync(ApiCall c)
     {
         var req = RequestFields.Parse(c.Request);
+        int recommend = req?.I32(1) ?? 0, subType = req?.I32(3) ?? 0, requested = req?.I32(5) ?? 0;
         uint type = req?.U32(2) ?? 0;
-        int start = Math.Max(0, req?.I32(4) ?? 0), count = Count(req?.I32(5) ?? 0);
+        int start = Math.Max(0, req?.I32(4) ?? 0), count = Count(requested);
         var acc = Account(c);
         var w = new ProtoWriter();
-        int n = 0;
-        if (acc != null)
-            foreach (var s in acc.Online.Ugc.Shares.Where(s => type == 0 || s.Type == type).OrderByDescending(s => s.CreateTime).Skip(start).Take(count))
-            { w.LenField(1, UgcCodec.ShareFileData(acc, s)); n++; }
-        return Reply(c, "GetRecommendsResponse", w, $"{n} own share(s)");
+        if (acc == null) return Reply(c, "GetRecommendsResponse", w, "0 own share(s)");
+        var own = acc.Online.Ugc.Shares.Where(s => type == 0 || s.Type == type).OrderByDescending(s => s.CreateTime)
+            .Select(s => UgcCodec.ShareFileData(acc, s)).ToList();
+        OfficialListQuery? live = UgcRules.IsValidType(type) && recommend is 0 or 1
+            ? new(OfficialList.Recommends, type, SubType: subType, RecommendType: recommend, ClientCount: requested) : null;
+        var (rows, liveRows) = await Merged(acc, own, start, count, live).ConfigureAwait(false);
+        foreach (var r in rows) w.LenField(1, r);
+        return Reply(c, "GetRecommendsResponse", w, $"{rows.Count - Math.Max(0, liveRows)} own + {Math.Max(0, liveRows)} official share(s)");
+    }
+
+    /// <summary>GetSystemRecommendsRequest{1 userFileType, 2 start, 3 count} -&gt; {1 files ShadowFileData}: no own entries;
+    /// the official custom-mode maps when live (A4), else empty.</summary>
+    public async Task<ApiResult> GetSystemRecommendsAsync(ApiCall c)
+    {
+        var req = RequestFields.Parse(c.Request);
+        uint type = req?.U32(1) ?? 0;
+        int start = Math.Max(0, req?.I32(2) ?? 0), requested = req?.I32(3) ?? 0;
+        var acc = Account(c);
+        var w = new ProtoWriter();
+        if (acc == null || !UgcRules.IsValidType(type)) return Reply(c, "GetSystemRecommendsResponse", w, "no official maps");
+        var (rows, liveRows) = await Merged(acc, [], start, Count(requested), new(OfficialList.SystemRecommends, type, ClientCount: requested)).ConfigureAwait(false);
+        foreach (var r in rows) w.LenField(1, r);
+        return Reply(c, "GetSystemRecommendsResponse", w, liveRows > 0 ? $"{liveRows} official map(s)" : "no official maps");
     }
 
     // ---- follows, users, ranks ---------------------------------------------------------------------------------------
@@ -771,9 +997,19 @@ public sealed class UgcApi
         var acc = Account(c);
         if (acc == null) return Code(c, "AddUserFollowResponse", FollowTargetNotExist, "no account");
         if (type == 2 && id == acc.AvatarId) return Code(c, "AddUserFollowResponse", FollowNotPermitted, "cannot follow oneself");
-        var share = type == 1 ? acc.Online.Ugc.Shares.Find(s => s.ShareId == id) : null;
-        if (share == null) return Code(c, "AddUserFollowResponse", FollowTargetNotExist, $"type {type} id {id} unknown");
-        var follow = new UgcFollow { Type = type, FollowId = id, SubType = share.Type };
+        UgcFollow follow;
+        if (type is 1 or 2 && OfficialIds.IsOfficial(id))
+        {
+            // an official item or creator (design §L.3.6): the follow stays local; Focus reads it back through GetShareFile
+            uint sub = type == 1 && Gallery?.CachedShare(OfficialIds.ToOfficial(id)) is { } raw ? OfficialRewrite.ShareKey(raw).Type : 0;
+            follow = new UgcFollow { Type = type, FollowId = id, SubType = sub };
+        }
+        else
+        {
+            var share = type == 1 ? acc.Online.Ugc.Shares.Find(s => s.ShareId == id) : null;
+            if (share == null) return Code(c, "AddUserFollowResponse", FollowTargetNotExist, $"type {type} id {id} unknown");
+            follow = new UgcFollow { Type = type, FollowId = id, SubType = share.Type };
+        }
         Ctx(acc.AccountId).Mutate(a =>
         {
             var l = a.Online.Ugc.Follows;
@@ -783,7 +1019,7 @@ public sealed class UgcApi
         });
         var w = new ProtoWriter();
         w.LenField(2, FollowData(follow));
-        return Reply(c, "AddUserFollowResponse", w, $"following share {id}");
+        return Reply(c, "AddUserFollowResponse", w, $"following {(type == 2 ? "creator" : "share")} {id}");
     }
 
     public ApiResult DelUserFollow(ApiCall c)
@@ -818,15 +1054,22 @@ public sealed class UgcApi
     }
 
     /// <summary>GetUserInfoByIdsRequest{1 userIds} -&gt; {1 infos}: the player's UserInfoData (AvatarInfo with the custom icon
-    /// MD5); other ids are skipped.</summary>
-    public ApiResult GetUserInfoByIds(ApiCall c)
+    /// MD5) and, live, official creators (mapped ids; A7); other ids are skipped.</summary>
+    public ApiResult GetUserInfoByIds(ApiCall c) => GetUserInfoByIdsAsync(c).GetAwaiter().GetResult();
+
+    public async Task<ApiResult> GetUserInfoByIdsAsync(ApiCall c)
     {
         var ids = U64s(c.Request, 1);
         var acc = Account(c);
         var w = new ProtoWriter();
         bool self = acc != null && ids.Contains(acc.AvatarId);
         if (self) w.LenField(1, UgcCodec.UserInfo(acc!));
-        return Reply(c, "GetUserInfoByIdsResponse", w, self ? "own info" : $"{ids.Count} unknown id(s)");
+        int live = 0;
+        var wanted = ids.Where(OfficialIds.IsOfficial).Select(OfficialIds.ToOfficial).Distinct().Take(Cnr.Services.Online.Ugc.UgcApi.MaxPage).ToList();
+        if (acc != null && wanted.Count > 0 && Gallery is { IsActive: true } g)
+            foreach (var raw in await g.UserInfosAsync(wanted, CancellationToken.None).ConfigureAwait(false))
+                if (OfficialRewrite.UserInfo(raw, acc) is { } mapped) { w.LenField(1, mapped); live++; }
+        return Reply(c, "GetUserInfoByIdsResponse", w, (self ? "own info" : $"{ids.Count} id(s)") + $", {live} official creator(s)");
     }
 
     /// <summary>GetUserRankRequest{1 rankType, 2 cursorId, 3 count} -&gt; {1 infos, 2 nextCursorId 0}: the player's row on the
@@ -918,6 +1161,49 @@ public sealed class UgcApi
         return Reply(c, "DropSuitResponse", CommonCodec.Ok(), $"suit {index} dropped");
     }
 
+    /// <summary>BuySuitRequest{1 suitId, 2 payOption, 3 copyOption, 4 itemIds} -&gt; {1 errorCode, 2 items map&lt;uint64,
+    /// BuySuitItem{1 file, 2 property}&gt;}: an official suit (design §13 Suit) is the local copy of each official item id
+    /// of the request (missing ones skipped); TARGET_FILE_INVALID when none could be copied (also for every non-official
+    /// suit: no other players offline). Never deducts coupons.</summary>
+    public async Task<ApiResult> BuySuitAsync(ApiCall c)
+    {
+        var req = RequestFields.Parse(c.Request);
+        var acc = Account(c);
+        int copyOption = req?.I32(3) ?? 0;
+        var items = U64s(c.Request, 4).Where(OfficialIds.IsOfficial).Distinct().Take(MaxSuitItems).ToList();
+        if (acc == null || items.Count == 0 || Gallery == null)
+            return Code(c, "BuySuitResponse", BuySuitTargetInvalid, "TARGET_FILE_INVALID (no official items in the suit)");
+        var w = new ProtoWriter();
+        int n = 0;
+        foreach (var id in items)
+        {
+            var plan = await PlanOfficialCopy(id, shadow: false, copyOption).ConfigureAwait(false);
+            if (plan.Error != 0) { Log.Info("api", $"ugc/BuySuit: {plan.Note} skipped (error {plan.Error})"); continue; }
+            var made = MakeCopy(acc, plan.Type, plan.Property, plan.Content, plan.Name, a =>
+            {
+                var u = a.Online.Ugc;
+                u.OfficialDownloads[id] = u.OfficialDownloads.GetValueOrDefault(id) + 1;
+            }, f => { f.CopiedFrom = id; f.CopiedVersion = plan.Version; }, out int error, out string note);
+            if (made == null) { Log.Info("api", $"ugc/BuySuit: {plan.Note} not copied (error {error}: {note})"); continue; }
+            var item = new ProtoWriter();
+            item.LenField(1, UgcCodec.UserFileData(acc.AvatarId, made));
+            item.LenField(2, plan.Property);
+            var e = new ProtoWriter();
+            e.VarintField(1, id);
+            e.LenField(2, item.ToArray());
+            w.LenField(2, e.ToArray());
+            n++;
+        }
+        if (n == 0) return Code(c, "BuySuitResponse", BuySuitTargetInvalid, $"none of {items.Count} official item(s) could be copied");
+        return Reply(c, "BuySuitResponse", w, $"{n} of {items.Count} official suit item(s) copied locally");
+    }
+
+    /// <summary>Most items one suit purchase copies (a suit holds a handful of items, I).</summary>
+    private const int MaxSuitItems = 12;
+
+    /// <summary>Most official items the player can rate (local marks; bounds the account file).</summary>
+    private const int MaxOfficialMarks = 2000;
+
     // ---- shadow files (custom-mode rooms) ----------------------------------------------------------------------------
 
     /// <summary>AddShadowFileRequest{1 type, 2 index, 3 name} -&gt; {1 errorCode, 2 shadowId, 3 isDownloadable, 5 property,
@@ -957,28 +1243,39 @@ public sealed class UgcApi
         return Reply(c, "AddShadowFileResponse", w, $"file ({type},{index}) -> shadow {made.ShadowId}");
     }
 
-    /// <summary>CopyShadowFileRequest{1 shadowId} -&gt; {1 errorCode, 2 file, 3 property}: a new own file from the snapshot.</summary>
-    public ApiResult CopyShadowFile(ApiCall c)
+    /// <summary>CopyShadowFileRequest{1 shadowId} -&gt; {1 errorCode, 2 file, 3 property}: a new own file from the snapshot;
+    /// an official shadow is copied locally from its Shadow/Data (design §L.3.5).</summary>
+    public ApiResult CopyShadowFile(ApiCall c) => CopyShadowFileAsync(c).GetAwaiter().GetResult();
+
+    public async Task<ApiResult> CopyShadowFileAsync(ApiCall c)
     {
         ulong id = RequestFields.Parse(c.Request)?.V(1) ?? 0;
         var acc = Account(c);
+        if (acc != null && OfficialIds.IsOfficial(id))
+            return await CopyOfficial(c, "CopyShadowFileResponse", acc, id, shadow: true, copyOption: 0, writePrice: false).ConfigureAwait(false);
         var shadow = acc?.Online.Ugc.Shadows.Find(s => s.ShadowId == id);
         if (acc == null || shadow == null) return Code(c, "CopyShadowFileResponse", CopyTargetInvalid, $"shadow {id} unknown");
         byte[] content = _blobs.Read(UgcStore.ShadowPath(acc.AvatarId, id)) ?? [];
         return CopyInto(c, "CopyShadowFileResponse", acc, shadow.Type, shadow.Property, content, shadow.Name, $"shadow {id}", _ => { }, writePrice: false);
     }
 
-    /// <summary>GetShadowRankRequest{1 rankType, 2 start, 3 count} -&gt; {1 files}: the own room snapshots, newest first.</summary>
-    public ApiResult GetShadowRank(ApiCall c)
+    /// <summary>GetShadowRankRequest{1 rankType, 2 start, 3 count} -&gt; {1 files}: the own room snapshots, newest first,
+    /// then the official SRT_Highlight list (live, A5).</summary>
+    public ApiResult GetShadowRank(ApiCall c) => GetShadowRankAsync(c).GetAwaiter().GetResult();
+
+    public async Task<ApiResult> GetShadowRankAsync(ApiCall c)
     {
         var req = RequestFields.Parse(c.Request);
-        int start = Math.Max(0, req?.I32(2) ?? 0), count = Count(req?.I32(3) ?? 0);
+        int rankType = req?.I32(1) ?? 0, requested = req?.I32(3) ?? 0;
+        int start = Math.Max(0, req?.I32(2) ?? 0), count = Count(requested);
         var w = new ProtoWriter();
-        int n = 0;
-        if (Account(c) is { } acc)
-            foreach (var s in acc.Online.Ugc.Shadows.OrderByDescending(s => s.CreateTime).ThenByDescending(s => s.ShadowId).Skip(start).Take(count))
-            { w.LenField(1, UgcCodec.ShadowFileData(acc.AvatarId, s)); n++; }
-        return Reply(c, "GetShadowRankResponse", w, $"{n} own room map(s)");
+        if (Account(c) is not { } acc) return Reply(c, "GetShadowRankResponse", w, "0 own room map(s)");
+        var own = acc.Online.Ugc.Shadows.OrderByDescending(s => s.CreateTime).ThenByDescending(s => s.ShadowId)
+            .Select(s => UgcCodec.ShadowFileData(acc.AvatarId, s)).ToList();
+        OfficialListQuery? live = rankType == 1 ? new(OfficialList.ShadowRank, ClientCount: requested) : null;
+        var (rows, liveRows) = await Merged(acc, own, start, count, live).ConfigureAwait(false);
+        foreach (var r in rows) w.LenField(1, r);
+        return Reply(c, "GetShadowRankResponse", w, $"{rows.Count - Math.Max(0, liveRows)} own + {Math.Max(0, liveRows)} official room map(s)");
     }
 
     // ---- battle-season maps, complaints ------------------------------------------------------------------------------

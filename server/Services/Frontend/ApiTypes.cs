@@ -38,3 +38,21 @@ public sealed class ApiHandler(string service, string method, Func<ApiCall, ApiR
     public string Method { get; } = method;
     public ApiResult Handle(ApiCall call) => fn(call);
 }
+
+/// <summary>A handler that may wait on something outside the process (only the live workshop's read-through, design
+/// §L.3.1). <see cref="FrontendService"/> awaits <see cref="HandleAsync"/>; <see cref="IApiHandler.Handle"/> blocks on it
+/// and exists for callers that are synchronous by nature (tests).</summary>
+public interface IAsyncApiHandler : IApiHandler
+{
+    Task<ApiResult> HandleAsync(ApiCall call);
+}
+
+/// <summary>An async handler defined by a lambda. Without a live source its task completes synchronously, so its
+/// answer is exactly the one a synchronous handler would give.</summary>
+public sealed class AsyncApiHandler(string service, string method, Func<ApiCall, Task<ApiResult>> fn) : IAsyncApiHandler
+{
+    public string Service { get; } = service;
+    public string Method { get; } = method;
+    public Task<ApiResult> HandleAsync(ApiCall call) => fn(call);
+    public ApiResult Handle(ApiCall call) => fn(call).GetAwaiter().GetResult();
+}

@@ -53,7 +53,17 @@ public sealed class GameServer : IAsyncDisposable
     public int HttpPort => _http.Port;
     public int KbePort => _kbe.Port;
 
-    public GameServer(ServerSettings settings, IClock? clock = null)
+    /// <summary>The live official workshop (design §L.3), or null (the desktop host, or no HTTPS bridge on the phone).</summary>
+    public IOfficialGallery? OfficialGallery { get; }
+
+    /// <summary>The status page's "check the HTTPS bridge" button (checker C2), set by the embedded host; null elsewhere.
+    /// It gets the HTTP port and returns a one-line result.</summary>
+    public Func<int, CancellationToken, Task<string>>? BridgeSelfCheck { get; set; }
+
+    /// <param name="officialGallery">Builds the live official workshop; only the embedded host passes one, and only when
+    /// the loader handed over its HTTPS bridge. It must not send anything while it is built (design §L.3.7: nothing at
+    /// game start).</param>
+    public GameServer(ServerSettings settings, IClock? clock = null, Func<OfficialGalleryContext, IOfficialGallery?>? officialGallery = null)
     {
         _settings = settings;
         Clock = clock ?? new SystemClock();
@@ -77,13 +87,25 @@ public sealed class GameServer : IAsyncDisposable
         SocialApi.Register(Api, Accounts, _kbe, Online);          // social/* friends + guilds, push/UploadDeviceToken
         MessageApi.Register(Api, Accounts, _kbe, Online);         // message/* (mailbox, welcome mail)
         var ugcBlobs = new UgcStore(settings.SaveDir);            // UGC / bytes-storage blobs on disk
-        UgcApi.Register(Api, Accounts, Online, ugcBlobs);         // ugc/* (own files, local gallery, rooms)
+        OfficialGallery = TryBuildGallery(officialGallery, new OfficialGalleryContext(settings, Clock));
+        UgcApi.Register(Api, Accounts, Online, ugcBlobs, OfficialGallery); // ugc/* (own files, local gallery + live official, rooms)
         BytesStorageApi.Register(Api, Accounts, Online, ugcBlobs); // bytes-storage/* (palette, homeland layout)
-        _ugcGet = new UgcGetRouter(Accounts, ugcBlobs);           // S3 / STORAGE GETs serving those blobs
+        _ugcGet = new UgcGetRouter(Accounts, ugcBlobs, OfficialGallery); // S3 / STORAGE GETs serving those blobs (+ official items)
         LoadEmbeddedEndpointTable();                                                      // base layer, shipped in the assembly
         LoadEndpointTable(Path.Combine(settings.DataDir, "content", "endpoints.json"));   // local additions/overrides
         LoadEndpointTable(Path.Combine(AppContext.BaseDirectory, "content", "endpoints.json"));
         _http = new HttpServer(Handle);
+    }
+
+    private static IOfficialGallery? TryBuildGallery(Func<OfficialGalleryContext, IOfficialGallery?>? factory, OfficialGalleryContext ctx)
+    {
+        if (factory == null) return null;
+        try { return factory(ctx); }
+        catch (Exception e)
+        {
+            Log.Warn("live", $"the live workshop could not be set up ({e.GetType().Name}: {e.Message}); the gallery stays local");
+            return null;
+        }
     }
 
     /// <summary>Read the game config in the background (GameConfig.WarmUp: one summary line, a FALLBACK warning for
@@ -150,15 +172,54 @@ public sealed class GameServer : IAsyncDisposable
         catch (OperationCanceledException) { }
     }
 
-    public Task<HttpResponse> Handle(HttpRequest req)
+    public async Task<HttpResponse> Handle(HttpRequest req)
     {
         HttpResponse resp;
         if (req.Path.Equals("/router/ServerCheck", StringComparison.OrdinalIgnoreCase)) resp = Router.ServerCheck(req);
-        else if (req.Path.StartsWith("/api/", StringComparison.Ordinal)) resp = Api.Handle(req);
-        else if (req.Method == "GET" && (req.Path == "/" || req.Path == "/cnr" || req.Path == "/cnr/status")) resp = StatusPage();
+        else if (req.Path.StartsWith("/api/", StringComparison.Ordinal)) resp = await Api.HandleAsync(req).ConfigureAwait(false);
+        else if (req.Method == "GET" && (req.Path == "/" || req.Path == "/cnr" || req.Path == "/cnr/status")) resp = StatusPage(null);
+        else if (req.Path.StartsWith("/cnr/", StringComparison.Ordinal) && CnrPage(req) is { } page) resp = await page.ConfigureAwait(false);
         else if (PatchService.CanHandle(req)) resp = Patch.Handle(req);
-        else resp = _ugcGet.TryHandle(req) ?? Fallback(req);    // UGC / STORAGE GETs: 200 or 404, never 500
-        return Task.FromResult(resp);
+        else resp = await _ugcGet.TryHandleAsync(req).ConfigureAwait(false) ?? Fallback(req); // UGC / STORAGE GETs: 200 or 404, never 500
+        return resp;
+    }
+
+    /// <summary>
+    /// The status page's live-workshop controls (design §L.3.8, checker C2), all on loopback: POST
+    /// <c>/cnr/live-workshop/off|on</c> (writes or deletes the internal kill-switch marker), POST <c>/cnr/bridge-check</c>
+    /// (the HTTPS bridge self-check, expected E_IO on the device) and GET <c>/cnr/bridge-echo</c> (the URL that check
+    /// names; it logs only the header names). Null for any other path.
+    /// </summary>
+    private Task<HttpResponse>? CnrPage(HttpRequest req)
+    {
+        switch (req.Method, req.Path)
+        {
+            case ("POST", "/cnr/live-workshop/off" or "/cnr/live-workshop/on"):
+                bool on = req.Path.EndsWith("/on", StringComparison.Ordinal);
+                if (OfficialGallery == null) return Task.FromResult(StatusPage("There is no live workshop in this build."));
+                OfficialGallery.SetPlayerSwitch(on);
+                return Task.FromResult(StatusPage(on ? "Live workshop switched on." : "Live workshop switched off: nothing is sent any more."));
+            case ("POST", "/cnr/bridge-check"):
+                return BridgeCheck();
+            case ("GET", "/cnr/bridge-echo"):
+                Log.Info("http", $"bridge-echo: {req.Method} {req.Path} headers [{string.Join(", ", req.Headers.Keys.Order(StringComparer.OrdinalIgnoreCase))}]");
+                return Task.FromResult(HttpResponse.Text("bridge-echo"));
+        }
+        return null;
+    }
+
+    private async Task<HttpResponse> BridgeCheck()
+    {
+        if (BridgeSelfCheck == null) return StatusPage("There is no HTTPS bridge in this build.");
+        string result;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            result = await BridgeSelfCheck(HttpPort, cts.Token).ConfigureAwait(false);
+        }
+        catch (Exception e) { result = $"the check failed ({e.GetType().Name})"; }
+        Log.Info("live", $"bridge self-check: {result}");
+        return StatusPage("HTTPS bridge self-check: " + result);
     }
 
     /// <summary>
@@ -182,13 +243,27 @@ public sealed class GameServer : IAsyncDisposable
     public static string RedactQuery(string query) =>
         query.Length == 0 ? "" : "?" + string.Join('&', query.Split('&').Select(p => p.Split('=', 2)[0] + (p.Contains('=') ? "=…" : "")));
 
-    private HttpResponse StatusPage()
+    private HttpResponse StatusPage(string? notice)
     {
         var sb = new StringBuilder();
         sb.Append("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>CNR offline server</title></head><body>");
         sb.Append($"<h1>CNR offline server</h1><p>Build {BuildInfo.Build} ({BuildInfo.Name}) for client {BuildInfo.ClientVersion}</p>");
         sb.Append($"<p>Server time: {Clock.Now:yyyy-MM-dd HH:mm:ss} UTC</p>");
         sb.Append($"<p>HTTP port {HttpPort}, KBE port {KbePort}</p>");
+        if (notice != null) sb.Append("<p><b>").Append(System.Net.WebUtility.HtmlEncode(notice)).Append("</b></p>");
+        sb.Append("<h2>Official workshop (live, read-only)</h2>");
+        if (OfficialGallery == null) sb.Append("<p>Not available in this build: the gallery shows your own shares only.</p>");
+        else
+        {
+            var st = OfficialGallery.Status();
+            sb.Append("<p>State: ").Append(System.Net.WebUtility.HtmlEncode(st.State)).Append("</p><ul>");
+            foreach (var l in st.Lines) sb.Append("<li>").Append(System.Net.WebUtility.HtmlEncode(l)).Append("</li>");
+            sb.Append("</ul>");
+            sb.Append("<form method=\"post\" action=\"/cnr/live-workshop/off\"><button>Switch the live workshop off</button></form>");
+            sb.Append("<form method=\"post\" action=\"/cnr/live-workshop/on\"><button>Switch it back on</button></form>");
+        }
+        if (BridgeSelfCheck != null)
+            sb.Append("<form method=\"post\" action=\"/cnr/bridge-check\"><button>Check the HTTPS bridge</button></form>");
         sb.Append("<h2>Counters</h2><pre>").Append(System.Net.WebUtility.HtmlEncode(Stats.Line())).Append("</pre>");
         sb.Append("</body></html>");
         return HttpResponse.Html(sb.ToString());

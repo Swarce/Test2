@@ -1409,3 +1409,37 @@ types. Build here: `libcnrboot.so` (arm64) with the three exports, `libcnrsrv.so
 and no trim/AOT warnings. Nothing is sent by this part on its own (the live gallery is part c). No live call anywhere.
 Expected; to be confirmed on a device.
 
+
+**Live official workshop, part (c): the live gallery in the embedded server (2026-12-10).** New project
+`server/WorkshopLive` (`Cnr.WorkshopLive`, AOT/trim analyzers on; wired only by the embedded host and only when the
+loader handed over its HTTPS bridge): `LiveWorkshop` implements the new network-free extension point
+`Cnr.Services.Online.Ugc.IOfficialGallery`. Nothing is sent at game start; the first live-capable gallery request starts,
+in the background and single-flight, the one guest (`guest.json`, random R, never the phone's id), the gate
+(`GatePolicy.Live`, persistent `seen.bin`), the router check (6 h) and the stored token (24 h) or one guest login; that
+request waits at most 6 s and is otherwise answered local-only. Lists (GetShareFileRank incl. the official-only boards,
+GetShareFileBySystemTags, GetRecommends, GetSystemRecommends, GetShadowRank, SearchShareFile as an official creator's
+page; a typed keyword only with `LiveWorkshop.Search`, default off, otherwise matched in the items already seen) merge
+the player's own shares first with the official items, ids mapped to `2^52 + id`, couponPrice dropped, the player's own
+rating / recommend / author follow / copies overlaid; the client's int32 offsets run over the merged list, official
+cursors and magicNumbers stay on the server, the official page size follows the client's count (5/10/12/30), at most
+ceil(count / page) + 1 official calls per request, items deduplicated, lists cached 10 min (64 lists, 600 items, 5000
+items cached). Count 5 (the rookie tip) stays local. GetShareFile / GetUserInfoByIds / GetShareFileVersionInfo read
+official ids seen before. S3 GETs for official ids (previews, icons, Share/Shadow Data) go through a bounded disk cache
+(`workshop-live/cache/`, 200 MiB by default, md5 / version tags, LRU) with a 2-minute negative cache; failures are 404.
+"Use" (CopyShareFile, CopyShadowFile, BuySuit, BatchDownloadShareFiles) on official ids is a LOCAL copy through the
+existing copy path (Data must gunzip to a message; COPY_MODEL on a weapon makes a weapon model; skins get level >= 1;
+maps / map prefabs an empty property; a copiedFrom record and a local downloads delta); no official copy call exists.
+Rate, view, follow, recommend and report on official items stay local. Budgets: lists 8 s, GETs 8 s, Data 20 s, copy
+25 s; circuit breaker (3 failures: 10 min pause; 429 / RequestDuplicated: 5 min); a stale stored token gets one
+re-login and one resend, this run's own token refused switches live off (TOKEN_REJECTED, risk GB1). Switches:
+`online.json` → `LiveWorkshop` (Enabled, Search, CreatorIcons, CacheMiB, Shadows), the marker `cnr_no_live_workshop`
+(files dir or the external files dir), the status page buttons (off / on, bridge self-check) and the end of life (from
+2027-01-16 the first unreachable failure writes `ended.json`; from 2027-02-01 nothing is sent). Also fixed for the local
+gallery (checker C4): a list never answers nextCursorId 0 with a full page (a board of exactly 12 own shares no longer
+repeats). Tests: a synthetic official catalogue and a pool of fake game-session servers below the gates (merge and
+offsets, page sizes, dedupe, lazy login, token reuse / re-login / TOKEN_REJECTED, no business id, budgets, breaker, 429,
+marker / settings / status toggle with byte-identical local answers, end of life, disk cache and negative cache, copies
+per type, local writes with the overlay, every ugc method with marker values that never leave, log redaction, the
+GameServer wiring) and IL scans (no crypto, no outbound client, no socket, no P/Invoke, no request built outside the
+library; Cnr.Services references neither Cnr.Official nor Cnr.WorkshopLive). No live call anywhere; this container
+cannot reach the official FRONTEND or KBE. Expected; to be confirmed on a device (LD4-LD12, LD-C3/C4/C7/C8/C13).

@@ -39,6 +39,9 @@ public sealed class ProtoWriter
         _b.AddRange(data);
     }
 
+    /// <summary>Already-encoded fields, appended as they are (a passed-through message body).</summary>
+    public void Raw(byte[] encoded) => _b.AddRange(encoded);
+
     /// <summary>A varint field written only when non-zero (proto3 omits defaults; canonical output).</summary>
     public void OptVarint(int field, ulong value) { if (value != 0) VarintField(field, value); }
 

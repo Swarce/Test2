@@ -35,6 +35,10 @@ public sealed class UgcIndexRef
     public Dictionary<string, UgcKeyedStore> Keys { get; set; } = new();
     /// <summary>bytes-storage path contents (homeland layout files): path -> detail.</summary>
     public Dictionary<string, UgcBlobMeta> Paths { get; set; } = new();
+    /// <summary>Live workshop (design §L.3.5/§L.3.6): mapped official share / shadow id -> how many local copies the
+    /// player made of it (added to the served downloads). Ratings, recommends and follows of official items use the
+    /// maps above, keyed by the mapped id.</summary>
+    public Dictionary<ulong, uint> OfficialDownloads { get; set; } = new();
 }
 
 /// <summary>One own file (UserFileData + its property blob). The content is on disk (files/&lt;type&gt;/&lt;index&gt;.gz).</summary>
@@ -64,6 +68,10 @@ public sealed class UgcFile
     public ulong SuitId { get; set; }
     /// <summary>The XxxProperty bytes (initProperty, then the KBE write-through); emitted in AvatarData 8.</summary>
     public byte[] Property { get; set; } = [];
+    /// <summary>A local copy of an official item (design §L.3.5): the mapped share / shadow id it was copied from (0 for
+    /// everything else) and that share's version at the time.</summary>
+    public ulong CopiedFrom { get; set; }
+    public uint CopiedVersion { get; set; }
 }
 
 /// <summary>One share of an own file (the local gallery). Snapshot content on disk (share/&lt;id&gt;.gz / .preview).</summary>

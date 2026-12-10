@@ -43,4 +43,32 @@ public sealed class OnlineSettings
 
     /// <summary>Optional local redemption codes: code -> reward list text (parsed by the benefit feature).</summary>
     public Dictionary<string, string> RedemptionCodes { get; set; } = new();
+
+    /// <summary>The live official workshop on the phone (design §L.3.8). Only the embedded server with the loader's
+    /// HTTPS bridge ever uses it; the desktop host has no live feature whatever this says.</summary>
+    public LiveWorkshopSettings LiveWorkshop { get; set; } = new();
+}
+
+/// <summary>
+/// <c>online.json</c> → <c>LiveWorkshop</c> (design §L.3.8): the switches of the live, read-only official workshop. The
+/// kill-switch marker <c>cnr_no_live_workshop</c> and the end-of-life dates override every value here. Expected; to be
+/// confirmed on a device.
+/// </summary>
+public sealed class LiveWorkshopSettings
+{
+    /// <summary>Show the official workshop live while the player browses (until the official shutdown).</summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>Send the player's typed search keyword to the official server (open user decision LU1; default off:
+    /// searches are answered from own shares and items already seen).</summary>
+    public bool Search { get; set; }
+
+    /// <summary>Fetch official creators' icons (Show/UserFileUserIcon).</summary>
+    public bool CreatorIcons { get; set; } = true;
+
+    /// <summary>The disk cache of previews, icons and Data (MiB; clamped to 16..1024).</summary>
+    public int CacheMiB { get; set; } = 200;
+
+    /// <summary>Official custom-mode maps (shadow files: GetSystemRecommends, GetShadowRank, Shadow/ GETs).</summary>
+    public bool Shadows { get; set; } = true;
 }

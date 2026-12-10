@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The live, read-only official workshop inside the embedded server (design DESIGN_ugc_official §L.3, user decision
+       D5): it implements Cnr.Services' IOfficialGallery on top of Cnr.Official (the send gate, the typed builders and the
+       one throwaway guest login). It never holds a raw HTTP sender: the host hands it a factory that wraps its sender in
+       a GatedTransport around the gate this project configures. Rules as Cnr.Official: no System.Security.Cryptography,
+       no HttpClient/SslStream/WebRequest/TcpClient, no reflection; NativeAOT- and trim-safe (an IL scan in
+       tests/Cnr.Tests/Workshop pins this). Only the embedded host references it. -->
+  <PropertyGroup>
+    <RootNamespace>Cnr.WorkshopLive</RootNamespace>
+    <AssemblyName>Cnr.WorkshopLive</AssemblyName>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+    <WarningsAsErrors>$(WarningsAsErrors);IL2026;IL2070;IL3050</WarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/Cnr.Core.csproj" />
+    <ProjectReference Include="../Services/Cnr.Services.csproj" />
+    <ProjectReference Include="../Official/Cnr.Official.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Cnr.Tests" />
+  </ItemGroup>
+</Project>

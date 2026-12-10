@@ -27,10 +27,51 @@ namespace Cnr.Services.Online.Ugc;
 /// Anything absent is 404, which the client reads as "nothing remote" (ParseDownloadResult: 403/404 -&gt; ok, no data);
 /// an exception is logged and also answered 404, never 500 (a STORAGE error sends the client back to the sign-in
 /// screen). <see cref="TryHandle"/> returns null for paths that are not UGC routes (the caller falls back).
+/// Official items of the live workshop (design §L.3.4: ids in the <see cref="OfficialIds"/> range) are served by
+/// <see cref="TryHandleAsync"/> through the <see cref="IOfficialGallery"/> (disk cache first; the bytes unchanged: Data
+/// stays gzip, Preview raw); any failure is 404, so the client shows its default image.
 /// Expected; to be confirmed on a device.
 /// </summary>
-public sealed class UgcGetRouter(AccountStore store, UgcStore blobs)
+public sealed class UgcGetRouter(AccountStore store, UgcStore blobs, IOfficialGallery? gallery = null)
 {
+    /// <summary>The GET routes, the live official branch included. Null for paths that are not UGC routes.</summary>
+    public async Task<HttpResponse?> TryHandleAsync(HttpRequest req)
+    {
+        if (req.Method == "GET" && OfficialBlobOf(req.Path) is { } blob)
+        {
+            byte[]? body = null;
+            try { body = gallery == null ? null : await gallery.BlobAsync(blob, CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception e) { Log.Warn("http", $"GET {req.Path}: live workshop failed ({e.GetType().Name}) -> 404"); }
+            Stats.Inc(body != null ? "ugc.live.get" : "ugc.live.get404");
+            Log.Info("http", $"GET {req.Path} -> {(body != null ? $"200 {body.Length} B" : "404")} (official {blob.Family})");
+            return body != null ? HttpResponse.Bytes(body) : HttpResponse.NotFound();
+        }
+        return TryHandle(req);
+    }
+
+    /// <summary>The official object a GET path names (Share|Shadow/Data|Preview/{Type}/{id} or
+    /// Show/UserFileUserIcon/{id} with an id in the official range), or null.</summary>
+    public static OfficialBlob? OfficialBlobOf(string path)
+    {
+        var s = path.Split('/');
+        if (s.Length == 5 && s[0].Length == 0 && s[1] is "Share" or "Shadow" && s[2] is "Data" or "Preview"
+            && UgcRules.TypeOf(s[3]) is { } type && ulong.TryParse(s[4], out var id) && OfficialIds.IsOfficial(id))
+        {
+            var family = (s[1], s[2]) switch
+            {
+                ("Share", "Data") => OfficialBlobFamily.ShareData,
+                ("Share", _) => OfficialBlobFamily.SharePreview,
+                ("Shadow", "Data") => OfficialBlobFamily.ShadowData,
+                _ => OfficialBlobFamily.ShadowPreview,
+            };
+            return new OfficialBlob(family, type, OfficialIds.ToOfficial(id));
+        }
+        if (s.Length == 4 && s[0].Length == 0 && s[1] == "Show" && UgcRules.TypeOf(s[2]) == UgcRules.UserIcon
+            && ulong.TryParse(s[3], out var avatar) && OfficialIds.IsOfficial(avatar))
+            return new OfficialBlob(OfficialBlobFamily.CreatorIcon, 0, OfficialIds.ToOfficial(avatar));
+        return null;
+    }
+
     public HttpResponse? TryHandle(HttpRequest req)
     {
         if (req.Method != "GET") return null;

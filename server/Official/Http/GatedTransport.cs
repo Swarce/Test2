@@ -47,18 +47,24 @@ public sealed class OfficialResponse
 public sealed class GatedTransport(SendGate gate, IHttpSender inner, RateLimiter limiter)
 {
     public SendGate Gate { get; } = gate;
-    public int Sent { get; private set; }
+    private int _sent;
+    public int Sent => Volatile.Read(ref _sent);
 
-    public async Task<OfficialResponse> SendAsync(OutboundRequest request, CancellationToken ct)
+    public Task<OfficialResponse> SendAsync(OutboundRequest request, CancellationToken ct) => SendAsync(request, null, ct);
+
+    /// <param name="timeout">A shorter per-request timeout (the phone's live budgets, design §L.3.7); never longer than
+    /// the defaults (<see cref="Endpoints.ApiTimeout"/>, <see cref="Endpoints.BlobTimeout"/>).</param>
+    public async Task<OfficialResponse> SendAsync(OutboundRequest request, TimeSpan? timeout, CancellationToken ct)
     {
         var shape = Gate.Check(request);
         await limiter.WaitAsync(request.IsBlob, ct).ConfigureAwait(false);
-        Sent++;
-        var timeout = request.IsBlob ? Endpoints.BlobTimeout : Endpoints.ApiTimeout;
+        Interlocked.Increment(ref _sent);
+        var max = request.IsBlob ? Endpoints.BlobTimeout : Endpoints.ApiTimeout;
+        var t = timeout is { } x && x > TimeSpan.Zero && x < max ? x : max;
         int cap = request.IsBlob ? Endpoints.MaxBlobBytes
             : request.Url.EndsWith(Endpoints.RouterPath, StringComparison.Ordinal) ? Endpoints.MaxRouterReplyBytes
             : Endpoints.MaxApiReplyBytes;
-        var http = await inner.SendAsync(request, timeout, cap, ct).ConfigureAwait(false);
+        var http = await inner.SendAsync(request, t, cap, ct).ConfigureAwait(false);
         return new OfficialResponse(request, shape, http);
     }
 }
@@ -88,7 +94,8 @@ public sealed class RateLimiter
         var b = blob ? _blob : _api;
         while (true)
         {
-            var wait = b.TryTake(_now());
+            TimeSpan wait;
+            lock (b) wait = b.TryTake(_now()); // thread-safe: the phone sends previews concurrently
             if (wait <= TimeSpan.Zero) return;
             await _delay(wait, ct).ConfigureAwait(false);
         }

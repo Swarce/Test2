@@ -21,6 +21,7 @@
     <ProjectReference Include="../../server/Core/Cnr.Core.csproj" />
     <ProjectReference Include="../../server/Services/Cnr.Services.csproj" />
     <ProjectReference Include="../../server/Official/Cnr.Official.csproj" />
+    <ProjectReference Include="../../server/WorkshopLive/Cnr.WorkshopLive.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Cnr.Tests" />

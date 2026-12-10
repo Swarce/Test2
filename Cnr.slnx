@@ -16,6 +16,9 @@
   <Folder Name="/server/Official/">
     <Project Path="server/Official/Cnr.Official.csproj" />
   </Folder>
+  <Folder Name="/server/WorkshopLive/">
+    <Project Path="server/WorkshopLive/Cnr.WorkshopLive.csproj" />
+  </Folder>
   <Folder Name="/server/Services/">
     <Project Path="server/Services/Cnr.Services.csproj" />
   </Folder>
