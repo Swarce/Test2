@@ -1361,3 +1361,10 @@ never embeds endpoints.json (game-derived) and carries no .pdb or build path. Ch
 `--help` and `probe --dry-run` run in a namespace without network; the dry run opens no network socket (strace: only
 the runtime's local diagnostics socket) and writes no file. The Windows and macOS programs were not run here.
 Binaries are not committed.
+
+**Workshop archive probe result (2026-12-10, player's PC):** the router answered normally (one product group); the
+official `/api/ugc/GetShareFileRank` with no token answered **HTTP 401 → REJECTED_AUTH**, so listing needs a login token.
+As decided, the probe stopped: no login was attempted, nothing was created. The workshop files are served from a public
+object-storage bucket (downloads by known id need no token, as the client code shows); one anonymous bucket-listing
+request (player-approved) was refused with AccessDenied, so the catalogue cannot be enumerated without the listing API.
+Next decision (player): a single throwaway guest login for listing, downloads by known id only, or stop.
