@@ -13,7 +13,7 @@ public static partial class ConfigTables
     private static uint IdOr(Pb row, uint key) => row.U32(1) is var id && id != 0 ? id : key;
 
     // system_weapon = SystemWeapons{1 map<u32, SystemWeaponProps>}; SystemWeaponProps: 1 id, 3 weaponType, 4 lvInfos
-    // map<u32 level, ..>, 13 isShowStore, 15 defaultGrade, 16 maxGrade, 18 debris, 20 relations map<u32 level,
+    // map<u32 level, ..>, 13 isShowStore, 15 defaultGrade, 16 maxGrade, 17 exchangeType, 18 debris, 20 relations map<u32 level,
     // SystemWeaponRelation{1 relationValues, 2 upgradeRewards RewardList}>.
     public static IReadOnlyDictionary<uint, SystemWeaponRow>? SystemWeapons(byte[] b)
     {
@@ -30,7 +30,7 @@ public static partial class ConfigTables
             var relations = p.MapU32(20)
                 .Select(r => new WeaponRelationLevel(r.Key, r.Value.U32(1), r.Value.RewardList(2)))
                 .OrderBy(r => r.Level).ToList();
-            t[id] = new SystemWeaponRow(id, p.U32(3), minLv == 0 ? 1 : minLv, p.U32(15), relations, p.U32(16), p.U32(18), p.Bool(13));
+            t[id] = new SystemWeaponRow(id, p.U32(3), minLv == 0 ? 1 : minLv, p.U32(15), relations, p.U32(16), p.U32(18), p.Bool(13), p.U32(17));
         }
         return t;
     }

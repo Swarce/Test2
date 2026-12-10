@@ -254,6 +254,75 @@ public sealed class AvatarStoreTests
         Assert.Equal([302u, 301u], a.EquippedWeaponSkins);
     }
 
+    /// <summary>Synthetic config: skin 301 costs 30 skin debris, weapon 12 costs 40 weapon debris (exchangeType 29),
+    /// weapon 13 costs 25 grade-3 components (exchangeType 33), weapon 14 has another exchangeType (1, coins).</summary>
+    private static Cnr.Services.Online.Config.GameConfig DebrisCfg() => new Cnr.Services.Online.Config.GameConfig(null)
+        .Preload<IReadOnlyDictionary<uint, Cnr.Services.Online.Config.WeaponSkinRow>>("system_weapon_skin",
+            new Dictionary<uint, Cnr.Services.Online.Config.WeaponSkinRow> { [301] = new(301, 12, 3, "", Debris: 30) })
+        .Preload<IReadOnlyDictionary<uint, Cnr.Services.Online.Config.SystemWeaponRow>>("system_weapon",
+            new Dictionary<uint, Cnr.Services.Online.Config.SystemWeaponRow>
+            {
+                [12] = new(12, 1, 1, 2, [], Debris: 40, ExchangeType: AvatarStoreHandlers.ExchangeTypeSystemWeaponDebris),
+                [13] = new(13, 1, 1, 3, [], Debris: 25, ExchangeType: AvatarStoreHandlers.ExchangeTypeWeaponComponent),
+                [14] = new(14, 1, 1, 2, [], Debris: 10, ExchangeType: 1),
+            });
+
+    [Fact]
+    public async Task Debris_exchanges_105_and_107_mirror_the_client_deduction()
+    {
+        var dir = TestData.TempDir();
+        var store = new AccountStore(dir, new SystemClock());
+        var acc = store.ForWorld("tester");
+        var h = new AvatarStoreHandlers(store, Cfg, DebrisCfg());
+        store.Mutate(acc.AccountId, a =>
+        {
+            a.Online.Props.WeaponSkinDebris[301] = 70;
+            a.Online.Props.WeaponSkinDebris[302] = 5;
+            a.Online.Props.SystemWeaponDebris[12] = 40;
+            a.Online.Props.SystemWeaponDebris[14] = 99;
+            a.Online.Props.WeaponComponents[3] = 60;
+        });
+
+        // 105 with isDebrisExchange 1: 70 - 30 = 40, the reply is still the plain echo
+        Assert.Equal("fa010e000100000033c80000002d01000001", Assert.Single(await Call(h, acc.AccountId, Req(105, w => { w.U32(301); w.U8(1); }))));
+        Assert.Equal(40u, store.Get(acc.AccountId)!.Online.Props.WeaponSkinDebris[301]);
+        // isDebrisExchange 0 spends nothing (bought with another currency)
+        await Call(h, acc.AccountId, Req(105, w => { w.U32(301); w.U8(0); }));
+        Assert.Equal(40u, store.Get(acc.AccountId)!.Online.Props.WeaponSkinDebris[301]);
+        // a skin not in the config: owned, debris untouched
+        await Call(h, acc.AccountId, Req(105, w => { w.U32(302); w.U8(1); }));
+        Assert.Equal(5u, store.Get(acc.AccountId)!.Online.Props.WeaponSkinDebris[302]);
+
+        // 107 exchangeType 29: 40 - 40 -> the entry is removed (the client's Remove when count <= cost)
+        await Call(h, acc.AccountId, Req(107, w => w.U32(12)));
+        // 107 exchangeType 33: the defaultGrade (3) component count 60 - 25 = 35
+        await Call(h, acc.AccountId, Req(107, w => w.U32(13)));
+        // 107 another exchangeType: nothing spent here
+        await Call(h, acc.AccountId, Req(107, w => w.U32(14)));
+
+        var a = store.Get(acc.AccountId)!;
+        Assert.Equal([301u, 302u], a.SystemWeaponSkins);
+        Assert.Equal([12u, 13u, 14u], a.SystemWeapons);
+        Assert.False(a.Online.Props.SystemWeaponDebris.ContainsKey(12));
+        Assert.Equal(99u, a.Online.Props.SystemWeaponDebris[14]);
+        Assert.Equal(35u, a.Online.Props.WeaponComponents[3]);
+
+        // persisted: a fresh store over the same folder sees the deducted counts
+        var reloaded = new AccountStore(dir, new SystemClock()).Get(acc.AccountId)!;
+        Assert.Equal(40u, reloaded.Online.Props.WeaponSkinDebris[301]);
+        Assert.Equal(35u, reloaded.Online.Props.WeaponComponents[3]);
+    }
+
+    [Fact]
+    public void SpendLikeClient_removes_at_or_below_the_cost_and_ignores_absent_keys()
+    {
+        var m = new Dictionary<uint, uint> { [1] = 10, [2] = 5 };
+        Assert.Equal((10u, 4u), AvatarStoreHandlers.SpendLikeClient(m, 1, 6));
+        Assert.Equal((5u, 0u), AvatarStoreHandlers.SpendLikeClient(m, 2, 9));
+        Assert.Null(AvatarStoreHandlers.SpendLikeClient(m, 3, 1));
+        Assert.Equal(new Dictionary<uint, uint> { [1] = 4 }, m);
+    }
+
     [Fact]
     public async Task Short_or_overlong_bodies_throw_before_anything_is_stored_or_sent()
     {

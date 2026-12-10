@@ -155,9 +155,10 @@ public enum SpecialOfferKind { Regular = 1, Resupply = 2, Limited = 3 }
 // ---- rows: only the fields the server needs (design §1.6 table). Field numbers are in the decoders (Config/Tables).
 // Trailing parameters with defaults were added by the config reader; positional construction in tests stays valid.
 
-/// <summary>system_weapon: weaponType, minLv (lowest lvInfos key), defaultGrade and the relation levels.</summary>
+/// <summary>system_weapon: weaponType, minLv (lowest lvInfos key), defaultGrade and the relation levels; exchangeType (a
+/// PropsType: 29 SystemWeaponDebris or 33 WeaponComponent) and debris are what KBE 107 spends.</summary>
 public sealed record SystemWeaponRow(uint Id, uint WeaponType, uint MinLv, uint DefaultGrade, IReadOnlyList<WeaponRelationLevel> Relations,
-    uint MaxGrade = 0, uint Debris = 0, bool IsShowStore = false)
+    uint MaxGrade = 0, uint Debris = 0, bool IsShowStore = false, uint ExchangeType = 0)
 {
     /// <summary>The highest relation threshold (the clamp for relation value), 0 when the weapon has none.</summary>
     public uint MaxRelationValue => Relations.Count == 0 ? 0 : Relations.Max(r => r.RelationValues);

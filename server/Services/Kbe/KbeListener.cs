@@ -61,7 +61,7 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
         _online = online ?? OnlineServices.Create(settings: store.OnlineSettings);
         _profile = new AvatarProfileHandlers(store);
         _storeCommon = new StoreCommonHandlers(store);
-        _storeRows = new AvatarStoreHandlers(store);
+        _storeRows = new AvatarStoreHandlers(store, config: _online.Config);
     }
 
     public int Port { get; private set; }

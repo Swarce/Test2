@@ -81,8 +81,13 @@ public static class KbeArgs
 /// <summary>What a row answers: an echo with 200, a fail-closed non-200, or the guild "name exists" code.</summary>
 public enum StoreOutcome { Echo, FailClosed, GuildNameExists }
 
-/// <summary>What an answer function can touch: the store, the caller's account, the weapon config lookup.</summary>
-public sealed record StoreCtx(AccountStore Store, ulong AccountId, Func<uint, (uint grade, uint level)> WeaponInfo);
+/// <summary>What an answer function can touch: the store, the caller's account, the weapon config lookup and the game
+/// config (empty when none is attached).</summary>
+public sealed record StoreCtx(AccountStore Store, ulong AccountId, Func<uint, (uint grade, uint level)> WeaponInfo,
+    Online.Config.GameConfig? Config = null)
+{
+    public Online.Config.GameConfig Cfg => Config ?? Online.Config.GameConfig.Empty;
+}
 
 /// <summary>
 /// One Wave-6 base method: the request utype and its argument list, the reply client-method alias and its argument
@@ -103,7 +108,7 @@ public sealed record StoreRow(
 /// armor, custom weapon, inlay cards, event and promo rows, createGuild).
 /// <list type="bullet">
 /// <item>Echo rows: the client edits its own cache on 200, so the reply is 200 plus the request arguments. 105 and 107
-/// also persist ownership, 106 the equipped skin, 98 the weapon grade, 103/104 the inlay card per slot (and move it out of /
+/// also persist ownership and mirror the client's debris deduction (props 13 / 14 / 17), 106 the equipped skin, 98 the weapon grade, 103/104 the inlay card per slot (and move it out of /
 /// back into the stored card bag), 74 the active mould. 70 (custom armor) answers a fresh ArmorProperty and stores the
 /// armor type; 108 (component exchange) converts stored components into stones / cores (-1 when short).</item>
 /// <item>Fail-closed rows: an empty success would wipe client state, or there is no server data to give. They answer
@@ -116,7 +121,8 @@ public sealed record StoreRow(
 /// Every handled request logs one line "&lt;- name(args) -&gt; reply(code) note". Expected client behaviour is from the
 /// client's disassembly; to be confirmed on a device.
 /// </summary>
-public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint grade, uint level)>? weaponInfo = null)
+public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint grade, uint level)>? weaponInfo = null,
+    Online.Config.GameConfig? config = null)
 {
     private const int Ok = AvatarDef.SuccessCode;
     /// <summary>The non-200 code the fail-closed rows send. Any non-200 works (the client tests == 200 only).</summary>
@@ -138,6 +144,7 @@ public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint gra
     public const int MaxEchoBlobBytes = 4096;
 
     private readonly Func<uint, (uint grade, uint level)> _weaponInfo = weaponInfo ?? WeaponGrades.For;
+    private readonly Online.Config.GameConfig _config = config ?? Online.Config.GameConfig.Empty;
 
     private static KbeVal N(long n) => KbeVal.N(n);
     private static readonly KbeVal Empty = KbeVal.EmptyBlob;
@@ -212,21 +219,13 @@ public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint gra
             StoreOutcome.Echo, UnEquipInlayCard),
         new(105, "reqActiveSystemWeaponSkin", "UINT32,UINT8",                // avatar_table.txt:84
             51, "onReqActiveSystemWeaponSkin", "INT32,UINT32,UINT8",         // avatar_table.txt:156
-            StoreOutcome.Echo, (c, a) =>
-            {
-                bool added = c.Store.AddOwned(c.AccountId, OwnedKind.SystemWeaponSkin, a[0].U32);
-                return Echo(a, added ? "echo +owned weapon skin" : "echo (already owned)");
-            }),
+            StoreOutcome.Echo, ActiveSystemWeaponSkin),
         new(106, "reqEquippedSystemWeaponSkin", "UINT32",                    // avatar_table.txt:85
             57, "onReqEquippedSystemWeaponSkin", "INT32,UINT32",             // avatar_table.txt:162
             StoreOutcome.Echo, EquipSystemWeaponSkin),
         new(107, "reqExchangeSystemWeapon", "UINT32",                        // avatar_table.txt:86
             60, "onReqExchangeSystemWeapon", "INT32,UINT32",                 // avatar_table.txt:165
-            StoreOutcome.Echo, (c, a) =>
-            {
-                bool added = c.Store.AddOwned(c.AccountId, OwnedKind.SystemWeapon, a[0].U32);
-                return Echo(a, added ? "echo +owned weapon" : "echo (already owned)");
-            }),
+            StoreOutcome.Echo, ExchangeSystemWeapon),
         new(108, "reqExchangeSystemWeaponComponent", "UINT32,INT32,UINT32,UINT32", // avatar_table.txt:87
             61, "onReqExchangeSystemWeaponComponent", "INT32,UINT32,INT32,UINT32,UINT32,INT32", // avatar_table.txt:166
             StoreOutcome.Echo, ExchangeComponent),
@@ -269,7 +268,7 @@ public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint gra
     {
         var row = ByUtype[utype];
         var args = KbeArgs.Read(ref r, row.RequestTypes);
-        var (reply, note) = row.Answer(new StoreCtx(store, accountId, _weaponInfo), args);
+        var (reply, note) = row.Answer(new StoreCtx(store, accountId, _weaponInfo, _config), args);
         var payload = KbeArgs.Write(row.ReplyTypes, reply);
         await o.Send(KbeMsg.Client_onRemoteMethodCall, KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, row.Alias, payload));
         Log.Info("kbe", $"<- {row.Name}({string.Join(", ", args)}) -> {row.ReplyName}({reply[0].Num}) {note}");
@@ -303,6 +302,73 @@ public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint gra
         if (!known) { current = c.WeaponInfo(id).grade; next = current >= MaxGrade ? 0 : current + 1; }
         if (next == 0) return Fail($"grade {current} is already the top grade", a[0], a[1], N(current));
         return Echo([a[0], a[1], N(next)], $"grade {current}->{next}" + (spent ? $" (materials spent: stones {stonesBefore}->{stonesAfter})" : ""));
+    }
+
+    /// <summary>PropsType 29 (SystemWeaponDebris) and 33 (WeaponComponent): the two exchangeType values of system_weapon
+    /// that Avatar::onReqExchangeSystemWeapon (0x3D70198) spends from (cmp #0x1d / #0x21).</summary>
+    public const uint ExchangeTypeSystemWeaponDebris = 29, ExchangeTypeWeaponComponent = 33;
+
+    /// <summary>Subtract <paramref name="cost"/> from <paramref name="map"/>[<paramref name="key"/>] the way the client's
+    /// handlers do: nothing when the key is absent; the entry is removed when the count is not above the cost
+    /// (<c>subs; b.ls -> Remove</c>), else it keeps the difference. Returns (before, after) or null when absent.</summary>
+    internal static (uint Before, uint After)? SpendLikeClient(Dictionary<uint, uint> map, uint key, uint cost)
+    {
+        if (!map.TryGetValue(key, out var have)) return null;
+        if (have <= cost) { map.Remove(key); return (have, 0); }
+        map[key] = have - cost;
+        return (have, have - cost);
+    }
+
+    /// <summary>105: on 200 Avatar::onReqActiveSystemWeaponSkin (0x3D6FC14) adds the skin to its owned list and, when the
+    /// isDebrisExchange byte is not 0, spends GPSystemWeaponSkin.Debris (system_weapon_skin field 41) from
+    /// props.weaponSkinDebris[skinId] (AvatarPropsData 13). The server mirrors both so a relogin does not hand the spent
+    /// debris back. Without the skin's config row (no game config) the client's lookup would also fail, but the
+    /// client has the row: the debris is then left as stored and the note says so.</summary>
+    private static (KbeVal[], string) ActiveSystemWeaponSkin(StoreCtx c, KbeVal[] a)
+    {
+        uint skinId = a[0].U32; bool debrisExchange = a[1].U8 != 0;
+        var skin = debrisExchange ? c.Cfg.WeaponSkins.GetValueOrDefault(skinId) : null;
+        bool added = false; (uint Before, uint After)? spent = null;
+        c.Store.MutateIf(c.AccountId, acc =>
+        {
+            if (!acc.SystemWeaponSkins.Contains(skinId)) { acc.SystemWeaponSkins.Add(skinId); added = true; }
+            if (skin != null) spent = SpendLikeClient(acc.Online.Props.WeaponSkinDebris, skinId, skin.Debris);
+            return added || spent != null;
+        });
+        string note = added ? "echo +owned weapon skin" : "echo (already owned)";
+        if (debrisExchange)
+            note += skin == null ? " (debris exchange: skin not in the game config, debris not mirrored)"
+                : spent is { } s ? $" (skin debris {s.Before}->{s.After})" : " (debris exchange: no stored skin debris)";
+        return Echo(a, note);
+    }
+
+    /// <summary>107: on 200 Avatar::onReqExchangeSystemWeapon (0x3D70198) adds the weapon to its systemWeapons map and,
+    /// by the weapon's exchangeType (system_weapon field 17), spends its debris (field 18) from props.systemWeaponDebris
+    /// [weaponId] (29, AvatarPropsData 14) or from props.weaponComponents[defaultGrade] (33, AvatarPropsData 17); any
+    /// other exchangeType spends nothing there. The server mirrors it (the weapon config row is needed for both).</summary>
+    private static (KbeVal[], string) ExchangeSystemWeapon(StoreCtx c, KbeVal[] a)
+    {
+        uint id = a[0].U32;
+        var w = c.Cfg.SystemWeapons.GetValueOrDefault(id);
+        bool added = false; (uint Before, uint After)? spent = null;
+        c.Store.MutateIf(c.AccountId, acc =>
+        {
+            if (!acc.SystemWeapons.Contains(id)) { acc.SystemWeapons.Add(id); added = true; }
+            if (w != null)
+                spent = w.ExchangeType switch
+                {
+                    ExchangeTypeSystemWeaponDebris => SpendLikeClient(acc.Online.Props.SystemWeaponDebris, id, w.Debris),
+                    ExchangeTypeWeaponComponent => SpendLikeClient(acc.Online.Props.WeaponComponents, w.DefaultGrade, w.Debris),
+                    _ => null,
+                };
+            return added || spent != null;
+        });
+        string note = added ? "echo +owned weapon" : "echo (already owned)";
+        if (w == null) note += " (weapon not in the game config, debris not mirrored)";
+        else if (spent is { } s)
+            note += w.ExchangeType == ExchangeTypeWeaponComponent
+                ? $" (grade-{w.DefaultGrade} components {s.Before}->{s.After})" : $" (weapon debris {s.Before}->{s.After})";
+        return Echo(a, note);
     }
 
     /// <summary>103: on 200 the client writes inlayCards[index] = cardId and moves the card out of its card bag. The slot is
