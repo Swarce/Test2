@@ -1528,3 +1528,12 @@ keep-alive, and close it after 2 minutes without workshop use. Built:
 - Every device claim is expected; to be confirmed on a device: whether the token stays valid while the connection is
   held (H1) and whether the official server keeps a guest that only ticks. Checklist items 4, 7, 9 changed, 19-23 new
   in docs/design/workshop-live.md.
+
+**embLIVE1 device result (2026-12-10).** The guest login worked: account step, game session, token. Official reads with the token worked after the game-session socket closed, so risk GB1 is answered "yes, for a while": the token was last accepted about 12 s after the close and refused (HTTP 401) about 55 s after it. The old code took that 401 for a first-read refusal and switched live off for the run, so the gallery emptied. Fixed in c45c9fb and d4ca928: the session is held open while the workshop is in use (stock keep-alive `CE 00` every 16 s, closed after 2 min idle), and 401s are classified.
+
+**embLIVE2 build (2026-12-10)** — config split `cnr-b01embLIVE2-config.arm64_v8a.apk`.
+- libcnrsrv 21197c54…; libcnrboot 3b25eff0… (unchanged).
+- Install it with the unchanged no-PAD base `cnr-b01embONL1b-base.apk`.
+- Signer bfa12fc0…4928.
+- Tests: 1010 total, 1009 pass, 1 skipped (real-game env vars set).
+- Expected; to be confirmed on a device: device checklist items 19-23 in docs/design/workshop-live.md.
