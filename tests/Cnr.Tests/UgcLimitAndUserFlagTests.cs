@@ -61,7 +61,7 @@ public sealed class UgcLimitAndUserFlagTests
     public void Ugc_seed_sits_between_texture_pkgs_and_system_armors()
     {
         var a = new LocalAccount(); a.TexturePkgs.Add(7); a.SystemArmors.Add(5); a.UgcLimits[1] = 5;
-        Assert.Equal("1a003206080812001a00" + "3a0107" +
+        Assert.Equal("1a00320f080812001a009001019a01009a0100" + "3a0107" +
                      "4206080112020805" + "420408021200420408031200420408071200420408091200" + "4204080c1200" +       // V18 for type 1
                      "520408051200", Hex(AvatarDataBuilder.Build(a)));
     }
@@ -120,7 +120,7 @@ public sealed class UgcLimitAndUserFlagTests
         h.ExtendUgcItemLimit(acc.AccountId, 2, Ugc(9));
         var again = new AccountStore(dir, new SystemClock()).Get(acc.AccountId)!;
         Assert.Equal(10u, again.UgcLimits[1]);
-        Assert.Equal(TestData.MigratedProps + "3206080812001a00" + "420608011202080a42040802120042040803120042040807120042060809120208144204080c1200",
+        Assert.Equal(TestData.MigratedProps + "320f080812001a009001019a01009a0100" + "420608011202080a42040802120042040803120042040807120042060809120208144204080c1200",
             Hex(AvatarDataBuilder.Build(again)));                                // R1c
         // The snapshot is deep.
         var snap = again.Snapshot(); snap.UgcLimits[1] = 99;
@@ -310,7 +310,7 @@ public sealed class UgcLimitAndUserFlagTests
         Assert.NotNull(a.UgcLimits); Assert.Empty(a.UgcLimits);
         // The stamp-0 daily flag is stale: not emitted, so only the permanent flag goes out.
         Assert.Equal("2a061a04080a1002", Hex(LoginExtraDataBuilder.Build(a, T0)));
-        Assert.Equal("1a003206080812001a00" + TestData.UgcSeed, Hex(AvatarDataBuilder.Build(a)));
+        Assert.Equal("1a00320f080812001a009001019a01009a0100" + TestData.UgcSeed, Hex(AvatarDataBuilder.Build(a)));
     }
 
     // ---- R-5: LoginExtraData ------------------------------------------------------------------------------

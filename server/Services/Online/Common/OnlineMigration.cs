@@ -27,6 +27,7 @@ public static class OnlineMigration
     /// <summary>Feature seeders, in order. Each feature step appends ONE line here.</summary>
     public static readonly List<IOnlineSeeder> Seeders =
     [
+        new Weapons.ModifierTopUpSeeder(),
     ];
 
     /// <summary>Migrate <paramref name="a"/>; true when anything changed (the caller saves).</summary>

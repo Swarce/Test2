@@ -27,7 +27,7 @@ public sealed class StoreCommonHandlers(AccountStore store)
     public const string UpdateCollectItemResponseType = EquipCodec.TypeUrlPrefix + "UpdateCollectItemResponse";
 
     // PropsType values UnlockOrUpgradeSurvivalPropsRequest.propsType carries for the four survival families.
-    public const uint PropsStrategyTool = 59, PropsGuard = 62, PropsGlider = 63, PropsDiveEffect = 64;
+    public const uint PropsStrategyTool = 59, PropsToolSkin = 61, PropsGuard = 62, PropsGlider = 63, PropsDiveEffect = 64;
 
     /// <summary>True for the CommonRequest methods this class answers.</summary>
     public static bool Handles(string method) => method is "BuyCharacterItemRequest" or "ModifyEquippedCharacterItemRequest"
@@ -120,6 +120,7 @@ public sealed class StoreCommonHandlers(AccountStore store)
                 switch (type)
                 {
                     case PropsStrategyTool: what = $"strategy tool lv={store.AddOrUpgradeStrategyTool(accountId, id)}"; break;
+                    case PropsToolSkin: what = Owned(AddToolSkin(accountId, id), "strategy-tool skin"); break;
                     case PropsGuard: what = Owned(store.AddOwned(accountId, OwnedKind.SurvivalGuard, id), "guard"); break;
                     case PropsGlider: what = Owned(store.AddOwned(accountId, OwnedKind.SurvivalGlider, id), "glider"); break;
                     case PropsDiveEffect: what = Owned(store.AddOwned(accountId, OwnedKind.SurvivalDiveEffect, id), "dive effect"); break;
@@ -139,4 +140,19 @@ public sealed class StoreCommonHandlers(AccountStore store)
     }
 
     private static string Owned(bool added, string what) => added ? what + " +owned" : what;
+
+    /// <summary>A strategy-tool skin (propsType 61): persisted in SurvivalModeProps.strategyToolSkins (2), so
+    /// EquipSurvivalPropsRequest(61) still finds it unlocked after a relogin (onl_equip coverage gap).</summary>
+    private bool AddToolSkin(ulong accountId, uint id)
+    {
+        bool added = false;
+        store.MutateIf(accountId, a =>
+        {
+            var skins = a.Online.Cosmetics.SurvivalToolSkins;
+            if (id == 0 || skins.Contains(id)) return false;
+            skins.Add(id);
+            return added = true;
+        });
+        return added;
+    }
 }

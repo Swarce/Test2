@@ -58,8 +58,12 @@ public static class TestData
     /// <summary>AvatarData field 8 (ugcItems) as every login seeds it for a fresh account: {1,2,3,7,9,12} each with
     /// limit 0 (`12 00` value), ascending (vector R1a; cross-parsed against the client's descriptors).</summary>
     /// <summary>AvatarData.props (field 3) of a migrated account that never earned anything: only the starting coupon
-    /// balance (AvatarPropsData 34 = 1,000,000), the field the online wave adds to every login.</summary>
-    public const string MigratedProps = "1a059002c0843d";
+    /// balance (AvatarPropsData 34 = 1,000,000) and the daily rebuild-modifier top-up (35: WeaponType 1..18 -> 99), the fields
+    /// the online wave adds to every login.</summary>
+    public const string MigratedPropsInner = "9002c0843d9a0204080110639a0204080210639a0204080310639a0204080410639a0204080510639a0204080610639a0204080710639a0204080810639a0204080910639a0204080a10639a0204080b10639a0204080c10639a0204080d10639a0204080e10639a0204080f10639a0204081010639a0204081110639a020408121063";
+    /// <summary>EquippedData 18 armorPlanInUse = 1 and 19 armors = two empty plans: written at every login (step 2).</summary>
+    public const string ArmorPlans = "9001019a01009a0100";
+    public const string MigratedProps = "1a83019002c0843d9a0204080110639a0204080210639a0204080310639a0204080410639a0204080510639a0204080610639a0204080710639a0204080810639a0204080910639a0204080a10639a0204080b10639a0204080c10639a0204080d10639a0204080e10639a0204080f10639a0204081010639a0204081110639a020408121063";
     public const string UgcSeed = "4204080112004204080212004204080312004204080712004204080912004204080c1200";
 
     public const string GameMetadataPath = "assets/bin/Data/Managed/Metadata/global-metadata.dat";

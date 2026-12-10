@@ -27,6 +27,11 @@ public sealed class EquipState
     public uint EntranceEffectId { get; set; }               // 25
     public uint KillIconId { get; set; }                     // 26
     public List<uint> HiddenArmorTypes { get; set; } = [];   // 27
+    /// <summary>Strategy tool id -> equipped tool skin (SurvivalModeProps.strategyTools[tool].skinId, StrategyTool 2).</summary>
+    public Dictionary<uint, uint> ToolSkins { get; set; } = new();
+    /// <summary>Custom (UGC) armor id -> ArmorType, from reqActiveCustomArmorNew (utype 70); resolves a custom armor's slot
+    /// in EquipPlannedArmorRequest (system armors use the system_armor table).</summary>
+    public Dictionary<uint, uint> CustomArmorTypes { get; set; } = new();
 }
 
 /// <summary>An EquippedItem{1 id, 2 isSystem}.</summary>

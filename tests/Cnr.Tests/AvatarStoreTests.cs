@@ -73,20 +73,18 @@ public sealed class AvatarStoreTests
             (67, "reqResetCustomWeaponAttribute", "UINT32,UINT8,BLOB", 77, "onResetCustomWeaponAttributeResult", "INT32,UINT32,BLOB", StoreOutcome.Echo),
             (68, "reqUpgradeCustomWeaponNew", "UINT32,INT32,INT32", 95, "onUpgradeCustomWeaponNewResult", "INT32,UINT32,INT32", StoreOutcome.Echo),
             (69, "reqActiveCustomSkinNew", "UINT32,INT32", 4, "onActiveCustomSkinNewResult", "INT32,UINT32", StoreOutcome.Echo),
-            (70, "reqActiveCustomArmorNew", "UINT32,INT32", 2, "onActiveCustomArmorNewResult", "INT32,UINT32,BLOB", StoreOutcome.FailClosed),
+            (70, "reqActiveCustomArmorNew", "UINT32,INT32", 2, "onActiveCustomArmorNewResult", "INT32,UINT32,BLOB", StoreOutcome.Echo),
             (72, "reqUseWeaponEffect", "UINT32,UINT8,UINT32,UINT8", 97, "onUseWeaponEffectResult", "INT32,UINT32,UINT8,UINT32,UINT8", StoreOutcome.Echo),
             (73, "reqActiveCustomMapBlock", "UINT32", 3, "onActiveCustomMapBlockResult", "INT32,UINT32", StoreOutcome.Echo),
             (74, "reqActiveSystemMould", "UINT32", 5, "onActiveSystemMouldResult", "INT32,UINT32", StoreOutcome.Echo),
             (89, "reqTakeRechargeEncourageRewards", "UINT32,UINT32", 90, "onTakeRechargeEncourageRewards", "INT32,BLOB", StoreOutcome.FailClosed),
             (98, "reqUpgradeWeaponGrade", "UINT8,UINT32", 76, "onReqUpgradeWeaponGrade", "INT32,UINT8,UINT32,UINT32", StoreOutcome.Echo),
-            (99, "reqExchangeWeaponInlayDebrisForCards", "", 62, "onReqExchangeWeaponInlayDebrisForCards", "INT32,UINT32,UINT32", StoreOutcome.FailClosed),
-            (101, "reqSlotWeaponInlayCardOrDebris", "INT32,UINT32,UINT8", 74, "onReqSlotWeaponInlayCardOrDebris", "INT32,INT32,UINT32,UINT8,BLOB", StoreOutcome.FailClosed),
             (103, "reqEquippedWeaponInlayCard", "UINT8,UINT32,UINT32,INT32", 58, "onReqEquippedWeaponInlayCard", "INT32,UINT8,UINT32,UINT32,INT32", StoreOutcome.Echo),
             (104, "reqUnEquippedWeaponInlayCard", "UINT8,UINT32,INT32,INT32", 75, "onReqUnEquippedWeaponInlayCard", "INT32,UINT8,UINT32,INT32,INT32,UINT32", StoreOutcome.Echo),
             (105, "reqActiveSystemWeaponSkin", "UINT32,UINT8", 51, "onReqActiveSystemWeaponSkin", "INT32,UINT32,UINT8", StoreOutcome.Echo),
             (106, "reqEquippedSystemWeaponSkin", "UINT32", 57, "onReqEquippedSystemWeaponSkin", "INT32,UINT32", StoreOutcome.Echo),
             (107, "reqExchangeSystemWeapon", "UINT32", 60, "onReqExchangeSystemWeapon", "INT32,UINT32", StoreOutcome.Echo),
-            (108, "reqExchangeSystemWeaponComponent", "UINT32,INT32,UINT32,UINT32", 61, "onReqExchangeSystemWeaponComponent", "INT32,UINT32,INT32,UINT32,UINT32,INT32", StoreOutcome.FailClosed),
+            (108, "reqExchangeSystemWeaponComponent", "UINT32,INT32,UINT32,UINT32", 61, "onReqExchangeSystemWeaponComponent", "INT32,UINT32,INT32,UINT32,UINT32,INT32", StoreOutcome.Echo),
             (110, "reqAbyssSlot", "UNICODE,INT32", 50, "onReqAbyssSlot", "INT32,UNICODE,INT32,INT32,BLOB", StoreOutcome.FailClosed),
             (111, "reqReceiveFirstRechargeRewards", "", 68, "onReqReceiveFirstRechargeRewards", "INT32,BLOB", StoreOutcome.FailClosed),
             (113, "reqExchange2019EasterEggs", "INT32", 59, "onReqExchange2019EasterEggs", "INT32,INT32,UINT32,BLOB", StoreOutcome.FailClosed),
@@ -112,15 +110,17 @@ public sealed class AvatarStoreTests
         // Guild-only calls: unreachable while the server says "no guild"; left alone.
         foreach (ushort u in new ushort[] { 15, 17, 19, 21, 23, 24, 25, 27, 31 })
             Assert.False(AvatarStoreHandlers.Handles(u), $"guild-only utype {u}");
-        // Utypes another handler owns (KbeListener's buy switch, profile handlers, 117 left unanswered by D3).
-        foreach (ushort u in new ushort[] { 33, 36, 37, 38, 39, 71, 80, 81, 82, 88, 117, 124, 126 })
+        // Utypes another handler owns (KbeListener's buy switch, profile handlers, the online registry: 80-82 single mode,
+        // 99/101 inlay cards; 117 left unanswered by D3).
+        foreach (ushort u in new ushort[] { 33, 36, 37, 38, 39, 71, 80, 81, 82, 88, 99, 101, 117, 124, 126 })
             Assert.False(AvatarStoreHandlers.Handles(u), $"utype {u}");
         foreach (var row in AvatarStoreHandlers.Rows)
             Assert.False(AvatarProfileHandlers.Handles(row.Utype), $"utype {row.Utype} claimed twice");
     }
 
     // ---- one generated test per row: the reply frame for a canonical request (fresh account) ------------------
-    // Request value for argument i: UINT8 1, INT32 100+i, UINT32 2000+i, UNICODE "g"+i, BLOB 08 (i+1); 98 uses (1, 2001).
+    // Request value for argument i: UINT8 1, INT32 100+i, UINT32 2000+i, UNICODE "g"+i, BLOB 08 (i+1); 98 uses (1, 2001),
+    // 70 uses armor type 1. 108 (component exchange) needs stored components: WeaponsOnlineTests.
 
     [Theory]
     [InlineData(10, "010000000a00020000006730020000006731", "fa010900010000001899ffffff")] // reqCreateGuild (table:26) -> onCreateGuildResult alias 24 (table:129) code -103
@@ -132,20 +132,17 @@ public sealed class AvatarStoreTests
     [InlineData(67, "010000004300d007000001020000000803", "fa011300010000004dc8000000d0070000020000000803")] // reqResetCustomWeaponAttribute (table:59) -> onResetCustomWeaponAttributeResult alias 77 (table:182) code 200
     [InlineData(68, "010000004400d00700006500000066000000", "fa011100010000005fc8000000d007000065000000")] // reqUpgradeCustomWeaponNew (table:60) -> onUpgradeCustomWeaponNewResult alias 95 (table:200) code 200
     [InlineData(69, "010000004500d007000065000000", "fa010d000100000004c8000000d0070000")] // reqActiveCustomSkinNew (table:61) -> onActiveCustomSkinNewResult alias 4 (table:109) code 200
-    [InlineData(70, "010000004600d007000065000000", "fa0111000100000002ffffffffd007000000000000")] // reqActiveCustomArmorNew (table:62) -> onActiveCustomArmorNewResult alias 2 (table:107) code -1
+    [InlineData(70, "010000004600d007000001000000", "fa0117000100000002c8000000d007000006000000080110012803")] // reqActiveCustomArmorNew (table:62; type 1) -> onActiveCustomArmorNewResult alias 2 (table:107) code 200 + ArmorProperty{level 1, type 1, maxItemNum 3}
     [InlineData(72, "010000004800d007000001d207000001", "fa0113000100000061c8000000d007000001d207000001")] // reqUseWeaponEffect (table:64) -> onUseWeaponEffectResult alias 97 (table:202) code 200
     [InlineData(73, "010000004900d0070000", "fa010d000100000003c8000000d0070000")] // reqActiveCustomMapBlock (table:65) -> onActiveCustomMapBlockResult alias 3 (table:108) code 200
     [InlineData(74, "010000004a00d0070000", "fa010d000100000005c8000000d0070000")] // reqActiveSystemMould (table:66) -> onActiveSystemMouldResult alias 5 (table:110) code 200
     [InlineData(89, "010000005900d0070000d1070000", "fa010d00010000005affffffff00000000")] // reqTakeRechargeEncourageRewards (table:72) -> onTakeRechargeEncourageRewards alias 90 (table:195) code -1
     [InlineData(98, "01000000620001d1070000", "fa011200010000004cc800000001d107000003000000")] // reqUpgradeWeaponGrade (table:77) -> onReqUpgradeWeaponGrade alias 76 (table:181) code 200
-    [InlineData(99, "010000006300", "fa011100010000003effffffff0000000000000000")] // reqExchangeWeaponInlayDebrisForCards (table:78) -> onReqExchangeWeaponInlayDebrisForCards alias 62 (table:167) code -1
-    [InlineData(101, "01000000650064000000d107000001", "fa011600010000004affffffff64000000d10700000100000000")] // reqSlotWeaponInlayCardOrDebris (table:80) -> onReqSlotWeaponInlayCardOrDebris alias 74 (table:179) code -1
     [InlineData(103, "01000000670001d1070000d207000067000000", "fa011600010000003ac800000001d1070000d207000067000000")] // reqEquippedWeaponInlayCard (table:82) -> onReqEquippedWeaponInlayCard alias 58 (table:163) code 200
     [InlineData(104, "01000000680001d10700006600000067000000", "fa011a00010000004bc800000001d1070000660000006700000000000000")] // reqUnEquippedWeaponInlayCard (table:83) -> onReqUnEquippedWeaponInlayCard alias 75 (table:180) code 200
     [InlineData(105, "010000006900d007000001", "fa010e000100000033c8000000d007000001")] // reqActiveSystemWeaponSkin (table:84) -> onReqActiveSystemWeaponSkin alias 51 (table:156) code 200
     [InlineData(106, "010000006a00d0070000", "fa010d000100000039c8000000d0070000")] // reqEquippedSystemWeaponSkin (table:85) -> onReqEquippedSystemWeaponSkin alias 57 (table:162) code 200
     [InlineData(107, "010000006b00d0070000", "fa010d00010000003cc8000000d0070000")] // reqExchangeSystemWeapon (table:86) -> onReqExchangeSystemWeapon alias 60 (table:165) code 200
-    [InlineData(108, "010000006c00d007000065000000d2070000d3070000", "fa011d00010000003dffffffffd007000065000000d2070000d307000000000000")] // reqExchangeSystemWeaponComponent (table:87) -> onReqExchangeSystemWeaponComponent alias 61 (table:166) code -1
     [InlineData(110, "010000006e0002000000673065000000", "fa011b000100000032ffffffff020000006730650000000000000000000000")] // reqAbyssSlot (table:88) -> onReqAbyssSlot alias 50 (table:155) code -1
     [InlineData(111, "010000006f00", "fa010d000100000044ffffffff00000000")] // reqReceiveFirstRechargeRewards (table:89) -> onReqReceiveFirstRechargeRewards alias 68 (table:173) code -1
     [InlineData(113, "01000000710064000000", "fa011500010000003bffffffff640000000000000000000000")] // reqExchange2019EasterEggs (table:91) -> onReqExchange2019EasterEggs alias 59 (table:164) code -1

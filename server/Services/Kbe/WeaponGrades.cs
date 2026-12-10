@@ -28,6 +28,16 @@ public static partial class WeaponGrades
     // Implemented by the generated WeaponGrades.g.cs; a no-op when that file is absent.
     static partial void Load(Dictionary<uint, (uint, uint)> t);
 
+    /// <summary>The (grade, level) from the runtime game config (the player's own system_weapon: defaultGrade, lowest
+    /// lvInfos level) when it has the weapon, else from the build-time table / fallback (<see cref="For(uint)"/>). With an
+    /// empty config this is exactly <see cref="For(uint)"/>.</summary>
+    public static (uint grade, uint level) For(Online.Config.GameConfig cfg, uint weaponId)
+    {
+        if (cfg.SystemWeapons.TryGetValue(weaponId, out var row) && row.DefaultGrade != 0)
+            return (row.DefaultGrade, Math.Max(row.MinLv, 1));
+        return For(weaponId);
+    }
+
     /// <summary>The (grade, level) to stamp on a newly-owned weapon, from config or the fallback.</summary>
     public static (uint grade, uint level) For(uint weaponId)
         => Table.TryGetValue(weaponId, out var v) ? v : (FallbackGrade, FallbackLevel);

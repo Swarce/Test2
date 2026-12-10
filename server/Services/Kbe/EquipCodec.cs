@@ -65,6 +65,40 @@ public static class EquipCodec
         return list.ToArray();
     }
 
+    /// <summary>One EquippedItem{1 id, 2 isSystem} (isSystem omitted when false, proto3).</summary>
+    public static byte[] EquippedItem(uint id, bool isSystem)
+    {
+        var item = new ProtoWriter();
+        item.VarintField(FItemId, id);
+        if (isSystem) item.VarintField(FItemIsSystem, 1);
+        return item.ToArray();
+    }
+
+    /// <summary>EquippedList{1 repeated EquippedItem} of (id, isSystem) items in the given order: the skins list
+    /// (EquippedData 3, onEquippedListChanged(5, ..)) and weapons_2 (EquippedData 17).</summary>
+    public static byte[] EquippedItems(IEnumerable<(uint Id, bool IsSystem)> items)
+    {
+        var list = new ProtoWriter();
+        foreach (var (id, sys) in items) list.LenField(FListItems, EquippedItem(id, sys));
+        return list.ToArray();
+    }
+
+    /// <summary>EquippedMap{1 map&lt;int32 ArmorType, EquippedItem&gt;} (keys ascending, value always present): an armor
+    /// plan (EquippedData 19, EquipPlannedArmorResponse.armors), the equipped armor cards (23) and defense modules (24).
+    /// An empty map is a zero-length message, which still makes the client construct it.</summary>
+    public static byte[] EquippedMap(IEnumerable<(uint ArmorType, uint Id, bool IsSystem)> slots)
+    {
+        var map = new ProtoWriter();
+        foreach (var (type, id, sys) in slots.OrderBy(x => x.ArmorType))
+        {
+            var entry = new ProtoWriter();
+            entry.VarintField(1, type);                   // int32 key (ArmorType values are small and positive)
+            entry.LenField(2, EquippedItem(id, sys));     // value always present
+            map.LenField(FListItems, entry.ToArray());
+        }
+        return map.ToArray();
+    }
+
     /// <summary>EquippedData{ weaponLimitNum, weapons=EquippedList, skins=EquippedList }. The AvatarData.equippeds
     /// sub-message. weapons and skins are ALWAYS written, even when empty (a zero-length field still makes the client
     /// construct the list): the client dereferences both without a null check. A null skins list made
@@ -73,7 +107,8 @@ public static class EquipCodec
     /// throws in GetEquippedWeapons (reached from InitPlayer via WeaponLimitConfigManager, and others) and directly in
     /// the first-equip response handler. An empty
     /// skins list makes the client fall back to its own SystemConfig default skin (the first free skin in the local
-    /// system_skin config), so the server need not know any skin id. Skin equipping is not modelled yet.</summary>
+    /// system_skin config), so the server need not know any skin id. An equipped skin (reqEquippedSkin, utype 48) replaces this
+    /// empty list at login through the Equip contributor (AvatarDataParts.EquippedSkins).</summary>
     /// <param name="chatBubbleId">EquippedData.chatBubbleId (field 6), the equipped chat bubble; 0 = none (omitted).</param>
     /// <param name="flyEffectId">EquippedData.flyEffectId (field 7), the equipped fly effect; 0 = none (omitted).</param>
     /// <param name="characterItemId">EquippedData.characterItemId (field 9), the equipped character item; 0 = none (omitted).</param>

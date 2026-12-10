@@ -10,11 +10,25 @@ public static class OnlineHandlers
     /// <summary>CommonRequest handlers (reqCommonRequest, utype 126).</summary>
     public static readonly List<ICommonHandler> Common =
     [
+        new Equip.EquipHandlers(),
+        new Badges.BadgeHandlers(),
+        new Weapons.WeaponHandlers(),
     ];
 
     /// <summary>Avatar base-method handlers (Base::onRemoteMethodCall 301), by utype.</summary>
     public static readonly List<IKbeMethodHandler> KbeMethods =
     [
+        new Equip.EquippedSkinMethod(),
+        new Equip.EquippedTexturePkgMethod(),
+        new Weapons.ExchangeInlayDebrisMethod(),
+        new Weapons.SlotInlayCardMethod(),
+        new Weapons.PropsExpiredMethod(),
+        new Single.LoadSingleGameMethod(),
+        new Single.SingleModeActionMethod(),
+        new Single.SingleModeCashGiftboxMethod(),
+        new Single.CancelMatchMethod(),
+        new Single.ReqMatchMethod(),
+        new Single.CustomModeResultMethod(),
     ];
 
     /// <summary>Hooks run once per newly recorded match (CompetitionResultRequest), after the alias 42 push.</summary>

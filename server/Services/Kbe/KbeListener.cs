@@ -266,8 +266,9 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
         catch (FormatException) { Log.Warn("kbe", "<- reqCommonRequest malformed; ignored"); return; }
 
         // The online wave first (CommonRegistry: feature handlers, then the refusal table for dead kinds), so a feature
-        // step can take over a kind answered below (TryAddWeaponRelation, TryReceiveBattlePassExtraRewards, ...) by
-        // registering it. CompetitionResultRequest stays here (its match hooks are the extension point).
+        // step can take over a kind answered below (TryReceiveBattlePassExtraRewards, ...) by
+        // registering it (TryAddWeaponRelationRequest is answered by Online/Weapons). CompetitionResultRequest stays here (its
+        // match hooks are the extension point).
         if (method != "CompetitionResultRequest" && _online.Common.Handles(method))
         {
             await HandleOnlineCommon(conn, s, eid, callId, method, anyValue);
@@ -337,11 +338,6 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                 if (recorded && result is { } rr) await PushAfterRecordedMatch(conn, s, eid, rr);
                 break;
             }
-            case "TryAddWeaponRelationRequest":
-                // Sent from the same result flow; an empty TryAddWeaponRelationResponse (no relations) is enough.
-                await SendCommonResponse(conn, s, eid, callId, ResultCodec.WeaponRelationResponseType, Array.Empty<byte>());
-                Log.Info("kbe", "<- TryAddWeaponRelationRequest -> Success (no relations)");
-                break;
             case "OperateUserFlagsRequest":
                 // Applied locally by the client first; persist only, no reply (a stock reply would only make the client
                 // re-apply the same flag, see AvatarProfileHandlers.OperateUserFlags).

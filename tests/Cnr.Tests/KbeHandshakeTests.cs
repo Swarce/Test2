@@ -106,7 +106,7 @@ public sealed class KbeHandshakeTests
         // and the default equipped loadout (field 6 = EquippedData{weaponLimitNum=8, weapons=[], skins=[]}) so the
         // client knows its unlocked weapon slots and never meets a null list. The online wave's migration adds the starting
         // coupon balance (props 34).
-        Assert.Equal(TestData.MigratedProps + "3206080812001a00" + TestData.UgcSeed, Convert.ToHexString(rm.Blob()).ToLowerInvariant());
+        Assert.Equal(TestData.MigratedProps + "320f080812001a009001019a01009a0100" + TestData.UgcSeed, Convert.ToHexString(rm.Blob()).ToLowerInvariant());
         Assert.Empty(rm.Blob());                   // extra (empty LoginExtraData)
         Assert.Equal(rm.End, rm.Pos);
     }

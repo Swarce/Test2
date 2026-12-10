@@ -103,13 +103,16 @@ public sealed record StoreRow(
 /// armor, custom weapon, inlay cards, event and promo rows, createGuild).
 /// <list type="bullet">
 /// <item>Echo rows: the client edits its own cache on 200, so the reply is 200 plus the request arguments. 105 and 107
-/// also persist ownership, 106 the equipped skin, 98 the weapon grade, 103/104 the inlay card per slot.</item>
+/// also persist ownership, 106 the equipped skin, 98 the weapon grade, 103/104 the inlay card per slot (and move it out of /
+/// back into the stored card bag), 74 the active mould. 70 (custom armor) answers a fresh ArmorProperty and stores the
+/// armor type; 108 (component exchange) converts stored components into stones / cores (-1 when short).</item>
 /// <item>Fail-closed rows: an empty success would wipe client state, or there is no server data to give. They answer
 /// -1. In every one of them the client's CommonCtrl handler calls RequestServerResultCtrl::Exit before any result test
 /// (spinner closes) and the Avatar handler skips its 200 branch straight to fireOut (cache untouched).</item>
 /// <item>createGuild (10) answers -103 ("Guild_NameExist"), the only guild call reachable without a guild.</item>
 /// </list>
-/// The 11 DEAD utypes (29, 40, 44, 52, 90, 100, 102, 112, 115, 120, 123) and the guild-only rows are not here.
+/// The 11 DEAD utypes (29, 40, 44, 52, 90, 100, 102, 112, 115, 120, 123) and the guild-only rows are not here, nor 99 / 101
+/// (inlay-card exchange and chest: they draw from the game config, Online/Weapons/WeaponKbeMethods.cs).
 /// Every handled request logs one line "&lt;- name(args) -&gt; reply(code) note". Expected client behaviour is from the
 /// client's disassembly; to be confirmed on a device.
 /// </summary>
@@ -183,7 +186,7 @@ public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint gra
             StoreOutcome.Echo, (_, a) => Echo([a[0]])),
         new(70, "reqActiveCustomArmorNew", "UINT32,INT32",                   // avatar_table.txt:62
             2, "onActiveCustomArmorNewResult", "INT32,UINT32,BLOB",          // avatar_table.txt:107
-            StoreOutcome.FailClosed, (_, a) => Fail("no ArmorProperty to give; a 200 writes the blob into the custom-armor cache", a[0], Empty)),
+            StoreOutcome.Echo, ActiveCustomArmor),
         new(72, "reqUseWeaponEffect", "UINT32,UINT8,UINT32,UINT8",           // avatar_table.txt:64
             97, "onUseWeaponEffectResult", "INT32,UINT32,UINT8,UINT32,UINT8", // avatar_table.txt:202
             StoreOutcome.Echo, (_, a) => Echo(a)),
@@ -192,19 +195,15 @@ public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint gra
             StoreOutcome.Echo, (_, a) => Echo(a)),
         new(74, "reqActiveSystemMould", "UINT32",                            // avatar_table.txt:66
             5, "onActiveSystemMouldResult", "INT32,UINT32",                  // avatar_table.txt:110
-            StoreOutcome.Echo, (_, a) => Echo(a)),
+            StoreOutcome.Echo, ActiveSystemMould),
         new(89, "reqTakeRechargeEncourageRewards", "UINT32,UINT32",          // avatar_table.txt:72
             90, "onTakeRechargeEncourageRewards", "INT32,BLOB",              // avatar_table.txt:195
             StoreOutcome.FailClosed, (_, a) => Fail("recharge event, no rewards offline", Empty)),
         new(98, "reqUpgradeWeaponGrade", "UINT8,UINT32",                     // avatar_table.txt:77
             76, "onReqUpgradeWeaponGrade", "INT32,UINT8,UINT32,UINT32",      // avatar_table.txt:181
             StoreOutcome.Echo, UpgradeWeaponGrade),
-        new(99, "reqExchangeWeaponInlayDebrisForCards", "",                  // avatar_table.txt:78
-            62, "onReqExchangeWeaponInlayDebrisForCards", "INT32,UINT32,UINT32", // avatar_table.txt:167
-            StoreOutcome.FailClosed, (_, a) => Fail("no debris/card counts server-side", N(0), N(0))),
-        new(101, "reqSlotWeaponInlayCardOrDebris", "INT32,UINT32,UINT8",     // avatar_table.txt:80
-            74, "onReqSlotWeaponInlayCardOrDebris", "INT32,INT32,UINT32,UINT8,BLOB", // avatar_table.txt:179
-            StoreOutcome.FailClosed, (_, a) => Fail("no inlay-card table to draw from", a[0], a[1], a[2], Empty)),
+        // 99 reqExchangeWeaponInlayDebrisForCards and 101 reqSlotWeaponInlayCardOrDebris draw from the weapon_inlay config
+        // with the account RNG: answered by the online registry (Online/Weapons/WeaponKbeMethods.cs).
         new(103, "reqEquippedWeaponInlayCard", "UINT8,UINT32,UINT32,INT32",  // avatar_table.txt:82
             58, "onReqEquippedWeaponInlayCard", "INT32,UINT8,UINT32,UINT32,INT32", // avatar_table.txt:163
             StoreOutcome.Echo, EquipInlayCard),
@@ -230,7 +229,7 @@ public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint gra
             }),
         new(108, "reqExchangeSystemWeaponComponent", "UINT32,INT32,UINT32,UINT32", // avatar_table.txt:87
             61, "onReqExchangeSystemWeaponComponent", "INT32,UINT32,INT32,UINT32,UINT32,INT32", // avatar_table.txt:166
-            StoreOutcome.FailClosed, (_, a) => Fail("no weapon-component counts server-side", a[0], a[1], a[2], a[3], N(0))),
+            StoreOutcome.Echo, ExchangeComponent),
         new(110, "reqAbyssSlot", "UNICODE,INT32",                            // avatar_table.txt:88
             50, "onReqAbyssSlot", "INT32,UNICODE,INT32,INT32,BLOB",          // avatar_table.txt:155
             StoreOutcome.FailClosed, (_, a) => Fail("no Abyss reward table", a[0], a[1], N(0), Empty)),
@@ -307,7 +306,8 @@ public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint gra
     }
 
     /// <summary>103: on 200 the client writes inlayCards[index] = cardId and moves the card out of its card bag. The slot is
-    /// persisted so 104 can name the card it returns.</summary>
+    /// persisted so 104 can name the card it returns, and the stored bag (AvatarPropsData 11) loses the card too, so the
+    /// login counts match (emitted per weapon as WeaponExtraData 3 by the online weapon contributor).</summary>
     private static (KbeVal[], string) EquipInlayCard(StoreCtx c, KbeVal[] a)
     {
         bool isSystem = a[0].U8 != 0; uint weaponId = a[1].U32, cardId = a[2].U32; int index = a[3].I32;
@@ -321,6 +321,7 @@ public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint gra
                 {
                     acc.WeaponInlayCards.Add(new WeaponInlayCard { IsSystem = isSystem, WeaponId = weaponId, Index = index, CardId = cardId });
                     stored = true;
+                    TakeCard(acc, cardId);                           // the client moves the card out of its bag (props 11)
                 }
                 return removed > 0 || stored;
             });
@@ -329,7 +330,7 @@ public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint gra
     }
 
     /// <summary>104: on 200 the client clears inlayCards[index] and puts the reply's cardId back in its card bag. The card is
-    /// the one 103 stored for that slot; 0 when unknown, so nothing is invented.</summary>
+    /// the one 103 stored for that slot (returned to the stored bag as well); 0 when unknown, so nothing is invented.</summary>
     private static (KbeVal[], string) UnEquipInlayCard(StoreCtx c, KbeVal[] a)
     {
         bool isSystem = a[0].U8 != 0; uint weaponId = a[1].U32; int index = a[3].I32;
@@ -340,6 +341,7 @@ public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint gra
             if (i < 0) return false;                                // no stored card: nothing changes, nothing saved
             cardId = acc.WeaponInlayCards[i].CardId;
             acc.WeaponInlayCards.RemoveAt(i);
+            if (cardId != 0) ReturnCard(acc, cardId);                // and back into the bag on unequip
             return true;
         });
         return Echo([.. a, N(cardId)], cardId != 0 ? $"echo, card {cardId} returned" : "echo, no stored card for the slot");
@@ -361,5 +363,91 @@ public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint gra
             return true;
         });
         return Echo(a, "echo (equipped skin stored)");
+    }
+
+    private static void TakeCard(LocalAccount acc, uint cardId)
+    {
+        var bag = acc.Online.Props.WeaponInlayCards;
+        uint n = bag.GetValueOrDefault(cardId);
+        if (n > 1) bag[cardId] = n - 1; else bag.Remove(cardId);
+    }
+
+    private static void ReturnCard(LocalAccount acc, uint cardId)
+    {
+        var bag = acc.Online.Props.WeaponInlayCards;
+        bag[cardId] = bag.GetValueOrDefault(cardId) + 1;
+    }
+
+    /// <summary>ArmorProperty.maxItemNum a newly activated custom armor gets (INFERRED; the client shows that many
+    /// property slots).</summary>
+    public const uint CustomArmorMaxItems = 3;
+
+    /// <summary>70: on 200 the client writes the ArmorProperty blob into its custom-armor cache. The reply is a fresh
+    /// ArmorProperty{1 level=1, 2 type=request type, 5 maxItemNum=3} (empty properties are valid); the armor type is
+    /// persisted so EquipPlannedArmorRequest can place the custom armor (Online/Equip). The UGC file itself is the UGC
+    /// feature's (design §2.9).</summary>
+    private static (KbeVal[], string) ActiveCustomArmor(StoreCtx c, KbeVal[] a)
+    {
+        uint id = a[0].U32; int type = a[1].I32;
+        if (type is < 1 or > 5) return Fail($"armor type {type}", a[0], Empty);
+        c.Store.MutateIf(c.AccountId, acc =>
+        {
+            var types = acc.Online.Equip.CustomArmorTypes;
+            if (types.GetValueOrDefault(id) == (uint)type || types.Count >= MaxInlayCardEntries) return false;
+            types[id] = (uint)type;
+            return true;
+        });
+        var p = new ProtoWriter();
+        p.VarintField(1, 1);                                        // level
+        p.VarintField(2, (ulong)type);                              // type (ArmorType)
+        p.VarintField(5, CustomArmorMaxItems);                      // maxItemNum
+        return Echo([a[0], KbeVal.B(p.ToArray())], $"custom armor {id} type {type} active");
+    }
+
+    /// <summary>74: echo, and the mould joins AvatarData.activedSystemMoulds (11) like ActiveSystemMouldRequest.</summary>
+    private static (KbeVal[], string) ActiveSystemMould(StoreCtx c, KbeVal[] a)
+    {
+        uint id = a[0].U32;
+        bool added = false;
+        c.Store.MutateIf(c.AccountId, acc =>
+        {
+            var l = acc.Online.Cosmetics.SystemMoulds;
+            if (id == 0 || l.Contains(id)) return false;
+            l.Add(id);
+            return added = true;
+        });
+        return Echo(a, added ? "echo +mould" : "echo (already active)");
+    }
+
+    /// <summary>108 (componentGrade, num, targetType, targetGrade): on 200 the client adds the result to grade stones
+    /// (targetType 28) or to the cores of targetGrade (32) and removes num components of that grade. Rates per component
+    /// (INFERRED from the window labels): Grade_A 120 stones / 12 A cores / 6 S cores, Grade_S 300 / 30 / 15. The
+    /// stored components (AvatarPropsData 17), stones and cores are updated the same way. Short of components, an unknown
+    /// grade or target: -1.</summary>
+    private static (KbeVal[], string) ExchangeComponent(StoreCtx c, KbeVal[] a)
+    {
+        uint grade = a[0].U32, targetType = a[2].U32, targetGrade = a[3].U32; int num = a[1].I32;
+        var rate = Online.Weapons.WeaponTables.ComponentRate(grade);
+        uint per = rate is not { } r ? 0 : targetType switch
+        {
+            Online.Rewards.RewardEngine.WeaponGradeStone => r.Stones,
+            Online.Rewards.RewardEngine.WeaponGradeCore => targetGrade switch { 4 => r.CoreA, 5 => r.CoreS, _ => 0 },
+            _ => 0,
+        };
+        if (per == 0 || num <= 0) return Fail($"component grade {grade} -> type {targetType} grade {targetGrade}", a[0], a[1], a[2], a[3], N(0));
+        uint result = (uint)Math.Min((ulong)per * (uint)num, int.MaxValue);
+        bool done = c.Store.MutateIf(c.AccountId, acc =>
+        {
+            var comps = acc.Online.Props.WeaponComponents;
+            uint have = comps.GetValueOrDefault(grade);
+            if (have < (uint)num) return false;
+            if (have == (uint)num) comps.Remove(grade); else comps[grade] = have - (uint)num;
+            if (targetType == Online.Rewards.RewardEngine.WeaponGradeStone)
+                acc.WeaponGradeStones = (uint)Math.Min((ulong)acc.WeaponGradeStones + result, uint.MaxValue);
+            else acc.WeaponGradeCores[targetGrade] = (uint)Math.Min((ulong)acc.WeaponGradeCores.GetValueOrDefault(targetGrade) + result, uint.MaxValue);
+            return true;
+        });
+        if (!done) return Fail($"fewer than {num} grade-{grade} components", a[0], a[1], a[2], a[3], N(0));
+        return Echo([a[0], a[1], a[2], a[3], N(result)], $"{num} grade-{grade} component(s) -> {result} of type {targetType}");
     }
 }

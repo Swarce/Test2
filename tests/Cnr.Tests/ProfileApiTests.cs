@@ -368,13 +368,23 @@ public sealed class ProfileApiTests
 
     // ---- Wave 4: social -------------------------------------------------------------------------------------
 
+    private static string LenHex(int field, string hex)
+    {
+        var w = new ProtoWriter();
+        w.LenField(field, Convert.FromHexString(hex));
+        return Hex(w.ToArray());
+    }
+
     [Fact]
     public void Avatars_all_data_answers_the_player_only_with_info_and_data()
     {
         var (_, _, h, _, _) = Setup();
         var res = h.GetAvatarsAllData(Call("social", "GetAvatarsAllData", Msg(w => w.LenField(1, [0x81, 0xad, 0xe2, 0x04]))));
         Assert.Equal("riovox.protocol.social.client.GetAvatarsAllDataResponse", res.ResponseType);
-        Assert.Equal("0a4e0881ade20412470a10" + Info + "1233" + TestData.MigratedProps + "3206080812001a00" + TestData.UgcSeed, Hex(res.Response));
+        // AvatarsAllData entry {1 avatarId, 2 {1 info, 2 data}}; lengths computed (the data grows with the always-on fields).
+        string data = TestData.MigratedProps + "320f080812001a00" + TestData.ArmorPlans + TestData.UgcSeed;
+        string entry = "0881ade204" + LenHex(2, "0a10" + Info + LenHex(2, data));
+        Assert.Equal(LenHex(1, entry), Hex(res.Response));
         // A bot / other id: no entry (the profile window then does not open — safe).
         Assert.Empty(h.GetAvatarsAllData(Call("social", "GetAvatarsAllData", Msg(w => w.VarintField(1, 42)))).Response);
     }
@@ -467,7 +477,7 @@ public sealed class ProfileApiTests
     public void AvatarData_achievements_field_5_per_mode()
     {
         var (store, acc, _, _, _) = Setup();
-        Assert.Equal(TestData.MigratedProps + "3206080812001a00" + TestData.UgcSeed, Hex(AvatarDataBuilder.Build(store.Get(acc.AccountId)!, _ => (1, 1)))); // no field 5 yet
+        Assert.Equal(TestData.MigratedProps + "320f080812001a009001019a01009a0100" + TestData.UgcSeed, Hex(AvatarDataBuilder.Build(store.Get(acc.AccountId)!, _ => (1, 1)))); // no field 5 yet
         TwoMatches(store, acc);
         var w = new ProtoWriter();
         AvatarProfileCodec.WriteAchievements(w, MatchHistory.ByMode(store.Get(acc.AccountId)!.MatchHistory));
@@ -475,7 +485,7 @@ public sealed class ProfileApiTests
         Assert.Equal("2a220a110802120d080110011805280230ac0238010a0d0808120908011802280230f001", Hex(w.ToArray()));
         // In the login blob it sits between records (4) and equippeds (6).
         var data = Hex(AvatarDataBuilder.Build(store.Get(acc.AccountId)!, _ => (1, 1)));
-        Assert.Equal(TestData.MigratedProps + "2a220a110802120d080110011805280230ac0238010a0d0808120908011802280230f0013206080812001a00" + TestData.UgcSeed, data);
+        Assert.Equal(TestData.MigratedProps + "2a220a110802120d080110011805280230ac0238010a0d0808120908011802280230f001320f080812001a009001019a01009a0100" + TestData.UgcSeed, data);
     }
 
     [Fact]

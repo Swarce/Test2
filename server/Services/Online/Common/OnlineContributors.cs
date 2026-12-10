@@ -37,6 +37,10 @@ public static class OnlineContributors
     public static readonly List<IAvatarDataContributor> All =
     [
         new Rewards.RewardStateContributor(),
+        new Equip.EquipContributor(),
+        new Equip.OwnershipSeedContributor(),
+        new Weapons.WeaponContributor(),
+        new Single.SingleModeContributor(),
     ];
 
     /// <summary>LoginExtraData contributors.</summary>

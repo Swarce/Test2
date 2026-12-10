@@ -434,10 +434,10 @@ public sealed class AvatarProfileTests
         // re-serialised with the reference protobuf library from the client's AvatarData descriptor (equal bytes).
         var a = new LocalAccount { NickNameCards = 2, ChatBubbleId = 7, IconFrameId = 1001 };
         a.Records[4] = 1; a.Records[10] = 9; a.Records[3] = 5;
-        Assert.Equal("1a021002" + "220408031005" + "220408041001" + "3208080812001a003007" + TestData.UgcSeed + "820102e907" + "92010107",
+        Assert.Equal("1a021002" + "220408031005" + "220408041001" + "3211080812001a0030079001019a01009a0100" + TestData.UgcSeed + "820102e907" + "92010107",
             Hex(AvatarDataBuilder.Build(a)));
         // A fresh account is unchanged by the new fields (all omitted when empty).
-        Assert.Equal("1a003206080812001a00" + TestData.UgcSeed, Hex(AvatarDataBuilder.Build(new LocalAccount())));
+        Assert.Equal("1a00320f080812001a009001019a01009a0100" + TestData.UgcSeed, Hex(AvatarDataBuilder.Build(new LocalAccount())));
     }
 
     [Fact]

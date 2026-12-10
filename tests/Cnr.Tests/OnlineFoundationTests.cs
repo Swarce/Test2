@@ -99,7 +99,7 @@ public sealed class OnlineFoundationTests
     public void Migration_v0_to_v1_seeds_the_state_once_and_is_idempotent()
     {
         var a = new LocalAccount { AvatarId = 10_000_001, CreateTime = 1_790_000_000 };
-        var settings = new OnlineSettings();
+        var settings = new OnlineSettings { RebuildModifierTopUp = 0 };   // the daily top-up seeder: WeaponsOnlineTests
         var now = DateTimeOffset.FromUnixTimeSeconds(T0);
         Assert.True(OnlineMigration.Run(a, now, settings));
         var o = a.Online;
@@ -189,8 +189,9 @@ public sealed class OnlineFoundationTests
     public void Untouched_account_login_bytes_change_only_by_the_listed_always_on_fields()
     {
         // A save written by this build and reloaded: the AvatarData of an account that never touched an online feature is
-        // the base builder's bytes plus exactly one new field, AvatarPropsData 34 coupons = 1,000,000 (the migration's
-        // starting balance); LoginExtraData is unchanged.
+        // the base builder's bytes plus exactly the always-on fields: AvatarPropsData 34 coupons = 1,000,000 (the
+        // migration's starting balance) and 35 rebuild modifiers (the daily top-up), and EquippedData 18 armorPlanInUse = 1
+        // + 19 two empty armor plans (step 2: without them every armor equip is a client no-op); LoginExtraData is unchanged.
         var dir = TestData.TempDir();
         var store = new AccountStore(dir, new TestClock(T0));
         var id = store.ForWorld("tester").AccountId;
@@ -198,12 +199,22 @@ public sealed class OnlineFoundationTests
         var acc = new AccountStore(dir, new TestClock(T0)).ForWorld("tester");
         var ctx = LoginContext.Default((ulong)T0);
         byte[] full = AvatarDataBuilder.Build(acc, _ => (1, 1), ctx), baseBytes = AvatarDataBuilder.BuildBase(acc, _ => (1, 1));
-        var expected = string.Concat(FieldChunks.Split(baseBytes).Items.Select(c => c.Field == 3 ? TestData.MigratedProps : Hex(c.Raw)));
+        var expected = string.Concat(FieldChunks.Split(baseBytes).Items.Select(c =>
+            c.Field == 3 ? TestData.MigratedProps : c.Field == 6 ? WithPlans(c.Raw) : Hex(c.Raw)));
         Assert.Equal(expected, Hex(full));
         Assert.Equal(Hex(LoginExtraDataBuilder.BuildClientRecord(acc, (ulong)T0)), Hex(LoginExtraDataBuilder.Build(acc, ctx)));
-        // An account that was never migrated (new LocalAccount) keeps the base bytes exactly.
+        // An account that was never migrated (new LocalAccount) keeps the base bytes except the two armor-plan fields.
         var fresh = new LocalAccount();
-        Assert.Equal(Hex(AvatarDataBuilder.BuildBase(fresh, WeaponGrades.For)), Hex(AvatarDataBuilder.Build(fresh)));
+        Assert.Equal(string.Concat(FieldChunks.Split(AvatarDataBuilder.BuildBase(fresh, WeaponGrades.For)).Items.Select(c => c.Field == 6 ? WithPlans(c.Raw) : Hex(c.Raw))),
+            Hex(AvatarDataBuilder.Build(fresh)));
+    }
+
+    /// <summary>An EquippedData chunk (field 6) with the always-on 18/19 armor-plan fields appended.</summary>
+    private static string WithPlans(byte[] raw)
+    {
+        var w = new ProtoWriter();
+        w.LenField(6, [.. FieldChunks.Payload(raw), .. Convert.FromHexString(TestData.ArmorPlans)]);
+        return Hex(w.ToArray());
     }
 
     [Fact]
@@ -369,7 +380,7 @@ public sealed class OnlineFoundationTests
             var props = Hex(FieldChunks.Payload(FieldChunks.Split(datas).Items.First(c => c.Field == 3).Raw));
             Assert.Equal("08031001", props);
             var eq = Hex(FieldChunks.Payload(FieldChunks.Split(datas).Items.First(c => c.Field == 6).Raw));
-            Assert.Equal("0808" + "1200" + "1a060a040864100" + "1" + "2009", eq);           // skins replaced, 4 inserted
+            Assert.Equal("0808" + "1200" + "1a060a040864100" + "1" + "2009" + TestData.ArmorPlans, eq); // skins replaced, 4 inserted, 18/19 always
         }
         finally { OnlineContributors.All.RemoveAt(OnlineContributors.All.Count - 1); }
     }

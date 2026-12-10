@@ -34,6 +34,7 @@ public static class AvatarDataBuilder
     private const int FSurvGliders = 4;       // repeated uint32 (packed)
     private const int FSurvDiveEffects = 5;   // repeated uint32 (packed)
     private const int FStrategyToolLevel = 1; // uint32
+    private const int FStrategyToolSkinId = 2; // uint32 (the equipped tool skin; 0 = none, omitted)
 
     // WeaponExtraData field numbers.
     private const int FWeaponGrade = 1;       // GradeType enum (varint); 0 = Grade_Empty, which the inventory
@@ -55,9 +56,10 @@ public static class AvatarDataBuilder
 
     public static byte[] Build(LocalAccount a) => Build(a, WeaponGrades.For);
 
-    /// <summary>The login AvatarData: the base fields below plus every online feature's contribution
+    /// <summary>The login AvatarData: the base fields below (weapon grades / levels from the runtime system_weapon when the
+    /// config has the weapon, else the build-time table) plus every online feature's contribution
     /// (<see cref="OnlineContributors.All"/>, merged in ascending field order; a feature with nothing to say adds no byte).</summary>
-    public static byte[] Build(LocalAccount a, LoginContext ctx) => Build(a, WeaponGrades.For, ctx);
+    public static byte[] Build(LocalAccount a, LoginContext ctx) => Build(a, id => WeaponGrades.For(ctx.Config, id), ctx);
 
     /// <summary>Upper bound on a stored weapon-effect count (the reply's num is an INT32).</summary>
     public const uint MaxWeaponEffectCount = int.MaxValue;
@@ -204,7 +206,7 @@ public static class AvatarDataBuilder
 
     /// <summary>SurvivalModeProps{ 1 strategyTools map&lt;uint32, StrategyTool{level}&gt; (keys ascending, value always
     /// present), 2 strategyToolSkins, 3 guards, 4 gliders, 5 diveEffects (packed) }; empty when nothing is owned.
-    /// StrategyTool.skinId (2) is not modelled here.</summary>
+    /// StrategyTool.skinId (2) is the skin equipped on that tool (EquipState.ToolSkins), omitted when none.</summary>
     public static byte[] SurvivalModeProps(LocalAccount a)
     {
         var p = new ProtoWriter();
@@ -212,6 +214,7 @@ public static class AvatarDataBuilder
         {
             var tool = new ProtoWriter();
             tool.OptVarint(FStrategyToolLevel, level);
+            tool.OptVarint(FStrategyToolSkinId, a.Online.Equip.ToolSkins.GetValueOrDefault(id)); // equipped tool skin (EquipSurvivalProps 61)
             var entry = new ProtoWriter();
             entry.VarintField(1, id);                 // map key
             entry.LenField(2, tool.ToArray());        // map value (always present)

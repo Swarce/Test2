@@ -17,6 +17,20 @@ public sealed class WeaponState
 
     /// <summary>weaponId -> rebuild record (AvatarData 39 SystemWeaponModifiedRecord).</summary>
     public Dictionary<uint, WeaponModifiedRecord> ModifiedRecords { get; set; } = new();
+
+    /// <summary>monsterId -> mutation-monster data (AvatarData 25 MutationMonsterData{2 retrofitPoints, 3 skinId}).</summary>
+    public Dictionary<uint, MonsterInfo> Monsters { get; set; } = new();
+
+    /// <summary>UTC day of the last rebuild-modifier top-up (<see cref="ModifierTopUpSeeder"/>); 0 = never.</summary>
+    public ulong ModifierTopUpDay { get; set; }
+}
+
+/// <summary>MutationMonsterData{1 proficiency, 2 retrofitPoints map&lt;u32,u32&gt;, 3 skinId}.</summary>
+public sealed class MonsterInfo
+{
+    public uint Proficiency { get; set; }
+    public Dictionary<uint, uint> RetrofitPoints { get; set; } = new();
+    public uint SkinId { get; set; }
 }
 
 public sealed class WeaponRelation

@@ -161,7 +161,7 @@ public sealed class EquipCodecTests
         a.EquippedWeapons.Add(Sys(0, 4542));
         var bytes = AvatarDataBuilder.Build(a, _ => (5, 7));
         // field 6 (equippeds) tag = (6<<3)|2 = 0x32; EquippedData{limit=8, weapons=[4542 sys], skins=[]} = 080812070a0508be2310011a00
-        Assert.Contains("320d080812070a0508be2310011a00", Hex(bytes));
+        Assert.Contains("3216080812070a0508be2310011a009001019a01009a0100", Hex(bytes));
     }
 
     [Fact]
@@ -170,6 +170,6 @@ public sealed class EquipCodecTests
         var a = new LocalAccount();
         a.SystemWeapons.Add(4542);
         // Even with nothing equipped, field 6 carries EquippedData{weaponLimitNum=8, weapons=[], skins=[]}.
-        Assert.Contains("3206080812001a00", Hex(AvatarDataBuilder.Build(a, _ => (5, 7))));
+        Assert.Contains("320f080812001a009001019a01009a0100", Hex(AvatarDataBuilder.Build(a, _ => (5, 7))));
     }
 }
