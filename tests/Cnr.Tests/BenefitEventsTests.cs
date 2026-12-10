@@ -304,7 +304,7 @@ public sealed class BenefitEventsTests
     };
 
     [Fact]
-    public void Purchase_with_coupon_covers_offers_rebuild_cards_growth_fund_and_vip()
+    public void Purchase_with_coupon_covers_offers_rebuild_cards_and_the_client_named_products()
     {
         var k = CouponKit();
         k.Config.Preload<IReadOnlyList<SpecialOfferRow>>(GameConfig.SpecialOfferTableName(SpecialOfferKind.Regular),
@@ -320,12 +320,23 @@ public sealed class BenefitEventsTests
         k.Common("PurchaseWithCouponRequest", Product("WeaponRebuildCard:3"));
         Assert.Equal(before + 10, k.Acc.Online.Weapons.Modifiers[3]);
 
-        Assert.EndsWith("1a00", Hex(k.Common("PurchaseWithCouponRequest", Product("com.game.GrowthFund_1")).Value));     // empty rewards
+        // the client's own (productName, developerInfo) pairs (GemBoostWindow, SocialVipWindow, CraftVipWindow)
+        Assert.EndsWith("1a00", Hex(k.Common("PurchaseWithCouponRequest", Product("specialoffer10dollar", "GrowthFund")).Value)); // empty rewards
         Assert.Equal(1u, k.Acc.Records[CouponHandlers.RecordGrowthFund]);
-        k.Common("PurchaseWithCouponRequest", Product("socialvip_30"));
+        k.Common("PurchaseWithCouponRequest", Product("socialpack"));
         Assert.Equal((uint)(OnlineKit.T0 + 30 * 86400), k.Acc.Online.Benefit.Vips[RewardEngine.VipSocial]);
+        k.Common("PurchaseWithCouponRequest", Product("craftingvip7days"));
+        k.Common("PurchaseWithCouponRequest", Product("craftingvip30days"));
+        Assert.Equal((uint)(OnlineKit.T0 + 37 * 86400), k.Acc.Online.Benefit.Vips[CouponHandlers.VipUgc]);
+        k.Common("PurchaseWithCouponRequest", Product("specialoffer3dollar", "GemBoost"));
+        Assert.Equal((uint)(OnlineKit.T0 + CouponHandlers.GemBoostDays * 86400), k.Acc.Online.Benefit.Vips[CouponHandlers.VipGemBoost]);
+        // substrings no longer match; the novice / rookie packs and unknown names are InvalidProduct, nothing charged
+        Assert.Equal("0802", Hex(k.Common("PurchaseWithCouponRequest", Product("com.game.GrowthFund_1")).Value));
+        Assert.Equal("0802", Hex(k.Common("PurchaseWithCouponRequest", Product("socialvip_30")).Value));
+        Assert.Equal("0802", Hex(k.Common("PurchaseWithCouponRequest", Product("specialoffer3dollar", "Newbie2:2")).Value));
+        Assert.Equal("0802", Hex(k.Common("PurchaseWithCouponRequest", Product("specialoffer3dollar", "MARKET_SPECIAL_2")).Value));
         Assert.Equal("0802", Hex(k.Common("PurchaseWithCouponRequest", Product("gems_pack_1")).Value));               // unknown
-        Assert.Equal(5u * CouponHandlers.PurchasePrice, k.Acc.Online.Events.RechargeCounter);
+        Assert.Equal(8u * CouponHandlers.PurchasePrice, k.Acc.Online.Events.RechargeCounter);
         k.Edit(a => a.Online.Props.Coupons = 10);
         Assert.Equal("0803", Hex(k.Common("PurchaseWithCouponRequest", Product("WeaponRebuildCard:3")).Value));
     }

@@ -17,7 +17,8 @@ namespace Cnr.Services.Online.Events;
 /// filled from the client's own AllCouponItemGroups table (event packs: pumpkins, festival / limited packs).</item>
 /// <item>PurchaseWithCouponRequest{1 productName, 2 developerInfo} -> {1 code, 2 coupons, 3 rewards}: the IAP
 /// storefronts; this server's catalog covers special offers (by developer info or product name), weapon rebuild
-/// cards, the growth fund and Social VIP; anything else is InvalidProduct (logged with its name).</item>
+/// cards and the fixed-name products of <see cref="Products"/> (growth fund, GemBoost, Social and crafting VIP, exact
+/// names from the client's call sites); anything else is InvalidProduct (logged with both strings).</item>
 /// <item>RefreshSpecialOfferCollectionRequest{} -> {1 collection} (no success field; only sent when a session crosses
 /// the offer expiry).</item>
 /// </list>
@@ -144,28 +145,73 @@ public sealed class CouponHandlers : ICommonHandler
 
     // ---- PurchaseWithCoupon -----------------------------------------------------------------------------------------
 
+    /// <summary>What a fixed-name PurchaseWithCoupon product grants.</summary>
+    public enum ProductKind { GrowthFund, Vip }
+
+    /// <summary>One fixed-name product: the (productName, developerInfo) pair the storefront passes to
+    /// CRCouponUtil::CouponBuyItem (0x343B1C4), read from the call site cited in <paramref name="Source"/>; an empty
+    /// developerInfo is what that call site passes. <paramref name="VipType"/> is a VIPType (1 UGC, 2 Social, 4
+    /// GemBoost), <paramref name="Days"/> what one purchase adds.</summary>
+    public sealed record Product(string Name, string DeveloperInfo, ProductKind Kind, uint VipType, uint Days, string Source);
+
+    /// <summary>VIPType values (common.enum VIPType): 1 VIP_UGC (the crafting VIP: CraftVipWindow::UpdateCraftVipTime
+    /// 0x4090224 asks IAPConfigManager::IsVIP(1)), 2 VIP_Social, 4 VIP_GemBoost.</summary>
+    public const uint VipUgc = 1, VipGemBoost = 4;
+    /// <summary>GemBoost days per purchase (INFERRED: the client opens it as the "fifteen day" pack,
+    /// PurchaseWindow::GoToGemBoostFifteenDayPack).</summary>
+    public const uint GemBoostDays = 15;
+
+    /// <summary>The fixed-name products: product names and developer infos are string constants at the client's call
+    /// sites (small constants transcribed from client code; the RVA of each call site is given). The novice packs
+    /// ("specialoffer{1,3,5,10}dollar" with "Newbie2:{1..4}") and the rookie pack ("specialoffer3dollar" with
+    /// "MARKET_SPECIAL_2") are named here too but have no contents server-side: they answer InvalidProduct.</summary>
+    public static readonly Product[] Products =
+    [
+        new("specialoffer10dollar", "GrowthFund", ProductKind.GrowthFund, 0, 0, "GemBoostWindow::OnGrowthFundBuyBtnClick 0x4092CA4"),
+        new("specialoffer3dollar", "GemBoost", ProductKind.Vip, VipGemBoost, GemBoostDays, "GemBoostWindow::OnBuyBtnClick 0x4092B94"),
+        new("socialpack", "", ProductKind.Vip, RewardEngine.VipSocial, VipProductDays, "SocialVipWindow::OnIAPBuySocialVipBtnClick 0x40EE590"),
+        new("craftingvip7days", "", ProductKind.Vip, VipUgc, 7, "CraftVipWindow::OnCraftDaysBtnClick 0x4090570"),
+        new("craftingvip30days", "", ProductKind.Vip, VipUgc, 30, "CraftVipWindow::OnCraftMonthBtnClick 0x409063C"),
+    ];
+
+    /// <summary>Storefronts whose developerInfo is known but whose contents the server does not have (InvalidProduct,
+    /// with this reason in the log): Novice*Window / NoviceBattleCoinPackWindow and RookieBenefits*.</summary>
+    public static string? KnownWithoutContents(string developerInfo) =>
+        developerInfo.StartsWith("Newbie2:", StringComparison.Ordinal) ? "novice pack: contents not known offline"
+        : developerInfo == "MARKET_SPECIAL_2" ? "rookie benefits pack: contents not known offline"
+        : null;
+
+    /// <summary>The fixed-name product for this pair: an exact (name, developerInfo) match, or an entry with an empty
+    /// developerInfo whose name matches exactly. Null otherwise.</summary>
+    public static Product? FindProduct(string productName, string developerInfo) =>
+        Products.FirstOrDefault(p => p.Name == productName && p.DeveloperInfo == developerInfo)
+        ?? Products.FirstOrDefault(p => p.Name == productName && p.DeveloperInfo.Length == 0);
+
     /// <summary>
-    /// PurchaseWithCoupon catalog, in order: a special offer by developer info "so:&lt;kind&gt;:&lt;id&gt;" (or by its
-    /// iapProductName) -> that pack's rewards, marked purchased for its period (a second buy is InvalidProduct);
-    /// "WeaponRebuildCard:{type}" -> WeaponPropertyModifier x10 of that type; a product whose name contains
-    /// "growthfund" -> records[32] = 1 (the growth fund VIP; no reward); one that contains "vip" -> Social VIP + 30
-    /// days. Anything else is InvalidProduct (2). NoEnoughCoupons (3) when the balance is below the price.
+    /// PurchaseWithCoupon catalog, in order: a special offer by developer info "so:&lt;kind&gt;:&lt;id&gt;" -> that
+    /// pack's rewards, marked purchased for its period (a second buy is InvalidProduct); a fixed-name product of
+    /// <see cref="Products"/> (exact names from the client's call sites: growth fund -> records[32] = 1, no reward;
+    /// GemBoost / Social / crafting VIP -> that VIP's expiry extended); "WeaponRebuildCard:{type}" ->
+    /// WeaponPropertyModifier x10 of that type; a special offer by its iapProductName. Anything else is InvalidProduct
+    /// (2), logged with both strings. NoEnoughCoupons (3) when the balance is below the price.
     /// </summary>
     private static CommonReply Purchase(CommonCtx ctx, string kind, string product, string developerInfo)
     {
         SpecialOfferRow? offer = null;
+        Product? fixedProduct = null;
+        uint rebuildType = 0;
+        bool rebuild = false;
         if (SpecialOffers.TryParseDeveloperInfo(developerInfo, out uint soKind, out uint soId))
             offer = SpecialOffers.Find(ctx.Config, soKind, soId);
+        else if ((fixedProduct = FindProduct(product, developerInfo)) != null) { }
+        else if (product.StartsWith(RebuildCardPrefix, StringComparison.Ordinal)
+                 && uint.TryParse(product[RebuildCardPrefix.Length..], out rebuildType) && rebuildType != 0)
+            rebuild = true;
+        else if (KnownWithoutContents(developerInfo) is { } why)
+            return Grants.RefuseCode(kind, PurchaseInvalidProduct, $"'{product}' ({developerInfo}): {why}");
         else if (SpecialOffers.FindByProduct(ctx.Config, product) is { } byName)
             (offer, soKind, soId) = (byName, byName.Kind, byName.Id);
-
-        string lower = product.ToLowerInvariant();
-        uint rebuildType = 0;
-        bool rebuild = product.StartsWith(RebuildCardPrefix, StringComparison.Ordinal)
-                       && uint.TryParse(product[RebuildCardPrefix.Length..], out rebuildType) && rebuildType != 0;
-        bool growthFund = offer == null && !rebuild && lower.Replace("_", "").Contains("growthfund", StringComparison.Ordinal);
-        bool vip = offer == null && !rebuild && !growthFund && lower.Contains("vip", StringComparison.Ordinal);
-        if (offer == null && !rebuild && !growthFund && !vip)
+        if (offer == null && fixedProduct == null && !rebuild)
             return Grants.RefuseCode(kind, PurchaseInvalidProduct, $"unknown product '{product}' (developerInfo '{developerInfo}')");
 
         int code = 0, coupons = 0;
@@ -191,16 +237,17 @@ public sealed class CouponHandlers : ICommonHandler
                 rewards = [new Reward(RewardEngine.WeaponPropertyModifier, RebuildCardModifiers, rebuildType)];
                 what = $"rebuild card type {rebuildType}";
             }
-            else if (growthFund)
+            else if (fixedProduct!.Kind == ProductKind.GrowthFund)
             {
                 a.Records[RecordGrowthFund] = 1;
                 what = "growth fund";
             }
             else
             {
-                ulong from = Math.Max(now, o.Benefit.Vips.GetValueOrDefault(RewardEngine.VipSocial));
-                o.Benefit.Vips[RewardEngine.VipSocial] = (uint)Math.Min(from + VipProductDays * Periods.Day, uint.MaxValue);
-                what = "social VIP";
+                uint t = fixedProduct.VipType;
+                ulong from = Math.Max(now, o.Benefit.Vips.GetValueOrDefault(t));
+                o.Benefit.Vips[t] = (uint)Math.Min(from + fixedProduct.Days * Periods.Day, uint.MaxValue);
+                what = $"VIP type {t} +{fixedProduct.Days} days";
             }
             counter = AddRecharge(o.Events, PurchasePrice);
             res = Grants.Apply(ctx, a, rewards);
