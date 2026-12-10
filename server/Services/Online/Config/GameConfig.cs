@@ -21,7 +21,7 @@ public interface IConfigSource
 /// </summary>
 public sealed class GameConfig
 {
-    /// <summary>A config with no source: every table empty, constants at their defaults.</summary>
+    /// <summary>A config with no source: every table empty, constants at their defaults. Shared: never <see cref="Preload{T}"/> it.</summary>
     public static GameConfig Empty { get; } = new(null);
 
     private readonly IConfigSource? _source;
@@ -29,6 +29,14 @@ public sealed class GameConfig
     private readonly object _gate = new();
 
     public GameConfig(IConfigSource? source) { _source = source; }
+
+    /// <summary>Set one decoded table directly (by its TextAsset name, e.g. "system_weapon"), bypassing the source: unit
+    /// tests and dev tools use it to give a feature synthetic rows. Returns this config.</summary>
+    public GameConfig Preload<T>(string asset, T table) where T : class
+    {
+        lock (_gate) _cache[asset] = table;
+        return this;
+    }
 
     /// <summary>True when a source is attached (the tables may still be empty if their assets are missing).</summary>
     public bool HasSource => _source != null;
