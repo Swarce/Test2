@@ -90,6 +90,22 @@ expected behaviour, to be confirmed on a device.
   handbook claim exp and level size, growth-fund gems and extra-gift contents are INFERRED and named in
   `BattlePassTasks.cs`, `Progression.cs` and `Tasks/TaskHandlers.cs`. The season state resets when the one-year window
   rolls forward.
+- **Homeland and social** (step 5; expected, to be confirmed on a device): `Online/Homeland` (the HomelandSpace seeded
+  at migration: 2000 coins, a Primary rod, 20 Primary bait, the Colee shop open with both pack unlocks; pushed at every
+  login as a homeland.client CommonNotify and never after a reply; fishing decided by the server with the per-account RNG,
+  rod / bait / prop shops, sell, the client's 9-row crystal exchange, prayers, gifts, the guide, the weapon rack in
+  AvatarData 36, Colee gifts / draws / hire / auto fish; rods only through AddFishingRodsNotice pushed Before the reply;
+  every currency total filled in every reply; the homeland_props minCount seed stored before the first change),
+  `Online/Guild` (KBE guild utypes 10-33 through the KbeMethodRegistry with the GuildNotify pushes the client needs for
+  every change, alias 29 + 35 at login while in a guild, guild store rows from the client's guild_store table through the
+  reward engine, GuildDonate / GuildRename and idle guild-battle answers; the GuildUtil constants are code constants),
+  `Online/Social` (`/api social/*` friends = roster bots, auto-accepted; three NPC guilds to join; bot applicants for an
+  own guild, one more a day; KBE 8 private chat with a stored log and a canned bot reply, guild chat as a GuildNotify;
+  address echo; `push/UploadDeviceToken`) and `Online/Mail` (`/api message/*`: the welcome mail, claims once through the
+  reward engine with one alias 1 push, TakeAllRewards, ClearMessages; MailNotify for in-session mails). The profile
+  answers (`Profile/ProfileApiHandlers`) cover bot ids and the guild fields. INFERRED values (starter amounts, fish
+  quality weights, the prayer pool, guild upgrade spending its funds, the canned replies, NPC guild contents) are named
+  in `Homeland/HomelandTables.cs`, `Guild/GuildRules.cs`, `Social/ChatMethod.cs` and `Mail/MailBox.cs`.
 - **Client-baked tables** (battle-pass tiers, newbie, weekly retain, basic chest, COCGacha) are git-ignored `*.g.cs`
   partials next to `Config/Baked/BakedTables.cs`, written by `tools/gen_baked_tables.py` from the research extractors'
   output when `CNR_BAKED` is set for `scripts/build.sh`; absent, the tables are empty and the features fall back.

@@ -632,4 +632,23 @@ public sealed class GuildSocialMailTests
         Assert.Contains(first, box.Mails);
         Assert.DoesNotContain(read, box.Mails);
     }
+
+    [Fact]
+    public void Guild_friends_chat_and_mail_survive_a_reload()
+    {
+        var e = new Env();
+        Create(e);
+        e.Social.AgreeGuildReq(Call("social", "AgreeGuildReq", w => w.VarintField(1, BotRoster.All[0].Id)));
+        e.Social.AddFriendReq(Call("social", "AddFriendReq", w => w.VarintField(1, BotRoster.All[4].Id)));
+        e.K.Method(ChatMethod.UtypeSendMessage, w => { w.I32(3); w.U64(BotRoster.All[4].Id); w.Unicode("yo"); });
+        var back = new AccountStore(e.K.Dir, e.K.Time).Get(e.K.Id)!;
+        var g = back.Online.Guild!;
+        Assert.Equal(("Test Crew", 2, 2), (g.Name, g.Members.Count, g.Applicants.Count));
+        Assert.Equal(GuildRules.Captain, g.Members[0].Type);
+        Assert.Equal(2, g.Log.Count);
+        Assert.Equal([BotRoster.All[4].Id], back.Online.Social.Friends);
+        Assert.Equal(2, back.Online.Social.Chats[BotRoster.All[4].Id].Count);
+        Assert.Equal(e.Acc.Online.Mail.Mails.Count, back.Online.Mail.Mails.Count);
+        Assert.Equal(MailBox.WelcomeAttachments().Count, back.Online.Mail.Mails[0].Attachments.Count);
+    }
 }
