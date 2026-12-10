@@ -202,8 +202,8 @@ public class GameConfigReaderTests(ITestOutputHelper output)
         }))))!;
         Assert.Equal(new BadgeGradeRow(50, 10, 3, 4, "Human"), badge[7].Grades[2]);
         Assert.Equal(80u, badge[7].Grades[3].Durability);
-        var phiz = ConfigTables.ChatPhizs(Table(Entry(55, Msg(w => { w.OptBool(8, true); w.OptString(9, "Package_1"); }))))!;
-        Assert.Equal(new ChatPhizRow(55, "Package_1", true), phiz[55]);
+        var phiz = ConfigTables.ChatPhizs(Table(Entry(55, Msg(w => { w.OptBool(8, true); w.OptString(9, "Pack_A"); }))))!;
+        Assert.Equal(new ChatPhizRow(55, "Pack_A", true), phiz[55]);
         var tool = ConfigTables.SurvivalToolSkins(Table(Entry(6, Msg(w => w.OptVarint(2, 2)))))!;
         Assert.Equal(2u, tool[6]);
     }
@@ -243,22 +243,22 @@ public class GameConfigReaderTests(ITestOutputHelper output)
             w.OptVarint(1, 101); w.OptVarint(2, 3); w.OptInt32(5, 20);
             w.LenField(7, Msg(g => { g.LenField(1, R(4, 1, 45)); g.LenField(1, R(1, 500)); }));
             w.LenField(7, Msg(g => g.LenField(1, R(2, 5))));
-            w.OptString(8, "evt"); w.OptString(9, "procKillInClassicMode"); w.OptVarint(10, 1); w.OptBool(11, true);
+            w.OptString(8, "evt"); w.OptString(9, "procTestCounter"); w.OptVarint(10, 1); w.OptBool(11, true);
         }))))!;
         var t = tasks[101];
-        Assert.Equal((3u, 20u, "procKillInClassicMode", "evt", 1u, true), (t.Type, t.TargetNum, t.ProcessName, t.EventName, t.RefreshType, t.CanAds));
+        Assert.Equal((3u, 20u, "procTestCounter", "evt", 1u, true), (t.Type, t.TargetNum, t.ProcessName, t.EventName, t.RefreshType, t.CanAds));
         Assert.Equal(2, t.RewardGroups!.Count);
         Assert.Equal([4u, 2u], t.Rewards.Select(r => r.Type));     // first reward of each priority group
 
         var coupons = ConfigTables.CouponItems(Msg(w =>
-            w.LenField(1, StrEntry("LightEvent/Halloween26Limited", Msg(g =>
+            w.LenField(1, StrEntry("TestGroup/Synthetic", Msg(g =>
             {
                 g.LenField(1, StrEntry("1", Msg(i => { i.OptVarint(1, 60); i.OptVarint(2, 1); i.OptVarint(3, 2); i.LenField(4, R(86, 100, 2)); i.OptBool(5, true); })));
                 g.LenField(1, StrEntry("2", Msg(i => i.OptVarint(1, 180))));
             })))))!;
         Assert.Equal(2, coupons.Count);
         var c = coupons[0];
-        Assert.Equal(("LightEvent/Halloween26Limited", "1", 60u, 1u, 2u, true), (c.Group, c.Name, c.CostCount, c.LimitType, c.LimitValue, c.AllowGift));
+        Assert.Equal(("TestGroup/Synthetic", "1", 60u, 1u, 2u, true), (c.Group, c.Name, c.CostCount, c.LimitType, c.LimitValue, c.AllowGift));
         Assert.Equal((86u, 100u, 2u), (c.Rewards[0].Type, c.Rewards[0].Num, c.Rewards[0].ItemId));
 
         var offers = ConfigTables.SpecialOffers(SpecialOfferKind.Resupply, Table(Entry(5, Msg(w =>
@@ -304,13 +304,13 @@ public class GameConfigReaderTests(ITestOutputHelper output)
     {
         var dir = TestData.TempDir();
         var src = new CountingSource(new DirectoryConfigSource(dir));
-        File.WriteAllBytes(Path.Combine(dir, "chat_phiz"), Table(Entry(1, Msg(w => w.OptString(9, "Package_1")))));
+        File.WriteAllBytes(Path.Combine(dir, "chat_phiz"), Table(Entry(1, Msg(w => w.OptString(9, "Pack_A")))));
         File.WriteAllBytes(Path.Combine(dir, "badge"), [0x0A, 0x05, 0x01]);              // truncated: warning + empty
         File.WriteAllBytes(Path.Combine(dir, "AllSpecialOfferOfLimitedPacks"), Table(Entry(3, Msg(w => w.OptVarint(4, 1)))));
         File.WriteAllBytes(Path.Combine(dir, "AllSpecialOfferOfRegularPacks"), Table(Entry(8, Msg(w => w.OptVarint(4, 1)))));
         var cfg = new GameConfig(src);
         Assert.Equal(0, src.Reads);
-        Assert.Equal("Package_1", cfg.ChatPhizs[1].PackageName);
+        Assert.Equal("Pack_A", cfg.ChatPhizs[1].PackageName);
         Assert.Same(cfg.ChatPhizs, cfg.ChatPhizs);
         Assert.Empty(cfg.Badges);
         Assert.Empty(cfg.Badges);
@@ -321,6 +321,71 @@ public class GameConfigReaderTests(ITestOutputHelper output)
         Assert.Contains("AllSpecialOfferOfResupplyPacks", GameConfig.TableNames);
         Assert.Equal(31, GameConfig.TableNames.Count);
     }
+
+    // ---- client-baked partials (generated, git-ignored) ---------------------------------------------------------------
+
+    [Fact]
+    public void Baked_tables_answer_with_copies_or_empty()
+    {
+        // whether or not the generated partials exist in this checkout, the accessors are safe
+        Assert.Empty(BattlePassTiers.Rewards(uint.MaxValue, 1, 1));
+        Assert.Empty(NewbieRewards.Rewards(uint.MaxValue, 1));
+        Assert.Empty(WeeklyRetain.Day("no such stage", 0));
+        Assert.Equal(BasicChest.IsAvailable, BasicChest.Items.Count > 0);
+        Assert.Equal(CocGacha.IsAvailable, CocGacha.Items.Count > 0);
+        foreach (var (id, season) in BattlePassTiers.Seasons)
+        {
+            var (type, level) = season.Tiers.Keys.First();
+            var a = BattlePassTiers.Rewards(id, type, level);
+            Assert.NotEmpty(a);
+            a[0].Num = 123456789;                                                   // a copy: the table is unchanged
+            Assert.NotEqual(123456789u, BattlePassTiers.Rewards(id, type, level)[0].Num);
+        }
+    }
+
+    [Fact]
+    public void Baked_generator_writes_partials_from_synthetic_inputs_and_skips_missing_ones()
+    {
+        var root = RepoRoot();
+        var python = FindOnPath("python3");
+        if (root == null || python == null) Assert.Skip("python3 or the repo checkout not available");
+        var input = TestData.TempDir();
+        var outDir = TestData.TempDir();
+        File.WriteAllText(Path.Combine(input, "_bp_tables.json"),
+            """{"7": {"maxLevel": 3, "tiers": {"1": {"1": [{"type": 2, "num": 10, "itemId": 0, "limit": 0, "level": 0}]}, "2": {"2": [{"type": 4, "num": 1, "itemId": 9, "limit": 60, "level": 1}]}}}}""");
+        Directory.CreateDirectory(Path.Combine(input, "sub"));
+        File.WriteAllText(Path.Combine(input, "sub", "weekly_by_stage.json"), """{"firstStage[0]": [[[[1, 100, 0, 0, 0]], [[2, 5, 0, 0, 0], [4, 1, 3, 0, 1]]]]}""");
+        File.WriteAllText(Path.Combine(input, "basicbox_rewards.txt"), "1 type=1 num=None id=None\n0 type=4 num=1 id=7 level=1\nnoise\n");
+        var psi = new System.Diagnostics.ProcessStartInfo(python, ["-I", Path.Combine(root, "tools", "gen_baked_tables.py"), input, outDir])
+        { RedirectStandardOutput = true, RedirectStandardError = true };
+        using var p = System.Diagnostics.Process.Start(psi)!;
+        var stdout = p.StandardOutput.ReadToEnd();
+        p.WaitForExit();
+        Assert.Equal(0, p.ExitCode);
+        Assert.Contains("newbie.json not found", stdout);
+        Assert.False(File.Exists(Path.Combine(outDir, "NewbieRewards.g.cs")));
+        Assert.False(File.Exists(Path.Combine(outDir, "CocGacha.g.cs")));
+        var bp = File.ReadAllText(Path.Combine(outDir, "BattlePassTiers.g.cs"));
+        Assert.Contains("static partial void Load(Builder b)", bp);
+        Assert.Contains("b.Season(7, 3);", bp);
+        Assert.Contains("b.Tier(7, 1, 1, 2, 10, 0, 0, 0);", bp);
+        Assert.Contains("b.Tier(7, 2, 2, 4, 1, 9, 60, 1);", bp);
+        var wk = File.ReadAllText(Path.Combine(outDir, "WeeklyRetain.g.cs"));
+        Assert.Contains("b.Add(\"firstStage[0]\", 0, 1, 4, 1, 3, 0, 1);", wk);
+        var chest = File.ReadAllText(Path.Combine(outDir, "BasicChest.g.cs")).Split('\n').Where(l => l.Contains("Add(l,")).Select(l => l.Trim()).ToList();
+        Assert.Equal(["Add(l, 4, 1, 7, 0, 1);", "Add(l, 1, 0, 0, 0, 0);"], chest);   // index order, None -> 0
+    }
+
+    private static string? RepoRoot()
+    {
+        for (var d = new DirectoryInfo(AppContext.BaseDirectory); d != null; d = d.Parent)
+            if (File.Exists(Path.Combine(d.FullName, "Cnr.slnx"))) return d.FullName;
+        return null;
+    }
+
+    private static string? FindOnPath(string exe) =>
+        (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+            .Select(d => Path.Combine(d, exe)).FirstOrDefault(File.Exists);
 
     // ---- the real game (CNR_XAPK; prints counts only, never content) -------------------------------------------------
 

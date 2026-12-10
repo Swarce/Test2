@@ -11,7 +11,8 @@ usage() {
   cat <<'USAGE'
 usage: scripts/build.sh <command>
 
-  build       build the server, patcher and tests (default)
+  build       build the server, patcher and tests (default); with CNR_BAKED set, first generate the
+              client-baked online tables from that extractor-output folder (tools/gen_baked_tables.py)
   test        run the tests; real-game tests run when CNR_XAPK / CNR_FF_LATE / CNR_PROTOS are set
   server      run the standalone server on 127.0.0.1:15030 (data in ./cnr-data)
   patch       patch your game: needs CNR_XAPK and CNR_FF_LATE; writes ./deliver
@@ -27,6 +28,12 @@ USAGE
 }
 
 build() {
+  # Client-baked online tables (battle-pass tiers, newbie, weekly retain, basic chest, COCGacha) from the research
+  # extractors' output of your own copy: git-ignored *.g.cs partials. Without CNR_BAKED the tables stay empty and the
+  # features use their fallbacks.
+  if [[ -n "${CNR_BAKED:-}" ]]; then
+    "$PY" -I tools/gen_baked_tables.py "$CNR_BAKED" server/Services/Online/Config/Baked
+  fi
   dotnet build Cnr.slnx -c "$CONFIG" -nologo -v:q
   # Verify the native loader's arm64 stub encoding and map selection (host self-tests; no NDK needed). The arm64
   # libcnrboot.so itself is built by hosts/embedded/native/build-boot.sh with CNR_NDK set.

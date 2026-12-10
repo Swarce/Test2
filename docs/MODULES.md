@@ -53,4 +53,11 @@ expected behaviour, to be confirmed on a device.
 - **Login fields** are emitted only when non-default, so an untouched account keeps its bytes (the always-on additions
   are listed in the tests).
 - **Game config** comes from the player's own APK at runtime through `GameConfig`; a missing table is empty and every
-  consumer has a fallback. No config data in the repo.
+  consumer has a fallback. No config data in the repo. `Online/Config`: `ApkLocator` picks the source
+  (`GameConfigDir` for tests, `GameApk` / `CNR_XAPK` for the standalone host, this package's `base.apk` from
+  `/proc/self/maps` in the embedded host), `ZipDir` / `UnityFs` / `Lz4` / `SerializedFile` read the TextAssets of the
+  config bundle on first use, and `Tables/ConfigTables.cs` decodes them (field numbers noted per table). Expected to
+  work on the device's installed APK; to be confirmed on a device.
+- **Client-baked tables** (battle-pass tiers, newbie, weekly retain, basic chest, COCGacha) are git-ignored `*.g.cs`
+  partials next to `Config/Baked/BakedTables.cs`, written by `tools/gen_baked_tables.py` from the research extractors'
+  output when `CNR_BAKED` is set for `scripts/build.sh`; absent, the tables are empty and the features fall back.
