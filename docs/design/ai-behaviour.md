@@ -36,7 +36,7 @@ Risk: Low. (1) The aim, rotation and reaction changes stack. If bots become too 
 | 0x322F940 | 0x7100081F | 0x7100141F | True | End-of-burst reload pause 30% -> 60% |
 | 0x322C060 | 0x1E229000 | 0x1E209000 | True | Burst length, first 4 enemy bots 5.0 -> 2.5 |
 | 0x322C064 | 0x1E221001 | 0x1E201001 | True | Burst length, enemy bots 5+ 4.0 -> 2.0 |
-| 0x322E150 | 0x39420668 | 0x52800028 | True | isOptimize site 1/5: AILogic::Update -> CheckStopWalk + RandomJump |
+| 0x322E150 | 0x39420668 | 0x52800028 | True | isOptimize site 1/5: AILogic::Update -> CheckStopWalk + RandomJump (loader: only with the Tier 3 H_TICK hook installed, which guards RandomJump) |
 | 0x322FDE0 | 0x39420668 | 0x52800028 | True | isOptimize site 2/5: PickAndRoll low-HP hide preference |
 | 0x4140D80 | 0x39420668 | 0x52800028 | True | isOptimize site 3/5: SearchState backpedal / turn speed |
 | 0x4141040 | 0x39420668 | 0x52800028 | False | isOptimize site 4/5: AttackState blocked-LOS -> Warning 80% |

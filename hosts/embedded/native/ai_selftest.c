@@ -189,13 +189,25 @@ static void test_tick_guard(void) {
     CHECK(t3_tick_stock_ok(obj), "set mNetPlayerController must call stock RandomJump");
 }
 
+// The Tier 1 word that forces RandomJump every frame must never apply without H_TICK (its guard).
+static void test_tick_word_gate(void) {
+    CHECK(t3_word_gate(T3_RVA_T1_TICKGATE, 0) == 0, "tick gate word must wait while core is pending");
+    CHECK(t3_word_gate(T3_RVA_T1_TICKGATE, -1) == -1, "tick gate word must be skipped when core is refused/off");
+    CHECK(t3_word_gate(T3_RVA_T1_TICKGATE, 1) == 1, "tick gate word must apply once core (H_TICK) is installed");
+    const uint32_t others[] = { 0x322FDE0u, 0x322E15Cu, 0x4141040u, 0x41411C4u, 0x387F1D4u };   // other isOptimize/T1 sites
+    for (int i = 0; i < (int)(sizeof others / sizeof others[0]); i++)
+        for (int st = -1; st <= 1; st++)
+            CHECK(t3_word_gate(others[i], st) == 1, "word %#x must not depend on Tier 3 (state %d)", others[i], st);
+}
+
 int main(void) {
     test_profiles();
     test_tick_guard();
+    test_tick_word_gate();
     test_angles();
     test_quaternions();
     test_b3b5();
     if (g_bad) { printf("ai self-test FAILED\n"); return 1; }
-    printf("ai self-test passed (profiles, angles, quaternions, B3/B5 helpers, tick guard)\n");
+    printf("ai self-test passed (profiles, angles, quaternions, B3/B5 helpers, tick guard, tick word gate)\n");
     return 0;
 }

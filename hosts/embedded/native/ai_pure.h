@@ -234,4 +234,13 @@ static inline int t3_prof_pick_hash(int32_t inst_id) {
 static inline int t3_tick_stock_ok(const void *ai) {
     return ai && *(void *const *)((const char *)ai + T3_AI_NPC_OFF) != 0;
 }
+// The guard lives only in H_TICK, so the Tier 1 word that forces the gate (0x322E150) is applied only once the core
+// group (which holds H_TICK) is installed; with Tier 3 off (files/cnr_no_t3) or refused it is skipped and Update keeps
+// stock's closed gate (no CheckStopWalk, no RandomJump). core_state: 0 pending, 1 installed, -1 refused.
+// Returns 1 apply now, 0 wait (core still pending), -1 skip for good. Other words: always 1.
+#define T3_RVA_T1_TICKGATE 0x322E150u   // AILogic.Update: ldrb w8,[x19,#0x81] (isOptimize) -> mov w8,#1
+static inline int t3_word_gate(uint32_t rva, int core_state) {
+    if (rva != T3_RVA_T1_TICKGATE) return 1;
+    return core_state > 0 ? 1 : core_state < 0 ? -1 : 0;
+}
 #endif

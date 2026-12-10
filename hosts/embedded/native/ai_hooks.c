@@ -1775,7 +1775,8 @@ static void t3_log_pending(uintptr_t base) {     // gate_thread timeout: say whi
 
 // ================================================================================================
 // Tier 1 + 2 word patches (corrected): verifier-dropped 0x4140FA0 and 0x32307D4 are NOT here.
-// Independent of the Tier 3 groups (each word is expect-checked and applied on its own).
+// Independent of the Tier 3 groups (each word is expect-checked and applied on its own), except 0x322E150, which waits
+// for the core group (H_TICK) and is skipped if core is refused (t3_word_gate in ai_pure.h).
 // embMATCH7 B1 "hard but fair" retune: spread 1.75, turn min 7 (max row deleted = stock 12), bursts 4/3, reload 40%,
 // radius 12, plus the Search/Warning FOV rows (50 -> 70; with group b2 these are the fallback for untracked bots).
 // ================================================================================================
@@ -1793,7 +1794,8 @@ static const t3_word_t AI_WORD_PATCHES[] = {
     { "reload pause 30% -> 40%",                      0x322F940u, 0x7100081Fu, 0x71000C1Fu, 1 },   // cmp w0,#3
     { "burst first 4 bots 5.0 -> 4.0",                0x322C060u, 0x1E229000u, 0x1E221000u, 1 },   // fmov s0,#4
     { "burst bots 5+ 4.0 -> 3.0",                     0x322C064u, 0x1E221001u, 0x1E211001u, 1 },   // fmov s1,#3
-    { "isOptimize 1/5 Update (RandomJump = T3 tick)", 0x322E150u, 0x39420668u, 0x52800028u, 1 },
+    // only with H_TICK installed (t3_word_gate): its guard keeps the forced stock RandomJump off a null controller
+    { "isOptimize 1/5 Update (RandomJump = T3 tick)", T3_RVA_T1_TICKGATE, 0x39420668u, 0x52800028u, 1 },
     { "isOptimize 2/5 PickAndRoll low-HP hide",       0x322FDE0u, 0x39420668u, 0x52800028u, 1 },
 #if T3_INCLUDE_SEARCH_BACKPEDAL
     { "isOptimize 3/5 Search backpedal",              0x4140D80u, 0x39420668u, 0x52800028u, 0 },
@@ -1829,6 +1831,13 @@ static int apply_ai_word_patches(uintptr_t base) {
     for (int i = 0; i < T3_NWORDS; i++) {
         if (g_t3_word_done[i]) continue;
         const t3_word_t *p = &AI_WORD_PATCHES[i];
+        int gate = t3_word_gate(p->rva, g_t3_groups[0].state);
+        if (gate == 0) { left++; continue; }     // core (H_TICK) still pending: decide later
+        if (gate < 0) {
+            LOGW("ai: %s @rva %#x NOT applied: H_TICK not installed (Tier 3 off or refused); Update gate stays stock",
+                 p->name, p->rva);
+            g_t3_word_done[i] = 1; continue;
+        }
         uint32_t w = 0;
         if (read_word(base + p->rva, &w) != 0 || w != p->expect) { left++; continue; }
         int rc = write_word(base + p->rva, p->word);
@@ -1842,7 +1851,8 @@ static void ai_words_log_pending(uintptr_t base) {
     for (int i = 0; i < T3_NWORDS; i++) {
         if (g_t3_word_done[i]) continue;
         uint32_t w = 0; int r = read_word(base + AI_WORD_PATCHES[i].rva, &w);
-        LOGW("ai: NOT applied: %s rva=%#x word %08x expected %08x enc=%d", AI_WORD_PATCHES[i].name,
-             AI_WORD_PATCHES[i].rva, r ? 0 : w, AI_WORD_PATCHES[i].expect, AI_WORD_PATCHES[i].enc);
+        LOGW("ai: NOT applied: %s rva=%#x word %08x expected %08x enc=%d%s", AI_WORD_PATCHES[i].name,
+             AI_WORD_PATCHES[i].rva, r ? 0 : w, AI_WORD_PATCHES[i].expect, AI_WORD_PATCHES[i].enc,
+             t3_word_gate(AI_WORD_PATCHES[i].rva, g_t3_groups[0].state) == 0 ? " (waiting for H_TICK: core pending)" : "");
     }
 }

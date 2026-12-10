@@ -1311,9 +1311,11 @@ Ours, but not the navmesh: stock never calls RandomJump (AILogic.Update gates it
 our Tier 1 word at 0x322E150 forces it every frame from the first Update, while mNetPlayerController (+0x20) is stored
 only when the async AILogic.Init reaches InitComponnets. A 2-8% jump roll in that window threw (once per bot at most,
 since jumpTime is advanced first). Fix in libcnrboot: H_TICK calls stock RandomJump only once +0x20 is set (logs
-`t3: RandomJump skipped while mNetPlayerController is null` once); bot behaviour is otherwise unchanged. If Tier 3 is
-off (marker) or not installed, the word patch still runs unguarded, as before. Host self-test covers the guard.
-Expected; to be confirmed on a device.
+`t3: RandomJump skipped while mNetPlayerController is null` once); bot behaviour is otherwise unchanged. The 0x322E150
+word now waits for the core Tier 3 group (H_TICK) and is skipped when Tier 3 is off (files/cnr_no_t3) or refused (log
+`ai: isOptimize 1/5 ... NOT applied: H_TICK not installed`), so Update keeps stock's closed gate there and the forced
+RandomJump never runs unguarded; every other Tier 1/2 word is unchanged. Host self-test covers the guard and the word
+gate. Expected; to be confirmed on a device.
 Armor reforge (same log): two `ArgumentOutOfRangeException at Game.View.ArmorReforgeWindow.OnLockBtnClick`. The list is
 the window's `lockItems`: InitLockState (0x4522100) sets canLockCount from the armor's non-special attributes (1/2/3 ->
 0/1/2) and leaves it 0 otherwise; the server sent every system armor an empty SystemArmorExtraData, so canLockCount stayed
