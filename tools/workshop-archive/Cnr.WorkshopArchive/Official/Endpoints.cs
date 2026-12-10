@@ -55,6 +55,10 @@ public static class Endpoints
     /// (V) and the client's version (V). Language and agreement version are the player's settings: not sent.</summary>
     public const string RouterPlatform = "GOOGLEPLAY";
     public const string RouterGameVersion = "v18.6.0";
+    /// <summary>lastAgreementVersion of a fresh install (device log: agreement=v0.0.0).</summary>
+    public const string RouterAgreementVersion = "v0.0.0";
+    /// <summary>languageCode the stock client sends by default (device log: lang=1).</summary>
+    public const int RouterLanguageCode = 1;
 
     /// <summary>LanguageCode values a player may pick with --router-language (common.enum.LanguageCode 1..13, V).</summary>
     public const int MinLanguageCode = 1, MaxLanguageCode = 13;

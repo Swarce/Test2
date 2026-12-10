@@ -17,8 +17,8 @@ is blocked from our build machines.
 It sends **at most two requests**, in this order, and stops at the first problem:
 
 1. `POST https://cnrfps-ga.jdgames.us:15030/router/ServerCheck` — the same "which servers are there?" question
-   the game asks when it starts. The body holds two constants only: the platform `GOOGLEPLAY` and the game version
-   `v18.6.0` (21 bytes). The answer names the workshop service (`FRONTEND`) and the file server (`S3`).
+   the game asks when it starts. The body is byte for byte what a fresh install of the game sends, four constants
+   only: language `1` (English), platform `GOOGLEPLAY`, game version `v18.6.0` and terms version `v0.0.0` (31 bytes). The answer names the workshop service (`FRONTEND`) and the file server (`S3`).
 2. `POST {FRONTEND}/api/ugc/GetShareFileRank` — the first page of the **Weapon / Hot** list, 12 items, exactly as
    the game's workshop tab asks for it, but **with no login token at all**.
 
@@ -51,8 +51,8 @@ office, school and some public Wi-Fi networks often block it.
 
 ### With the ready-made program (no .NET needed)
 
-There is one zip per system: `workshop-archive-win-x64.zip` (Windows on Intel/AMD), `workshop-archive-linux-x64.zip`
-(Linux on Intel/AMD) and `workshop-archive-osx-arm64.zip` (Macs with an Apple chip, M1 or later). Each holds a single
+There is one zip per system: `workshop-archive-win-x64.zip` (Windows on Intel/AMD) and `workshop-archive-linux-x64.zip`
+(Linux on Intel/AMD). Only Windows and Linux are provided. Each holds a single
 program file, `cnr-workshop-archive` (`cnr-workshop-archive.exe` on Windows), and this page. Unzip it into an empty
 folder and open a terminal in that folder.
 
@@ -74,16 +74,6 @@ chmod +x cnr-workshop-archive                # only if unzipping lost the permis
 ./cnr-workshop-archive probe
 ```
 
-**macOS:** the program is not notarized, so macOS blocks it when it comes from a download. Clear the download mark
-once, then run it:
-
-```bash
-xattr -d com.apple.quarantine cnr-workshop-archive
-chmod +x cnr-workshop-archive
-./cnr-workshop-archive probe --dry-run       # optional: show what would be sent
-./cnr-workshop-archive probe
-```
-
 The program is the same code as in the repository (`scripts/build.sh publish-workshop-archive`), built as one
 self-contained file. It installs nothing, reads nothing from your game, save or phone, and writes only into its
 output folder.
@@ -93,7 +83,7 @@ output folder.
 You need **.NET 10** (the same requirement as for patching; see [PLAYER-SETUP.md](PLAYER-SETUP.md)) and this
 repository.
 
-**Linux or macOS** (from the repository folder):
+**Linux** (from the repository folder):
 
 ```bash
 scripts/build.sh workshop-archive probe --dry-run   # optional: show what would be sent
@@ -118,7 +108,7 @@ say what happened in plain words.
 | --- | --- |
 | `--dry-run` | print every request it would send; send nothing, write nothing |
 | `--out <folder>` | output folder (default `workshop-work`) |
-| `--router-language <1-13>` | only if a probe said ROUTER_FAILED with `Param_Error`: also send this language number (1 = English) in the router check |
+| `--router-language <1-13>` | send this language number instead of the default 1 (English) in the router check |
 | `--reprobe` | probe again within 24 hours of a REJECTED or ACCEPTED_EMPTY result (the tool waits 24 hours by default, so nobody hammers the server by accident) |
 
 There is deliberately no option to skip certificate checks: if a company or school proxy breaks the encrypted

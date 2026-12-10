@@ -59,7 +59,7 @@ public sealed record QueryShape(
 /// percent-escape, backslash, user info, "..", "//" or trailing "/";</item>
 /// <item>POST only for {front}/router/ServerCheck and {FRONTEND}/api/ugc/{M} with M in the policy (A1-A8);
 /// GET only on S3 for Share|Shadow/(Data|Preview)/{TypeName}/{id} and Show/UserFileUserIcon/{id};</item>
-/// <item>the router body is exactly {2 "GOOGLEPLAY", 3 "v18.6.0"} (+ field 1 only when the player chose
+/// <item>the router body is exactly the stock fresh-install body {1 1, 2 "GOOGLEPLAY", 3 "v18.6.0", 4 "v0.0.0"} (field 1 changed only when the player chose
 /// --router-language); an /api body is APIRequest with the token (field 1) ABSENT, field 2 an Any whose type_url
 /// is exactly "type.googleapis.com/riovox.protocol.ugc.client.{M}Request", and an inner message with only that
 /// message's fields, inside their bounds;</item>
@@ -186,7 +186,7 @@ public sealed class SendGate
     private void CheckRouterBody(byte[] body)
     {
         var fields = StrictProto.ReadStrict(body);
-        string? platform = null, version = null; ulong? lang = null;
+        string? platform = null, version = null, agreement = null; ulong? lang = null;
         foreach (var f in fields)
         {
             switch (f.Number)
@@ -194,23 +194,28 @@ public sealed class SendGate
                 case 1 when f.Wire == 0 && lang == null: lang = f.Varint; break;
                 case 2 when f.Wire == 2 && platform == null: platform = Utf8(f.Bytes!); break;
                 case 3 when f.Wire == 2 && version == null: version = Utf8(f.Bytes!); break;
+                case 4 when f.Wire == 2 && agreement == null: agreement = Utf8(f.Bytes!); break;
                 default: throw new GateRefused($"router body field {f.Number} is not allowed");
             }
         }
         if (platform != Endpoints.RouterPlatform) throw new GateRefused("router platform must be the constant");
         if (version != Endpoints.RouterGameVersion) throw new GateRefused("router gameVersion must be the constant");
-        if (lang != null && (Policy.RouterLanguage == null || lang != (ulong)Policy.RouterLanguage.Value))
-            throw new GateRefused("router languageCode is only sent when the player chose --router-language");
+        if (agreement != Endpoints.RouterAgreementVersion) throw new GateRefused("router lastAgreementVersion must be the constant");
+        if (lang != (ulong)(Policy.RouterLanguage ?? Endpoints.RouterLanguageCode))
+            throw new GateRefused("router languageCode must be the stock constant (or the player's --router-language)");
         if (!body.AsSpan().SequenceEqual(CanonicalRouterBody(Policy.RouterLanguage)))
             throw new GateRefused("router body is not the canonical constant body");
     }
 
+    /// <summary>The router body a fresh install of the stock client sends (device log: lang=1 platform=GOOGLEPLAY
+    /// version=v18.6.0 agreement=v0.0.0, 31 bytes): only constants, so the probe looks exactly like a new install.</summary>
     internal static byte[] CanonicalRouterBody(int? lang)
     {
         var w = new ProtoWriter();
-        if (lang is int l) w.OptVarint(1, (ulong)l);
+        w.OptVarint(1, (ulong)(lang ?? Endpoints.RouterLanguageCode));
         w.OptString(2, Endpoints.RouterPlatform);
         w.OptString(3, Endpoints.RouterGameVersion);
+        w.OptString(4, Endpoints.RouterAgreementVersion);
         return w.ToArray();
     }
 

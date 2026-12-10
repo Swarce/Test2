@@ -420,9 +420,13 @@ public sealed class SendGateTableTests
         var g = new SendGate(GatePolicy.Probe(null), SyntheticUgc.Front);
         var url = SyntheticUgc.Front.Origin + Endpoints.RouterPath;
         Assert.True(g.Allows(OfficialRequests.ServerCheck(SyntheticUgc.Front, null), out var why), why);
-        Assert.False(g.Allows(OfficialRequests.ServerCheck(SyntheticUgc.Front, 1), out _)); // language not chosen
-        var withLang = new SendGate(GatePolicy.Probe(1), SyntheticUgc.Front);
-        Assert.True(withLang.Allows(OfficialRequests.ServerCheck(SyntheticUgc.Front, 1), out why), why);
+        // The default body is byte-for-byte the stock fresh-install router check (device log: 31 bytes).
+        Assert.Equal("0801120A474F4F474C45504C41591A077631382E362E30220676302E302E30",
+            Convert.ToHexString(OfficialRequests.ServerCheck(SyntheticUgc.Front, null).Body!));
+        Assert.Equal(31, OfficialRequests.ServerCheck(SyntheticUgc.Front, null).Body!.Length);
+        Assert.False(g.Allows(OfficialRequests.ServerCheck(SyntheticUgc.Front, 2), out _)); // another language not chosen
+        var withLang = new SendGate(GatePolicy.Probe(3), SyntheticUgc.Front);
+        Assert.True(withLang.Allows(OfficialRequests.ServerCheck(SyntheticUgc.Front, 3), out why), why);
         Assert.False(withLang.Allows(OfficialRequests.ServerCheck(SyntheticUgc.Front, 2), out _));
 
         byte[] Body(Action<ProtoWriter> a) { var w = new ProtoWriter(); a(w); return w.ToArray(); }
@@ -430,6 +434,10 @@ public sealed class SendGateTableTests
         {
             Body(_ => { }),
             Body(w => w.OptString(2, "GOOGLEPLAY")),
+            Body(w => { w.OptString(2, "GOOGLEPLAY"); w.OptString(3, "v18.6.0"); }),                                    // no language, no agreement
+            Body(w => { w.OptVarint(1, 1); w.OptString(2, "GOOGLEPLAY"); w.OptString(3, "v18.6.0"); }),                // no agreement
+            Body(w => { w.OptVarint(1, 1); w.OptString(2, "GOOGLEPLAY"); w.OptString(3, "v18.6.0"); w.OptString(4, "v1.0.0"); }),
+            Body(w => { w.OptVarint(1, 1); w.OptString(2, "GOOGLEPLAY"); w.OptString(3, "v18.6.0"); w.OptString(4, "v0.0.0"); w.OptString(5, "channel"); }),
             Body(w => { w.OptString(2, "GooglePlay"); w.OptString(3, "v18.6.0"); }),
             Body(w => { w.OptString(2, "GOOGLEPLAY"); w.OptString(3, "v18.6.1"); }),
             Body(w => { w.OptString(2, "GOOGLEPLAY"); w.OptString(3, "v18.6.0"); w.OptString(4, "agreement-7"); }),

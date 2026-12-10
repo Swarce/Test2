@@ -149,22 +149,22 @@ public sealed class ProbeDecisionTests : IDisposable
     }
 
     [Fact]
-    public async Task Router_param_error_suggests_the_language_option()
+    public async Task Router_param_error_asks_for_the_decision_file()
     {
         var r = await Probe(f => f.Router = _ => Ok(RouterReplyBytes(2)));
         AssertDecision(r, Decision.ROUTER_FAILED, 11, 1);
-        Assert.Contains("--router-language", r.Console);
+        Assert.Contains("stock fresh-install body", r.Console);
         Assert.Equal(2, r.Json!.Value.GetProperty("router").GetProperty("code").GetInt32());
     }
 
     [Fact]
     public async Task Router_language_option_is_sent_only_when_chosen()
     {
-        var r = await Probe(lang: 1);
+        var r = await Probe(lang: 3);
         AssertDecision(r, Decision.ACCEPTED, 0, 2);
-        Assert.Equal(new byte[] { 0x08, 0x01 }, r.Fake.Requests[0].Body![..2]);
+        Assert.Equal(new byte[] { 0x08, 0x03 }, r.Fake.Requests[0].Body![..2]);
         var plain = await Probe(reprobe: true);
-        Assert.Equal(0x12, plain.Fake.Requests[0].Body![0]);
+        Assert.Equal(new byte[] { 0x08, 0x01 }, plain.Fake.Requests[0].Body![..2]); // stock default languageCode 1
     }
 
     [Theory]

@@ -41,8 +41,8 @@ public static class Cli
 
           --out <dir>              output folder (default: workshop-work)
           --dry-run                print every request the probe would send, send nothing
-          --router-language <n>    send this LanguageCode (1-13, 1 = English) in the router check; only if a
-                                   previous probe said ROUTER_FAILED with Param_Error
+          --router-language <n>    send this LanguageCode (1-13) in the router check instead of the
+                                   stock default 1 (English)
           --reprobe                probe again within 24 hours of a REJECTED / EMPTY result
           --help                   this text
 

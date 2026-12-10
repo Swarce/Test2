@@ -26,7 +26,7 @@ usage: scripts/build.sh <command>
   workshop-archive probe [--dry-run] [options]
               step 1 of the read-only official workshop archive (docs/workshop-archive.md): one router check
               and one list page with no login and no token; writes workshop-work/probe-decision.json
-  publish     self-contained cnr-server, cnr-patch and cnr-workshop-archive for linux-x64, win-x64, osx-arm64 in build/publish
+  publish     self-contained cnr-server and cnr-patch for linux-x64, win-x64, osx-arm64 and cnr-workshop-archive for linux-x64, win-x64 in build/publish
   publish-workshop-archive
               only cnr-workshop-archive, one single-file program per system in build/publish/workshop-archive/<rid>,
               zipped with docs/workshop-archive.md as build/publish/workshop-archive-<rid>.zip (for players without
@@ -137,14 +137,14 @@ publish() {
       dotnet publish "$proj" -c Release -r "$rid" --self-contained -p:PublishSingleFile=true \
         -p:IncludeNativeLibrariesForSelfExtract=true -o "build/publish/$rid" -nologo -v:q
     done
-    publish_archive_tool "$rid" "build/publish/$rid"
+    [[ "$rid" == osx-arm64 ]] || publish_archive_tool "$rid" "build/publish/$rid"   # archive tool: Windows and Linux only
   done
   ls -la build/publish/*
 }
 
 publish_workshop_archive() {
   local base="$ROOT/build/publish/workshop-archive"
-  for rid in win-x64 linux-x64 osx-arm64; do
+  for rid in win-x64 linux-x64; do   # PC tool: Windows and Linux only
     rm -rf "${base:?}/$rid" "$base-$rid.zip"
     publish_archive_tool "$rid" "$base/$rid"
     cp docs/workshop-archive.md "$base/$rid/"

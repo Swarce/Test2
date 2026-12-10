@@ -131,7 +131,7 @@ public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<D
         if (router.Targets == null)
         {
             string hint = router.Code == RouterReply.StateCodeParamError
-                ? " The router may want a language: you may rerun with --router-language <1-13> (1 = English); that sends one more constant, no personal data."
+                ? " The router rejected the stock fresh-install body; please send probe-decision.json back so the request can be checked."
                 : "";
             Stop(o, Decision.ROUTER_FAILED, (router.Failure ?? "unusable router answer") + "." + hint);
             return;
@@ -348,7 +348,7 @@ public sealed class ProbeRunner(ProbeOptions options, IHttpSender sender, Func<D
         var gate = new SendGate(GatePolicy.Probe(options.RouterLanguage), ServerTarget.Front);
         string verdict = gate.Allows(req1, out var why) ? "allowed" : "REFUSED: " + why;
         PrintRequest("[1]", req1, req1.Url,
-            $"GetServerAddrRequest{{{(options.RouterLanguage is int l ? $"languageCode {l}, " : "")}platform \"{Endpoints.RouterPlatform}\", gameVersion \"{Endpoints.RouterGameVersion}\"}} (no wrapper, no token)",
+            $"GetServerAddrRequest{{languageCode {options.RouterLanguage ?? Endpoints.RouterLanguageCode}, platform \"{Endpoints.RouterPlatform}\", gameVersion \"{Endpoints.RouterGameVersion}\", lastAgreementVersion \"{Endpoints.RouterAgreementVersion}\"}} (the stock fresh-install body; no wrapper, no token)",
             "send gate: " + verdict);
 
         var placeholder = new ServerTarget("https", "frontend.placeholder", 443, "");

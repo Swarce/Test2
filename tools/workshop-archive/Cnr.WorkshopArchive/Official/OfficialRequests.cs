@@ -22,16 +22,11 @@ public static class OfficialRequests
         return h;
     }
 
-    /// <summary>A0: POST {front}/router/ServerCheck, raw GetServerAddrRequest{2 platform, 3 gameVersion} (+1
-    /// languageCode only when the player chose one). No APIRequest wrapper, no token (V).</summary>
-    public static OutboundRequest ServerCheck(ServerTarget front, int? routerLanguage)
-    {
-        var w = new ProtoWriter();
-        if (routerLanguage is int l) w.OptVarint(1, (ulong)l);
-        w.OptString(2, Endpoints.RouterPlatform);
-        w.OptString(3, Endpoints.RouterGameVersion);
-        return new("POST", front.Origin + Endpoints.RouterPath, Headers(true), w.ToArray(), "A0 ServerCheck");
-    }
+    /// <summary>A0: POST {front}/router/ServerCheck, raw GetServerAddrRequest exactly as a fresh install of the stock
+    /// client sends it: {1 languageCode 1, 2 "GOOGLEPLAY", 3 "v18.6.0", 4 lastAgreementVersion "v0.0.0"} (device log),
+    /// languageCode replaced only when the player chose one. No APIRequest wrapper, no token (V).</summary>
+    public static OutboundRequest ServerCheck(ServerTarget front, int? routerLanguage) =>
+        new("POST", front.Origin + Endpoints.RouterPath, Headers(true), SendGate.CanonicalRouterBody(routerLanguage), "A0 ServerCheck");
 
     private static OutboundRequest Api(ServerTarget frontend, ApiMethod m, ProtoWriter inner, string label)
     {
