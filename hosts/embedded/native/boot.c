@@ -50,6 +50,7 @@
 #include <linux/filter.h>
 #include <linux/audit.h>
 #include "stub.h"
+#include "https_bridge.h"
 
 #define TAG "CNRBOOT"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  TAG, __VA_ARGS__)
@@ -58,6 +59,8 @@
 
 // ---- the in-APK server -------------------------------------------------------------------------
 typedef int (*start_t)(const char *, int, int);
+typedef int (*set_transport_t)(const cnr_native_transport_v1 *);
+#define CNR_FILES_DIR "/data/data/com.joydo.minestrikenew/files"
 
 static void *server_thread(void *_unused) {
     (void)_unused;
@@ -66,7 +69,18 @@ static void *server_thread(void *_unused) {
     if (!h) { LOGE("dlopen libcnrsrv.so failed: %s", dlerror()); return 0; }
     start_t start = (start_t)dlsym(h, "cnr_start");
     if (!start) { LOGE("dlsym cnr_start failed"); return 0; }
-    int rc = start("/data/data/com.joydo.minestrikenew/files", 0, 0);
+    // HTTPS bridge hand-over (design §L.2.4, checker C1): a function table, before cnr_start, so libcnrsrv never has
+    // to DllImport libcnrboot (which has no soname and could be loaded a second time, constructor and all). An older
+    // libcnrsrv has no cnr_set_native_transport: no live workshop, nothing else changes. No JNI happens here; the
+    // JavaVM is looked up only on the first bridge request (the live gallery, when the player opens it).
+    cnrboot_https_init(CNR_FILES_DIR);
+    set_transport_t set_transport = (set_transport_t)dlsym(h, "cnr_set_native_transport");
+    if (set_transport) {
+        int trc = set_transport(cnrboot_https_transport());
+        if (trc == 0) LOGI("https: transport handed to libcnrsrv");
+        else LOGW("https: libcnrsrv refused the transport (%d)", trc);
+    } else LOGI("https: libcnrsrv has no cnr_set_native_transport (no live workshop)");
+    int rc = start(CNR_FILES_DIR, 0, 0);
     LOGI("cnr_start returned %d", rc);
     return 0;
 }

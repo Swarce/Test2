@@ -4,8 +4,11 @@ namespace Cnr.Official;
 public sealed record RawHttpResponse(int Status, byte[] Body, string? Location = null, string? ContentType = null,
     TimeSpan? RetryAfter = null);
 
-/// <summary>Why a request got no HTTP answer at all.</summary>
-public enum FailureKind { Dns, Connect, Tls, Timeout, TooLarge, Refused, Other }
+/// <summary>Why a request got no HTTP answer at all. <see cref="Busy"/> and <see cref="Unavailable"/> come only from
+/// the phone's native HTTPS bridge (design §L.2.5): Busy = the bridge already has its maximum of requests in flight
+/// (answer local-only at once, no retry); Unavailable = no platform transport in this process, or the kill-switch
+/// marker is present (live off for this process).</summary>
+public enum FailureKind { Dns, Connect, Tls, Timeout, TooLarge, Refused, Other, Busy, Unavailable }
 
 /// <summary>A request that got no HTTP answer (DNS, TCP, TLS, timeout, an oversized body).</summary>
 public sealed class TransportFailure(FailureKind kind, string message, Exception? inner = null) : Exception(message, inner)
@@ -14,8 +17,8 @@ public sealed class TransportFailure(FailureKind kind, string message, Exception
 }
 
 /// <summary>
-/// The seam BELOW the gate: the PC tool's HttpClientSender, the phone's native HTTPS bridge (part b), or a fake in
-/// tests. Only
+/// The seam BELOW the gate: the PC tool's HttpClientSender (the .NET HttpClient transport for desktop and tests), the
+/// phone's native HTTPS bridge (hosts/embedded/Live/NativeHttpsSender over libcnrboot), or a fake in tests. Only
 /// <see cref="GatedTransport"/> calls it, after <see cref="SendGate.Check"/> allowed the request.
 /// </summary>
 public interface IHttpSender
@@ -119,6 +122,8 @@ public static class TransportText
         FailureKind.Timeout => "no complete answer in time",
         FailureKind.TooLarge => "the answer was over the size cap",
         FailureKind.Refused => "refused locally: a server name resolved to a non-public address",
+        FailureKind.Busy => "the phone's HTTPS bridge was busy",
+        FailureKind.Unavailable => "the phone's HTTPS bridge is unavailable or switched off",
         _ => "the request failed",
     };
 }
