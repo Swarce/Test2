@@ -99,7 +99,7 @@ public sealed class OnlineFoundationTests
     public void Migration_v0_to_v1_seeds_the_state_once_and_is_idempotent()
     {
         var a = new LocalAccount { AvatarId = 10_000_001, CreateTime = 1_790_000_000 };
-        var settings = new OnlineSettings { RebuildModifierTopUp = 0 };   // the daily top-up seeder: WeaponsOnlineTests
+        var settings = new OnlineSettings { RebuildModifierTopUp = 0, EventsAlwaysOn = false };   // daily seeders: WeaponsOnlineTests, BenefitEventsTests
         var now = DateTimeOffset.FromUnixTimeSeconds(T0);
         Assert.True(OnlineMigration.Run(a, now, settings));
         var o = a.Online;
@@ -191,7 +191,7 @@ public sealed class OnlineFoundationTests
         // A save written by this build and reloaded: the AvatarData of an account that never touched an online feature is
         // the base builder's bytes plus exactly the always-on fields: AvatarPropsData 34 coupons = 1,000,000 (the
         // migration's starting balance) and 35 rebuild modifiers (the daily top-up), and EquippedData 18 armorPlanInUse = 1
-        // + 19 two empty armor plans (step 2: without them every armor equip is a client no-op); LoginExtraData is unchanged.
+        // + 19 two empty armor plans (step 2: without them every armor equip is a client no-op); LoginExtraData gains only the step-3 event fields (TestData.EventsExtra).
         var dir = TestData.TempDir();
         var store = new AccountStore(dir, new TestClock(T0));
         var id = store.ForWorld("tester").AccountId;
@@ -202,7 +202,7 @@ public sealed class OnlineFoundationTests
         var expected = string.Concat(FieldChunks.Split(baseBytes).Items.Select(c =>
             c.Field == 3 ? TestData.MigratedProps : c.Field == 6 ? WithPlans(c.Raw) : Hex(c.Raw)));
         Assert.Equal(expected, Hex(full));
-        Assert.Equal(Hex(LoginExtraDataBuilder.BuildClientRecord(acc, (ulong)T0)), Hex(LoginExtraDataBuilder.Build(acc, ctx)));
+        Assert.Equal(Hex(LoginExtraDataBuilder.BuildClientRecord(acc, (ulong)T0)) + TestData.EventsExtra((ulong)T0), Hex(LoginExtraDataBuilder.Build(acc, ctx)));
         // An account that was never migrated (new LocalAccount) keeps the base bytes except the two armor-plan fields.
         var fresh = new LocalAccount();
         Assert.Equal(string.Concat(FieldChunks.Split(AvatarDataBuilder.BuildBase(fresh, WeaponGrades.For)).Items.Select(c => c.Field == 6 ? WithPlans(c.Raw) : Hex(c.Raw))),

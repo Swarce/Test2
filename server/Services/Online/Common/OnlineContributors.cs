@@ -46,6 +46,9 @@ public static class OnlineContributors
     /// <summary>LoginExtraData contributors.</summary>
     public static readonly List<ILoginExtraContributor> LoginExtra =
     [
+        new Benefit.BenefitLoginContributor(),
+        new Events.SpecialOfferLoginContributor(),
+        new Events.EventLoginContributor(),
     ];
 }
 

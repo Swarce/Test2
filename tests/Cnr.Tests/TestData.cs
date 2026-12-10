@@ -64,6 +64,32 @@ public static class TestData
     /// <summary>EquippedData 18 armorPlanInUse = 1 and 19 armors = two empty plans: written at every login (step 2).</summary>
     public const string ArmorPlans = "9001019a01009a0100";
     public const string MigratedProps = "1a83019002c0843d9a0204080110639a0204080210639a0204080310639a0204080410639a0204080510639a0204080610639a0204080710639a0204080810639a0204080910639a0204080a10639a0204080b10639a0204080c10639a0204080d10639a0204080e10639a0204080f10639a0204081010639a0204081110639a020408121063";
+    /// <summary>
+    /// LoginExtraData fields the events group (step 3) adds to every login of a migrated account while the events are
+    /// on, for an account that never touched an event: 18 specialBossStorage{1 "Halloween26Limited", 6 recordDay =
+    /// DayStart(now)}, 22 lightEventRecord{1 "Halloween26Limited", 7 firstItems = the starting 1000 pumpkins} and 24
+    /// rechargeEventRecord{1 "Recharge26"}. Literal bytes, only the day varint is computed.
+    /// </summary>
+    public static string EventsExtra(ulong now, uint pumpkins = 1000)
+    {
+        const string name = "0a1248616c6c6f7765656e32364c696d69746564";                 // 1: "Halloween26Limited"
+        string day = Varint(now / 86400 * 86400);
+        string boss = name + "30" + day;
+        string light = name + (pumpkins == 0 ? "" : "38" + Varint(pumpkins));
+        const string recharge = "0a0a5265636861726765323" + "6";                         // 1: "Recharge26"
+        return "9201" + Varint((ulong)boss.Length / 2) + boss + "b201" + Varint((ulong)light.Length / 2) + light
+             + "c201" + Varint((ulong)recharge.Length / 2) + recharge;
+    }
+
+    /// <summary>A protobuf varint as lowercase hex.</summary>
+    public static string Varint(ulong v)
+    {
+        var sb = new System.Text.StringBuilder();
+        while (v >= 0x80) { sb.Append(((byte)(v | 0x80)).ToString("x2")); v >>= 7; }
+        sb.Append(((byte)v).ToString("x2"));
+        return sb.ToString();
+    }
+
     public const string UgcSeed = "4204080112004204080212004204080312004204080712004204080912004204080c1200";
 
     public const string GameMetadataPath = "assets/bin/Data/Managed/Metadata/global-metadata.dat";

@@ -28,6 +28,7 @@ public static class OnlineMigration
     public static readonly List<IOnlineSeeder> Seeders =
     [
         new Weapons.ModifierTopUpSeeder(),
+        new Events.EventDailySeeder(),
     ];
 
     /// <summary>Migrate <paramref name="a"/>; true when anything changed (the caller saves).</summary>

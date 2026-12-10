@@ -13,6 +13,10 @@ public static class OnlineHandlers
         new Equip.EquipHandlers(),
         new Badges.BadgeHandlers(),
         new Weapons.WeaponHandlers(),
+        new Benefit.BenefitHandlers(),
+        new Events.ChestHandlers(),
+        new Events.CouponHandlers(),
+        new Events.EventHandlers(),
     ];
 
     /// <summary>Avatar base-method handlers (Base::onRemoteMethodCall 301), by utype.</summary>
@@ -34,5 +38,6 @@ public static class OnlineHandlers
     /// <summary>Hooks run once per newly recorded match (CompetitionResultRequest), after the alias 42 push.</summary>
     public static readonly List<IMatchHook> MatchHooks =
     [
+        new Events.SpecialBossMatchHook(),
     ];
 }

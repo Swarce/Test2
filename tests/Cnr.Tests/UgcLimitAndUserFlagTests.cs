@@ -233,7 +233,7 @@ public sealed class UgcLimitAndUserFlagTests
         h.OperateUserFlags(acc.AccountId, 1, Flag(1, 0, 10, 5));
         var a = store.Get(acc.AccountId)!;
         Assert.Equal([(0, 10, 5L), (0, 11, 4L)], a.UserFlags.Select(f => (f.FlagType, f.Key, f.Value)).ToArray());
-        Assert.Equal("2a0c1a04080a10051a04080b1004", Hex(LoginExtraDataBuilder.Build(a, T0)));   // 10:5, not the stale 10:2
+        Assert.Equal("2a0c1a04080a10051a04080b1004" + TestData.EventsExtra(T0), Hex(LoginExtraDataBuilder.Build(a, T0)));   // 10:5, not the stale 10:2 (+ the step-3 event fields)
 
         // Same value already in the first row: the duplicate still goes (and the save changes).
         store.Mutate(acc.AccountId, x => x.UserFlags.Add(new UserFlag { FlagType = 0, Key = 10, Value = 2 }));
@@ -270,8 +270,8 @@ public sealed class UgcLimitAndUserFlagTests
         for (int k = 0; k < 56; k++) permOnly.UserFlags.Add(new UserFlag { FlagType = 0, Key = k, Value = 1 });
         permOnly.UserFlags.Add(new UserFlag { FlagType = 0, Key = 1000, Value = 7 });
         string after = Hex(LoginExtraDataBuilder.Build(a, T0));
-        Assert.Equal(Hex(LoginExtraDataBuilder.Build(permOnly, T0)), after);
-        Assert.EndsWith("1a0508e8071007", after);
+        Assert.Equal(Hex(LoginExtraDataBuilder.Build(permOnly, T0)) + TestData.EventsExtra(T0), after);   // + the step-3 event fields
+        Assert.EndsWith("1a0508e8071007", Hex(LoginExtraDataBuilder.BuildClientRecord(a, T0)));
 
         // Live rows of the current period still count: a full set of current daily rows refuses a new key.
         store.Mutate(acc.AccountId, x =>
@@ -393,8 +393,9 @@ public sealed class UgcLimitAndUserFlagTests
         using (c1)
         {
             Assert.Equal((ulong)T0, now1);                                       // alias 23 now = the store's clock
-            Assert.Empty(extra1);
-            Assert.Equal("00000000", wire1);                                     // R5-E: byte-identical to before
+            // R5-E: no clientRecord; only the always-on event fields of step 3 (a migrated account, events on).
+            Assert.Equal(TestData.EventsExtra(T0), Hex(extra1));
+            Assert.Equal(Wire(TestData.EventsExtra(T0)), wire1);
             await SendCommon(s, 1, "OperateUserFlagsRequest", Flag(1, 0, 10, 1));
             await SendCommon(s, 2, "OperateUserFlagsRequest", Flag(1, 0, 10, 2));
             await SendCommon(s, 3, "OperateUserFlagsRequest", Flag(1, 1, 11, 3));
@@ -413,8 +414,8 @@ public sealed class UgcLimitAndUserFlagTests
         using (c2)
         {
             Assert.Equal((ulong)T0, now2);
-            Assert.Equal("2a281a04080a1002220c0880b4e2d8061204080b10032a120880eed7d806120408011001120408141001", Hex(extra2));
-            Assert.StartsWith("2a000000", wire2);
+            Assert.Equal("2a281a04080a1002220c0880b4e2d8061204080b10032a120880eed7d806120408011001120408141001" + TestData.EventsExtra(T0), Hex(extra2));
+            Assert.Equal(Wire(Hex(extra2)), wire2);
             Assert.Contains("420608011202080a", Hex(datas2));
         }
 
@@ -424,7 +425,12 @@ public sealed class UgcLimitAndUserFlagTests
         using (c3)
         {
             Assert.Equal((ulong)(T0 + 7 * 86400), now3);
-            Assert.Equal("08000000" + "2a061a04080a1002", wire3);
+            Assert.Equal(Wire("2a061a04080a1002" + TestData.EventsExtra((ulong)(T0 + 7 * 86400), 1000 + 500)), wire3);
         }
     }
+
+    /// <summary>A KBE BLOB argument (uint32 little-endian length + bytes) of a hex payload.</summary>
+    private static string Wire(string hex) => ((uint)(hex.Length / 2)).ToString("x8") is var be
+        ? be[6..8] + be[4..6] + be[2..4] + be[0..2] + hex : hex;
 }
+

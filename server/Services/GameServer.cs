@@ -7,6 +7,7 @@ using Cnr.Core.Wire;
 using Cnr.Services.Account;
 using Cnr.Services.Frontend;
 using Cnr.Services.Kbe;
+using Cnr.Services.Online.Benefit;
 using Cnr.Services.Online.Common;
 using Cnr.Services.Online.Config;
 using Cnr.Services.Patch;
@@ -64,6 +65,8 @@ public sealed class GameServer : IAsyncDisposable
         Patch = new PatchService(settings.PatchDir);
         AccountHandlers.Register(Api, Accounts);
         ProfileApiHandlers.Register(Api, Accounts, _kbe, Clock);                         // profile / rank / record screens
+        BenefitApi.Register(Api, Accounts, _kbe, Online);         // benefit/* (weekly retain, codes)
+        RecallApi.Register(Api);                                   // recall/* (typed refusals)
         LoadEmbeddedEndpointTable();                                                      // base layer, shipped in the assembly
         LoadEndpointTable(Path.Combine(settings.DataDir, "content", "endpoints.json"));   // local additions/overrides
         LoadEndpointTable(Path.Combine(AppContext.BaseDirectory, "content", "endpoints.json"));

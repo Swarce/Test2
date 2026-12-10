@@ -101,13 +101,14 @@ public sealed class KbeHandshakeTests
         Assert.Equal(eid, rm.I32());
         Assert.Equal(AvatarDef.Method_onConnectInitSuccessNew, rm.U8()); // uint8 method alias 23
         rm.U64();                                  // avatarId
-        rm.U64();                                  // now
+        ulong now = rm.U64();                      // now
         // datas (AvatarData): a fresh account owns nothing, but AvatarData always carries an empty props (field 3)
         // and the default equipped loadout (field 6 = EquippedData{weaponLimitNum=8, weapons=[], skins=[]}) so the
         // client knows its unlocked weapon slots and never meets a null list. The online wave's migration adds the starting
         // coupon balance (props 34).
         Assert.Equal(TestData.MigratedProps + "320f080812001a009001019a01009a0100" + TestData.UgcSeed, Convert.ToHexString(rm.Blob()).ToLowerInvariant());
-        Assert.Empty(rm.Blob());                   // extra (empty LoginExtraData)
+        // extra (LoginExtraData): only the always-on event fields of step 3 (no flags, no other feature state).
+        Assert.Equal(TestData.EventsExtra(now), Convert.ToHexString(rm.Blob()).ToLowerInvariant());
         Assert.Equal(rm.End, rm.Pos);
     }
 
