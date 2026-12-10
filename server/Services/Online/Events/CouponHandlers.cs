@@ -17,8 +17,9 @@ namespace Cnr.Services.Online.Events;
 /// filled from the client's own AllCouponItemGroups table (event packs: pumpkins, festival / limited packs).</item>
 /// <item>PurchaseWithCouponRequest{1 productName, 2 developerInfo} -> {1 code, 2 coupons, 3 rewards}: the IAP
 /// storefronts; this server's catalog covers special offers (by developer info or product name), weapon rebuild
-/// cards and the fixed-name products of <see cref="Products"/> (growth fund, GemBoost, Social and crafting VIP, exact
-/// names from the client's call sites); anything else is InvalidProduct (logged with both strings).</item>
+/// cards and the fixed-name products of <see cref="Products"/> (growth fund, GemBoost, Social and crafting VIP, the
+/// battle credit packs; exact names from the client's call sites and tables); anything else is InvalidProduct (logged
+/// with both strings).</item>
 /// <item>RefreshSpecialOfferCollectionRequest{} -> {1 collection} (no success field; only sent when a session crosses
 /// the offer expiry).</item>
 /// </list>
@@ -146,13 +147,16 @@ public sealed class CouponHandlers : ICommonHandler
     // ---- PurchaseWithCoupon -----------------------------------------------------------------------------------------
 
     /// <summary>What a fixed-name PurchaseWithCoupon product grants.</summary>
-    public enum ProductKind { GrowthFund, Vip }
+    public enum ProductKind { GrowthFund, Vip, Currency }
 
     /// <summary>One fixed-name product: the (productName, developerInfo) pair the storefront passes to
     /// CRCouponUtil::CouponBuyItem (0x343B1C4), read from the call site cited in <paramref name="Source"/>; an empty
     /// developerInfo is what that call site passes. <paramref name="VipType"/> is a VIPType (1 UGC, 2 Social, 4
-    /// GemBoost), <paramref name="Days"/> what one purchase adds.</summary>
-    public sealed record Product(string Name, string DeveloperInfo, ProductKind Kind, uint VipType, uint Days, string Source);
+    /// GemBoost), <paramref name="Days"/> what one purchase adds. A <see cref="ProductKind.Currency"/> product grants
+    /// <paramref name="Amount"/> of PropsType <paramref name="VipType"/>. <paramref name="Price"/> is the coupon price
+    /// of the client's own table (CRCouponUtil::.cctor 0x343B6E4, the dictionary GetCouponPriceByProductName reads).</summary>
+    public sealed record Product(string Name, string DeveloperInfo, ProductKind Kind, uint VipType, uint Days, string Source,
+        int Price = PurchasePrice, uint Amount = 0);
 
     /// <summary>VIPType values (common.enum VIPType): 1 VIP_UGC (the crafting VIP: CraftVipWindow::UpdateCraftVipTime
     /// 0x4090224 asks IAPConfigManager::IsVIP(1)), 2 VIP_Social, 4 VIP_GemBoost.</summary>
@@ -161,17 +165,28 @@ public sealed class CouponHandlers : ICommonHandler
     /// PurchaseWindow::GoToGemBoostFifteenDayPack).</summary>
     public const uint GemBoostDays = 15;
 
+    /// <summary>The battle credit packs (PurchaseWindow's battle coin tab: PurchaseItem::BuyPurchaseItem 0x36783BC
+    /// passes its serialized product name with an empty developerInfo, as does QuickIAPWindow::BuyItem 0x434EAA4). Battle
+    /// credits are PropsType 37 EnergyPoint (SalesItem::RecordShow 0x3563928 labels type 37 "BattlePass_BattleCoins").
+    /// Amounts: what CRPaymentDirector::ReportMoneyFlow 0x34408A0 reports for each name (DataReport.MoneyFlow with
+    /// CurrencyTypeEnum 3 EnergyPoint): small 1000, middle 2200, big 4600; prices 300 / 600 / 1200 coupons
+    /// (CRCouponUtil::.cctor). No other "battlecredits*" name exists in the client.</summary>
+    public const uint BattleCreditsSmall = 1000, BattleCreditsMiddle = 2200, BattleCreditsBig = 4600;
+
     /// <summary>The fixed-name products: product names and developer infos are string constants at the client's call
     /// sites (small constants transcribed from client code; the RVA of each call site is given). The novice packs
     /// ("specialoffer{1,3,5,10}dollar" with "Newbie2:{1..4}") and the rookie pack ("specialoffer3dollar" with
     /// "MARKET_SPECIAL_2") are named here too but have no contents server-side: they answer InvalidProduct.</summary>
     public static readonly Product[] Products =
     [
-        new("specialoffer10dollar", "GrowthFund", ProductKind.GrowthFund, 0, 0, "GemBoostWindow::OnGrowthFundBuyBtnClick 0x4092CA4"),
-        new("specialoffer3dollar", "GemBoost", ProductKind.Vip, VipGemBoost, GemBoostDays, "GemBoostWindow::OnBuyBtnClick 0x4092B94"),
-        new("socialpack", "", ProductKind.Vip, RewardEngine.VipSocial, VipProductDays, "SocialVipWindow::OnIAPBuySocialVipBtnClick 0x40EE590"),
-        new("craftingvip7days", "", ProductKind.Vip, VipUgc, 7, "CraftVipWindow::OnCraftDaysBtnClick 0x4090570"),
-        new("craftingvip30days", "", ProductKind.Vip, VipUgc, 30, "CraftVipWindow::OnCraftMonthBtnClick 0x409063C"),
+        new("specialoffer10dollar", "GrowthFund", ProductKind.GrowthFund, 0, 0, "GemBoostWindow::OnGrowthFundBuyBtnClick 0x4092CA4", 600),
+        new("specialoffer3dollar", "GemBoost", ProductKind.Vip, VipGemBoost, GemBoostDays, "GemBoostWindow::OnBuyBtnClick 0x4092B94", 180),
+        new("socialpack", "", ProductKind.Vip, RewardEngine.VipSocial, VipProductDays, "SocialVipWindow::OnIAPBuySocialVipBtnClick 0x40EE590", 300),
+        new("craftingvip7days", "", ProductKind.Vip, VipUgc, 7, "CraftVipWindow::OnCraftDaysBtnClick 0x4090570", 180),
+        new("craftingvip30days", "", ProductKind.Vip, VipUgc, 30, "CraftVipWindow::OnCraftMonthBtnClick 0x409063C", 360),
+        new("battlecreditssmall", "", ProductKind.Currency, RewardEngine.EnergyPoint, 0, "PurchaseItem::BuyPurchaseItem 0x36783BC", 300, BattleCreditsSmall),
+        new("battlecreditsmiddle", "", ProductKind.Currency, RewardEngine.EnergyPoint, 0, "PurchaseItem::BuyPurchaseItem 0x36783BC", 600, BattleCreditsMiddle),
+        new("battlecreditsbig", "", ProductKind.Currency, RewardEngine.EnergyPoint, 0, "PurchaseItem::BuyPurchaseItem 0x36783BC", 1200, BattleCreditsBig),
     ];
 
     /// <summary>Storefronts whose developerInfo is known but whose contents the server does not have (InvalidProduct,
@@ -190,8 +205,9 @@ public sealed class CouponHandlers : ICommonHandler
     /// <summary>
     /// PurchaseWithCoupon catalog, in order: a special offer by developer info "so:&lt;kind&gt;:&lt;id&gt;" -> that
     /// pack's rewards, marked purchased for its period (a second buy is InvalidProduct); a fixed-name product of
-    /// <see cref="Products"/> (exact names from the client's call sites: growth fund -> records[32] = 1, no reward;
-    /// GemBoost / Social / crafting VIP -> that VIP's expiry extended); "WeaponRebuildCard:{type}" ->
+    /// <see cref="Products"/> at its client-table price (exact names from the client's call sites: growth fund ->
+    /// records[32] = 1, no reward; GemBoost / Social / crafting VIP -> that VIP's expiry extended; battle credit packs ->
+    /// EnergyPoint rewards); "WeaponRebuildCard:{type}" ->
     /// WeaponPropertyModifier x10 of that type; a special offer by its iapProductName. Anything else is InvalidProduct
     /// (2), logged with both strings. NoEnoughCoupons (3) when the balance is below the price.
     /// </summary>
@@ -215,6 +231,7 @@ public sealed class CouponHandlers : ICommonHandler
             return Grants.RefuseCode(kind, PurchaseInvalidProduct, $"unknown product '{product}' (developerInfo '{developerInfo}')");
 
         int code = 0, coupons = 0;
+        int price = offer == null && fixedProduct != null ? fixedProduct.Price : PurchasePrice;
         uint counter = 0;
         string what = "";
         AppliedRewards? res = null;
@@ -223,8 +240,8 @@ public sealed class CouponHandlers : ICommonHandler
             var o = a.Online;
             ulong now = ctx.UnixNow;
             if (offer != null && SpecialOffers.Purchased(o.Events, soKind, soId, Periods.DayStart(now))) { code = PurchaseInvalidProduct; return false; }
-            if (o.Props.Coupons < PurchasePrice) { code = PurchaseNoEnoughCoupons; return false; }
-            o.Props.Coupons -= PurchasePrice;
+            if (o.Props.Coupons < price) { code = PurchaseNoEnoughCoupons; return false; }
+            o.Props.Coupons -= price;
             List<Reward> rewards = [];
             if (offer != null)
             {
@@ -242,6 +259,11 @@ public sealed class CouponHandlers : ICommonHandler
                 a.Records[RecordGrowthFund] = 1;
                 what = "growth fund";
             }
+            else if (fixedProduct.Kind == ProductKind.Currency)
+            {
+                rewards = [new Reward(fixedProduct.VipType, fixedProduct.Amount)];
+                what = $"{fixedProduct.Amount} of props type {fixedProduct.VipType}";
+            }
             else
             {
                 uint t = fixedProduct.VipType;
@@ -249,19 +271,19 @@ public sealed class CouponHandlers : ICommonHandler
                 o.Benefit.Vips[t] = (uint)Math.Min(from + fixedProduct.Days * Periods.Day, uint.MaxValue);
                 what = $"VIP type {t} +{fixedProduct.Days} days";
             }
-            counter = AddRecharge(o.Events, PurchasePrice);
+            counter = AddRecharge(o.Events, (uint)price);
             res = Grants.Apply(ctx, a, rewards);
             coupons = o.Props.Coupons;
             code = 1;
             return true;
         });
         if (code == PurchaseInvalidProduct) return Grants.RefuseCode(kind, code, $"special offer {soKind}:{soId} already bought");
-        if (code == PurchaseNoEnoughCoupons) return Grants.RefuseCode(kind, code, $"price {PurchasePrice} over the balance");
+        if (code == PurchaseNoEnoughCoupons) return Grants.RefuseCode(kind, code, $"price {price} over the balance");
         if (res == null) return Grants.Refuse(kind, "no account");
         var w = CommonCodec.Ok();
         CommonCodec.WriteInt32(w, 2, coupons);
         CommonCodec.WriteRewards(w, 3, res.Granted);
-        var reply = Grants.Reply(kind, w, res, $"'{product}' = {what} for {PurchasePrice} coupons -> balance {coupons}, rewards [{string.Join(" ", res.Granted)}]");
+        var reply = Grants.Reply(kind, w, res, $"'{product}' = {what} for {price} coupons -> balance {coupons}, rewards [{string.Join(" ", res.Granted)}]");
         if (ctx.Settings.EventsAlwaysOn) reply.After.AddRange(RechargeCounterPush(counter));
         return reply;
     }

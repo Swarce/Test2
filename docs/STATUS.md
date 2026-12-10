@@ -1288,3 +1288,9 @@ the Play-Asset-Delivery runtime on (`CustomAssetPacksData.json` lists ff_late, `
 UI textures) resolved to `files/pad_pack_not_ready/...` and never loaded; logs before embNAV1 have no such line. Fix:
 `cnr-b01embONL1b-base.apk` = the embNAV1 base with both files taken from the no-PAD base (`{"Entries":[]}`, `[]`);
 catalog, nav bundle and nav marker unchanged. Expected; to be confirmed on a device.
+Coupon products (same log): `PurchaseWithCouponRequest` refused `battlecreditsmiddle` (developerInfo empty), the only
+refused product in it. The client's battle credit packs are exactly `battlecreditssmall` / `battlecreditsmiddle` /
+`battlecreditsbig` (PurchaseWindow's battle coin tab and QuickIAPWindow, both with an empty developerInfo); battle
+credits are PropsType 37 EnergyPoint. The catalog now sells them for 1000 / 2200 / 4600 EnergyPoint (the amounts the
+client's own money-flow report gives) at 300 / 600 / 1200 coupons, and every fixed-name product is charged its price
+from the client's coupon price table. Expected; to be confirmed on a device.

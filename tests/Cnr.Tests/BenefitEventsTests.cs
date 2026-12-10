@@ -336,9 +336,37 @@ public sealed class BenefitEventsTests
         Assert.Equal("0802", Hex(k.Common("PurchaseWithCouponRequest", Product("specialoffer3dollar", "Newbie2:2")).Value));
         Assert.Equal("0802", Hex(k.Common("PurchaseWithCouponRequest", Product("specialoffer3dollar", "MARKET_SPECIAL_2")).Value));
         Assert.Equal("0802", Hex(k.Common("PurchaseWithCouponRequest", Product("gems_pack_1")).Value));               // unknown
-        Assert.Equal(8u * CouponHandlers.PurchasePrice, k.Acc.Online.Events.RechargeCounter);
+        // offer 100 + 2 rebuild cards 2x100 + growth fund 600 + social 300 + crafting 180 + 360 + GemBoost 180 (client prices)
+        Assert.Equal(3u * CouponHandlers.PurchasePrice + 600 + 300 + 180 + 360 + 180, k.Acc.Online.Events.RechargeCounter);
         k.Edit(a => a.Online.Props.Coupons = 10);
         Assert.Equal("0803", Hex(k.Common("PurchaseWithCouponRequest", Product("WeaponRebuildCard:3")).Value));
+    }
+
+    [Fact]
+    public void Purchase_with_coupon_sells_the_battle_credit_packs_as_energy_points()
+    {
+        var k = CouponKit();
+        uint energy0 = k.Acc.Online.BattlePass.EnergyPoints;
+        int coupons0 = k.Acc.Online.Props.Coupons;
+        // the logged request: 'battlecreditsmiddle' with an empty developerInfo -> 2200 EnergyPoint (37) for 600 coupons
+        var r = k.Common("PurchaseWithCouponRequest", Product("battlecreditsmiddle"));
+        Assert.Equal("0801" + "10" + TestData.Varint((ulong)(coupons0 - 600)) + RewardsField(3, new Reward(37, 2200)), Hex(r.Value));
+        Assert.Equal(energy0 + 2200, k.Acc.Online.BattlePass.EnergyPoints);
+        Assert.Equal(coupons0 - 600, k.Acc.Online.Props.Coupons);
+        Assert.Equal(600u, k.Acc.Online.Events.RechargeCounter);
+        Assert.EndsWith(RewardsField(3, new Reward(37, 1000)), Hex(k.Common("PurchaseWithCouponRequest", Product("battlecreditssmall")).Value));
+        Assert.EndsWith(RewardsField(3, new Reward(37, 4600)), Hex(k.Common("PurchaseWithCouponRequest", Product("battlecreditsbig")).Value));
+        Assert.Equal(energy0 + 7800, k.Acc.Online.BattlePass.EnergyPoints);
+        Assert.Equal(coupons0 - 2100, k.Acc.Online.Props.Coupons);
+        // the family has exactly these three names; a near miss stays InvalidProduct
+        Assert.Equal("0802", Hex(k.Common("PurchaseWithCouponRequest", Product("battlecreditslarge")).Value));
+        // a balance below the pack's own price: NoEnoughCoupons, nothing granted or charged
+        k.Edit(a => a.Online.Props.Coupons = 1199);
+        Assert.Equal("0803", Hex(k.Common("PurchaseWithCouponRequest", Product("battlecreditsbig")).Value));
+        Assert.Equal(1199, k.Acc.Online.Props.Coupons);
+        Assert.Equal(energy0 + 7800, k.Acc.Online.BattlePass.EnergyPoints);
+        Assert.Equal("0801", Hex(k.Common("PurchaseWithCouponRequest", Product("battlecreditsmiddle")).Value)[..4]);
+        Assert.Equal(599, k.Acc.Online.Props.Coupons);
     }
 
     [Fact]
