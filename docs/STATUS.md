@@ -1471,3 +1471,12 @@ TTL is never cut short. (5) Only 403 / 404 S3 answers are negative-cached; timeo
 retried. (6) BatchDownloadShareFiles and BuySuit fetch official items in parallel (at most 4) under one 25 s deadline
 and return what arrived; BuySuit writes no copy after the deadline plus a 2 s grace. Synthetic tests only; no live
 call. Expected; to be confirmed on a device.
+
+**embLIVE1 build (2026-12-10)** — config split `cnr-b01embLIVE1-config.arm64_v8a.apk`, built on top of embONL1c.
+- libcnrsrv 4706251c… adds the live read-only official workshop.
+- libcnrboot 3b25eff0… adds the Java HTTPS bridge.
+- Install it with the unchanged no-PAD base `cnr-b01embONL1b-base.apk`.
+- Signer SHA-256 bfa12fc0…4928 (v1/v2/v3).
+- Tests: 961 total, 960 pass, 1 skipped, run against the local game copy (CNR_XAPK, CNR_PROTOS, CNR_FF_LATE set). Loader host self-tests pass: https_pure 261 checks, JNI glue 302 checks.
+- Every live-workshop item is expected; to be confirmed on a device. The checklist is in docs/design/workshop-live.md (items 1-18).
+- Risk GB1 is the deciding check: whether the official server accepts the guest token after the game-session socket closes (item 9).
