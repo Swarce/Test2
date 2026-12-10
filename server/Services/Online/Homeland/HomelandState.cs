@@ -24,8 +24,19 @@ public sealed class HomelandState
     /// <summary>The fish a TryFish drew and CommitFish may take (0 = none).</summary>
     public uint PendingFish { get; set; }
     public ColeeShopState Colee { get; set; } = new();
-    /// <summary>HomelandShared weapon rack (AvatarData 36): raw WeaponRackItem messages as sent by the client.</summary>
-    public List<byte[]> WeaponRackItems { get; set; } = [];
+    /// <summary>HomelandShared weapon rack (AvatarData 36), as the client last sent it.</summary>
+    public List<WeaponRackEntry> WeaponRackItems { get; set; } = [];
+    /// <summary>True once <c>props[id] = minCount</c> of the homeland_props table was stored (needs the config, so it is
+    /// done by the first homeland handler rather than the seeder; the login push shows the same values before that).</summary>
+    public bool PropsSeeded { get; set; }
+}
+
+/// <summary>WeaponRackItem{1 isCustom, 2 weaponId, 3 skinId} (common.client).</summary>
+public sealed class WeaponRackEntry
+{
+    public bool IsCustom { get; set; }
+    public uint WeaponId { get; set; }
+    public uint SkinId { get; set; }
 }
 
 public sealed class HomelandRod

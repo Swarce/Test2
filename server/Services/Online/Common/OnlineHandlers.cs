@@ -19,6 +19,7 @@ public static class OnlineHandlers
         new Events.EventHandlers(),
         new BattlePass.BattlePassHandlers(),
         new Tasks.TaskHandlers(),
+        new Homeland.HomelandHandlers(),
     ];
 
     /// <summary>Avatar base-method handlers (Base::onRemoteMethodCall 301), by utype.</summary>

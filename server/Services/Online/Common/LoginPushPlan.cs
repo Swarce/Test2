@@ -48,6 +48,7 @@ public static class LoginPushPlan
         new Events.EventVipNoticeSource(),
         new Events.RechargeConfigSource(),
         new Tasks.TaskLoginSource(),
+        new Homeland.HomelandLoginSource(),
     ];
 
     public static List<KbePush> Build(LocalAccount a, LoginContext ctx) => Build(a, ctx, Sources);

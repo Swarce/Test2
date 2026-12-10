@@ -42,6 +42,7 @@ public static class OnlineContributors
         new Weapons.WeaponContributor(),
         new Single.SingleModeContributor(),
         new BattlePass.GrowthFundContributor(),
+        new Homeland.HomelandContributor(),
     ];
 
     /// <summary>LoginExtraData contributors.</summary>

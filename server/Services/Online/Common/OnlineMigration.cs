@@ -30,6 +30,7 @@ public static class OnlineMigration
         new Weapons.ModifierTopUpSeeder(),
         new Events.EventDailySeeder(),
         new BattlePass.BattlePassSeeder(),
+        new Homeland.HomelandSeeder(),
     ];
 
     /// <summary>Migrate <paramref name="a"/>; true when anything changed (the caller saves).</summary>
