@@ -1623,3 +1623,9 @@ data copied here):
   - stale pages are served instead of empty lists.
 - Tests: 1031 total, 1030 pass, 1 skipped (real-game env vars set).
 - Expected; to be confirmed on a device: device checklist items 24-30 in docs/design/workshop-live.md.
+
+**embLIVE3 device result (2026-12-10).** Clean run.
+- The guest session was held for 825 s, with 51 ticks and 51 acks, and no 401.
+- It closed as Idle 120 s after the player left the workshop (game state 7).
+- No client NullReferenceExceptions: the 209 seen in embLIVE2 are gone.
+- Small leftovers: one official suit preview took 8 s to come back 404, and the own creator icon 10000001 was requested three times and got 404 each time.
