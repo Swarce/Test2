@@ -222,4 +222,16 @@ static inline int t3_prof_pick_hash(int32_t inst_id) {
     h ^= h >> 16;
     return T3_PROF_PATTERN[h % T3_PROF_SLOTS];
 }
+
+// H_TICK guard (stock AILogic::RandomJump, 0x322E270). Stock never reaches RandomJump: AILogic.Update gates it on
+// isOptimize (+0x81), which nothing writes; our Tier 1 word at 0x322E150 forces that gate, so it runs every frame
+// from the first Update. AILogic.Init is async: mNetPlayerController (+0x20) is stored only by InitComponnets
+// (0x322C200), after InitPlayerModel's await. In that window the jump branch (2-8% of the first roll, 0x322E370
+// ldr x0,[x19,#0x20]; cbz -> 0x322E3EC) raises NullReferenceException. Before that branch RandomJump only rolls
+// jumpFactor (+0x7C, once) and advances jumpTime (+0x78); skipping the call until the field is set just moves that
+// bookkeeping to the first initialised frame. Bots never jump in that window anyway (the jump would need +0x20).
+#define T3_AI_NPC_OFF 0x20   // AILogic.mNetPlayerController
+static inline int t3_tick_stock_ok(const void *ai) {
+    return ai && *(void *const *)((const char *)ai + T3_AI_NPC_OFF) != 0;
+}
 #endif

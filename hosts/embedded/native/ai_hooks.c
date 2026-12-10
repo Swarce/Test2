@@ -124,6 +124,7 @@ _Static_assert(sizeof(t3_navhit) == 0x24, "NavMeshHit layout");
 // object layout (cpp2il DiffableCs, confirmed in code; see the plan)
 #define UO_CACHED    0x10   // UnityEngine.Object.m_CachedPtr
 #define AI_NPC       0x20   // AILogic.mNetPlayerController
+_Static_assert(AI_NPC == T3_AI_NPC_OFF, "ai_pure.h tick guard offset");
 #define AI_NC        0x28   // AILogic.mNetworkCharacter
 #define AI_AGENT     0x38   // AILogic.mNavMeshAgent
 #define AI_STATE     0x40   // AILogic.mAIState
@@ -1233,6 +1234,17 @@ static void aw_tick(t3_bot_t *e, void *ai) {
     e->aw_due = now + t3_rand(AW_REACT_MIN, AW_REACT_MAX);
 }
 
+// Stock RandomJump only once the bot's async Init has stored mNetPlayerController (see t3_tick_stock_ok in
+// ai_pure.h): before that its jump branch throws NullReferenceException (forced per-frame call, Tier 1 0x322E150).
+static uint32_t g_st_tick_skip;
+static void tick_stock(void *ai, const void *mi) {
+    if (!t3_tick_stock_ok(ai)) {
+        if (g_st_tick_skip++ == 0) LOGI("t3: RandomJump skipped while mNetPlayerController is null (bot initialising)");
+        return;
+    }
+    o_tick(ai, mi);
+}
+
 static void h_tick(void *ai, const void *mi) {   // mi: x1 is not set by Update (0x322E160): pass through only
     g_st_tick++;
 #if T3_ENABLE_HOP
@@ -1240,11 +1252,11 @@ static void h_tick(void *ai, const void *mi) {   // mi: x1 is not set by Update 
     if (g_t3_kill) {                             // restore a lifted model once, then plain stock
         if (ai && K_AILOGIC.klass && t3_is(ai, &K_AILOGIC) && t3_alive(ai) && g_t3_main_tid == gettid())
             for (int i = 0; i < T3_MAX; i++) if (g_t3_bots[i].ai == ai && g_t3_bots[i].hop_on) hop_tick(&g_t3_bots[i], ai, 1);
-        o_tick(ai, mi); return;
+        tick_stock(ai, mi); return;
     }
 #endif
     t3_bot_t *e = t3_enter(ai, &g_busy_tick);
-    if (!e) { o_tick(ai, mi); return; }
+    if (!e) { tick_stock(ai, mi); return; }
     g_busy_tick = g_t3_frame;
     wd_sample(e, ai);
     t3_fire_restore(e, ai);                      // b2 switched off at runtime: stock burst / pause back once
@@ -1258,7 +1270,7 @@ static void h_tick(void *ai, const void *mi) {   // mi: x1 is not set by Update 
 #if T3_ENABLE_HOP
     g_jump_ai = ai;
 #endif
-    o_tick(ai, mi);                              // stock RandomJump (may tail-call PlayerJump -> h_jump)
+    tick_stock(ai, mi);                          // stock RandomJump (may tail-call PlayerJump -> h_jump)
 #if T3_ENABLE_HOP
     g_jump_ai = 0;
     if (e->ai == ai) { if (g_jump_hit) hop_start(e, ai); hop_tick(e, ai, 0); }

@@ -1294,3 +1294,12 @@ refused product in it. The client's battle credit packs are exactly `battlecredi
 credits are PropsType 37 EnergyPoint. The catalog now sells them for 1000 / 2200 / 4600 EnergyPoint (the amounts the
 client's own money-flow report gives) at 300 / 600 / 1200 coupons, and every fixed-name product is charged its price
 from the client's coupon price table. Expected; to be confirmed on a device.
+Bot NRE (same log): one `NullReferenceException at Game.PL.AILogic.RandomJump ()`, thrown from stock RandomJump's jump
+branch (lr 0x322E3F0 = the throw call after `ldr x0,[x19,#0x20]; cbz` at 0x322E370) right after a bot was spawned.
+Ours, but not the navmesh: stock never calls RandomJump (AILogic.Update gates it on isOptimize, which nothing writes);
+our Tier 1 word at 0x322E150 forces it every frame from the first Update, while mNetPlayerController (+0x20) is stored
+only when the async AILogic.Init reaches InitComponnets. A 2-8% jump roll in that window threw (once per bot at most,
+since jumpTime is advanced first). Fix in libcnrboot: H_TICK calls stock RandomJump only once +0x20 is set (logs
+`t3: RandomJump skipped while mNetPlayerController is null` once); bot behaviour is otherwise unchanged. If Tier 3 is
+off (marker) or not installed, the word patch still runs unguarded, as before. Host self-test covers the guard.
+Expected; to be confirmed on a device.

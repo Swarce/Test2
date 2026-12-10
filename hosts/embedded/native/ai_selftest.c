@@ -178,12 +178,24 @@ static void test_b3b5(void) {
     CHECK(RU_DMIN > RU_SHORT && RU_DMIN < RU_DMAX && RU_HP > RT_HP, "rush bounds");
 }
 
+static void test_tick_guard(void) {
+    // synthetic AILogic-shaped buffer: only +0x20 (mNetPlayerController) matters
+    void *obj[16]; memset(obj, 0, sizeof obj);
+    CHECK(!t3_tick_stock_ok(0), "null AILogic must not reach stock RandomJump");
+    CHECK(!t3_tick_stock_ok(obj), "unset mNetPlayerController must skip stock RandomJump");
+    obj[1] = (void *)obj; obj[3] = (void *)obj;        // +0x08 / +0x18 set, +0x20 still null
+    CHECK(!t3_tick_stock_ok(obj), "neighbouring fields must not count");
+    obj[T3_AI_NPC_OFF / sizeof(void *)] = (void *)obj;
+    CHECK(t3_tick_stock_ok(obj), "set mNetPlayerController must call stock RandomJump");
+}
+
 int main(void) {
     test_profiles();
+    test_tick_guard();
     test_angles();
     test_quaternions();
     test_b3b5();
     if (g_bad) { printf("ai self-test FAILED\n"); return 1; }
-    printf("ai self-test passed (profiles, angles, quaternions, B3/B5 helpers)\n");
+    printf("ai self-test passed (profiles, angles, quaternions, B3/B5 helpers, tick guard)\n");
     return 0;
 }
