@@ -45,6 +45,10 @@ public sealed class HomelandHandlers : ICommonHandler
         var v = new Dictionary<int, ulong>();
         foreach (var f in fields) if (f.Wire == 0) v[f.Field] = f.Varint;
         uint U(int f) => (uint)Math.Min(v.GetValueOrDefault(f), uint.MaxValue);
+        // Store the homeland_props minCount seed before any change, so a granted or bought prop adds to the seed the
+        // login push already showed (and is never folded into it).
+        if (ctx.Account is { Online.Homeland.PropsSeeded: false } && ctx.Config.HomelandProps.Count > 0)
+            ctx.Mutate(a => EnsureProps(a.Online.Homeland, ctx.Config));
 
         return kind switch
         {

@@ -168,9 +168,9 @@ public sealed class HomelandTests
     public void Baits_are_bought_with_coins_and_gem_baits_are_refused()
     {
         var k = Kit();
-        Assert.Equal("0801" + "10bc0f", Hex(k.Common("HomelandBuyFishingBaitRequest", w => { w.VarintField(1, 2); w.VarintField(2, 2); }).Value));
+        Assert.Equal("0801" + "109e0f", Hex(k.Common("HomelandBuyFishingBaitRequest", w => { w.VarintField(1, 2); w.VarintField(2, 2); }).Value));
         Assert.Equal(2u, H(k).Baits[2]);
-        Assert.Equal("10bc0f", Hex(k.Common("HomelandBuyFishingBaitRequest", w => { w.VarintField(1, 3); w.VarintField(2, 1); }).Value));
+        Assert.Equal("109e0f", Hex(k.Common("HomelandBuyFishingBaitRequest", w => { w.VarintField(1, 3); w.VarintField(2, 1); }).Value));
     }
 
     [Fact]
@@ -184,7 +184,7 @@ public sealed class HomelandTests
             w.LenField(1, [0x08, 0x09, 0x10, 0x01]);
         });
         // isSuccess, rewards {60 x52} {65 x20}.
-        Assert.Equal("0801" + "120a" + "0a04083c1034" + "0a0408411014", Hex(r.Value));
+        Assert.Equal("0801" + "120c" + "0a04083c1034" + "0a0408411014", Hex(r.Value));
         Assert.Equal(2052u, H(k).Coins);
         Assert.Equal(20u, H(k).Crystals);
         Assert.Equal(1u, H(k).Fishes[4]);
@@ -233,25 +233,30 @@ public sealed class HomelandTests
         Assert.StartsWith("0801" + "10e807" + "1a", Hex(r.Value));
         Assert.Single(RewardList.Decode(OnlineKit.Field(r.Value, 3)));
         // Ten needs 10000.
-        Assert.Equal("0803" + Hex(OnlineKit.Field(r.Value, 2) is var c ? [0x10, .. c] : []), Hex(k.Common("PrayHomelandRequest", w => w.VarintField(1, 3)).Value)[..4] + "");
+        var coins = new ProtoWriter();
+        coins.VarintField(2, H(k).Coins);
+        Assert.True(H(k).Coins < 10_000);
+        Assert.Equal("0803" + Hex(coins.ToArray()), Hex(k.Common("PrayHomelandRequest", w => w.VarintField(1, 3)).Value));
+        // An unknown prayer type: VersionTooOld (2).
+        Assert.StartsWith("0802", Hex(k.Common("PrayHomelandRequest", w => w.VarintField(1, 1)).Value));
     }
 
     [Fact]
     public void Gifts_collection_and_guide_are_claimed_once()
     {
         var k = Kit();
-        Assert.Equal("0801" + "1206" + "0a04083c10c801", Hex(k.Common("GetHomelandFreeGiftRequest").Value));
+        Assert.Equal("0801" + "1207" + "0a05083c10c801", Hex(k.Common("GetHomelandFreeGiftRequest").Value));
         Assert.Empty(k.Common("GetHomelandFreeGiftRequest").Value);
         Assert.Equal(1, k.Acc.Online.Daily.Values[DailyKeys.HomelandFreeGift]);
         k.Time.Now = k.Time.Now.AddDays(1);
         Assert.NotEmpty(k.Common("GetHomelandFreeGiftRequest").Value);
 
         Assert.Empty(k.Common("ReceiveHomelandRewardsRequest", w => w.VarintField(1, 100)).Value);
-        Assert.Equal("0801" + "1206" + "0a04083c10f403", Hex(k.Common("ReceiveHomelandRewardsRequest", w => w.VarintField(1, 50)).Value));
-        Assert.Equal("0801" + "1206" + "0a04083c10e807", Hex(k.Common("ReceiveHomelandRewardsRequest", w => w.VarintField(1, 100)).Value));
+        Assert.Equal("0801" + "1207" + "0a05083c10f403", Hex(k.Common("ReceiveHomelandRewardsRequest", w => w.VarintField(1, 50)).Value));
+        Assert.Equal("0801" + "1207" + "0a05083c10e807", Hex(k.Common("ReceiveHomelandRewardsRequest", w => w.VarintField(1, 100)).Value));
         Assert.Equal(100u, k.Acc.Records[16]);
 
-        Assert.Equal("0801" + "120e" + "0a04083c10e807" + "0a060843101418" + "01", Hex(k.Common("CompleteHomelandGuideRequest").Value));
+        Assert.Equal("0801" + "120f" + "0a05083c10e807" + "0a060843101418" + "01", Hex(k.Common("CompleteHomelandGuideRequest").Value));
         Assert.Empty(k.Common("CompleteHomelandGuideRequest").Value);
         Assert.Equal(1u, k.Acc.Records[17]);
     }
@@ -270,7 +275,7 @@ public sealed class HomelandTests
     public void Colee_gifts_draws_hire_and_auto_fish()
     {
         var k = Kit();
-        Assert.Equal("0801" + "1206" + "0a060843103218" + "03", Hex(k.Common("ColeeShopReceiveWelcomeGiftRequest").Value)[..20] + "03");
+        Assert.Equal("0801" + "1208" + "0a060843103218" + "03", Hex(k.Common("ColeeShopReceiveWelcomeGiftRequest").Value));
         Assert.Empty(k.Common("ColeeShopReceiveWelcomeGiftRequest").Value);
         Assert.Equal(50u, H(k).Baits[3]);
         var free = k.Common("ColeeShopReceiveFreeGiftRequest");
@@ -298,8 +303,23 @@ public sealed class HomelandTests
 
         // Auto fish: 3 per whole day since the epoch day (Monday -> Tuesday = 1 day).
         var auto = k.Common("ColeeShopAutoFishRequest");
-        Assert.Equal("0801" + "1206" + "0a0608441003181" + "2" + "18" + Varint(Epoch + 86400), Hex(auto.Value));
+        Assert.Equal("0801" + "1208" + "0a0608441003181" + "2" + "18" + Varint(Epoch + 86400), Hex(auto.Value));
         Assert.Empty(k.Common("ColeeShopAutoFishRequest").Value);
+    }
+
+    [Fact]
+    public void A_granted_prop_adds_to_the_min_count_seed()
+    {
+        var k = Kit();
+        k.Config.Preload<IReadOnlyDictionary<uint, HomelandPropRow>>("homeland_props", new Dictionary<uint, HomelandPropRow>
+        {
+            [3030] = new(3030, 2, 300),
+        });
+        k.Edit(a => a.Online.Homeland.Crystals = 1000);
+        Assert.StartsWith("0801", Hex(k.Common("HomelandExchangeItemRequest", w => { w.VarintField(1, 6); w.VarintField(2, 1); }).Value));
+        Assert.True(H(k).PropsSeeded);
+        Assert.Equal(3u, H(k).Props[3030]);
+        Assert.Equal(3u, HomelandCodec.EffectiveProps(H(k), k.Config)[3030]);
     }
 
     [Fact]
