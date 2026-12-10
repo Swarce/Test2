@@ -198,6 +198,8 @@ public sealed class AvatarProfileHandlers(AccountStore store)
             case AvatarDef.Req.SendMessage:
             {
                 // Only type 3 (private chat) is acted on by the client (a local echo); the rest are ignored there.
+                // In the server the online registry answers utype 8 first (Online/Social/ChatMethod: type 3 echo +
+                // chat log + bot replies, type 4 guild chat notify); this case runs only with custom registries.
                 int type = r.I32();
                 ulong target = r.U64();
                 string msg = KbeMsg.ClampUtf8(r.Unicode(), AvatarProfileCodec.MessageMaxBytes);

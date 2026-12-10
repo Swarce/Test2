@@ -1,5 +1,6 @@
 using Cnr.Services.Account;
 using Cnr.Services.Kbe;
+using Cnr.Services.Online.Guild;
 
 namespace Cnr.Services.Profile;
 
@@ -238,18 +239,36 @@ public static class ProfileApiCodec
     /// GetAvatarsAllDataResponse{avatars=1 map&lt;uint64, AvatarAllData{info=1, data=2 AvatarData}&gt;} with one entry
     /// for the player, or none. info is mandatory (the profile dereferences it unguarded); data is optional but sent.
     /// </summary>
-    public static byte[] AvatarsAllDataResponse(LocalAccount? a, byte[] avatarData)
+    public static byte[] AvatarsAllDataResponse(LocalAccount? a, byte[] avatarData, GuildState? guild = null)
     {
         var w = new ProtoWriter();
         if (a == null) return w.ToArray();
-        var all = new ProtoWriter();
-        all.LenField(1, AvatarInfo(a));
-        all.LenField(2, avatarData);
-        var e = new ProtoWriter();
-        e.VarintField(1, a.AvatarId);
-        e.LenField(2, all.ToArray());
-        w.LenField(1, e.ToArray());
+        w.LenField(1, AllDataEntry(a.AvatarId, AvatarInfo(a), avatarData, guild));
         return w.ToArray();
+    }
+
+    /// <summary>A bot's AvatarData: only an empty EquippedData (field 6), which the profile needs present.</summary>
+    public static readonly byte[] BotAvatarData = [0x32, 0x00];
+
+    /// <summary>One avatars map entry {1 id, 2 AvatarAllData{1 info, 2 data, 3 guildId, 4 guildName, 5 guildLevel,
+    /// 6 guildIconId, 7 guildIconMd5}} (guild fields only for a guild member).</summary>
+    public static byte[] AllDataEntry(ulong id, byte[] info, byte[] avatarData, GuildState? guild)
+    {
+        var all = new ProtoWriter();
+        all.LenField(1, info);
+        all.LenField(2, avatarData);
+        if (guild != null)
+        {
+            all.OptVarint(3, guild.GuildId);
+            all.OptString(4, guild.Name);
+            all.OptInt32(5, guild.Level);
+            all.OptInt32(6, guild.IconId);
+            all.OptString(7, guild.Icon);
+        }
+        var e = new ProtoWriter();
+        e.VarintField(1, id);
+        e.LenField(2, all.ToArray());
+        return e.ToArray();
     }
 
     /// <summary>GetAvatarsShareDataResponse{avatars=1 rep AvatarShareData{info=1, state=2 AvatarState{state=1 Idle}}}.</summary>

@@ -2,6 +2,9 @@ using Cnr.Core;
 using Cnr.Services.Account;
 using Cnr.Services.Frontend;
 using Cnr.Services.Kbe;
+using Cnr.Services.Online.Common;
+using Cnr.Services.Online.Guild;
+using Cnr.Services.Online.Social;
 
 namespace Cnr.Services.Profile;
 
@@ -10,8 +13,9 @@ namespace Cnr.Services.Profile;
 /// and 5). Every answer is built from the local account (<see cref="AccountStore.ForApi"/>) and its match history by
 /// <see cref="ProfileApiCodec"/>; only the player's own avatar id is ever answered, other ids get no entry (the
 /// client then shows nothing, which is safe). A malformed request body is logged and answered as if it named no
-/// id. Every handled call logs one line "&lt;- Name(args) -&gt; result". Expected client behaviour is from its
-/// disassembly; to be confirmed on a device.
+/// id. Every handled call logs one line "&lt;- Name(args) -&gt; result". The online wave adds the roster bots (friends,
+/// guild members) to GetAvatarsShareData / GetAvatarsAllData and the guild fields to the player's entry. Expected client
+/// behaviour is from its disassembly; to be confirmed on a device.
 /// </summary>
 public sealed class ProfileApiHandlers
 {
@@ -93,12 +97,42 @@ public sealed class ProfileApiHandlers
         return sent ? "stored + 511{10} pushed" : "stored (not in the world; next login carries it)";
     }
 
-    /// <summary>SetGuildIconRequest{guildId=1, iconId=2} -&gt; success (there is no guild offline; nothing stored).</summary>
+    /// <summary>
+    /// SetGuildIconRequest{guildId=1, iconId=2} -&gt; success. When it names the player's guild (sent right after a
+    /// guild is created, or from the guild settings) the icon id is stored (GUILD_INFOS.iconId at the next login) and
+    /// alias 79 guildIconChanged{iconId, iconMD5} is pushed (the client changes its GuildData only through notifies).
+    /// </summary>
     public ApiResult SetGuildIcon(ApiCall c)
     {
         var req = Fields.Parse(c, out _);
-        Log.Info("api", $"<- SetGuildIcon(guildId={req.Varint(1)}, iconId={(int)req.Varint(2)}) -> isSuccess=true (no guild offline)");
+        ulong guildId = req.Varint(1);
+        int iconId = (int)req.Varint(2);
+        var a = _store.ForApi(c.Token);
+        string result = "isSuccess=true (not the player's guild; nothing stored)";
+        byte[]? notify = null;
+        if (a != null)
+            _store.MutateIf(a.AccountId, x =>
+            {
+                var g = x.Online.Guild;
+                if (g == null || g.GuildId != guildId || !GuildRules.CanManage(x)) return false;
+                g.IconId = iconId;
+                notify = GuildCodec.IconChanged(g);
+                return true;
+            });
+        if (notify != null) result = "isSuccess=true, stored" + PushOnline(a!.AccountId, GuildCodec.Pushes(notify));
+        Log.Info("api", $"<- SetGuildIcon(guildId={guildId}, iconId={iconId}) -> {result}");
         return ApiResult.Ok(ProfileApiCodec.UgcPkg + "SetGuildIconResponse", ProfileApiCodec.SetIconResponse());
+    }
+
+    /// <summary>Online-wave pushes (alias 79) on the live connection, waiting up to <see cref="PushTimeout"/>.</summary>
+    private string PushOnline(ulong accountId, List<KbePush> pushes)
+    {
+        if (_sessions == null) return " (next login carries it)";
+        var t = OnlinePush.TrySend(_sessions, accountId, pushes);
+        bool sent;
+        try { sent = t.Wait(PushTimeout) && t.Result; }
+        catch (AggregateException) { sent = false; }
+        return sent ? $" + {pushes.Count} push(es)" : " (not in the world; next login carries it)";
     }
 
     // ---- rank -----------------------------------------------------------------------------------------------
@@ -208,23 +242,43 @@ public sealed class ProfileApiHandlers
         return a != null && ids.Contains(a.AvatarId) ? a : null;
     }
 
-    /// <summary>GetAvatarsAllDataRequest{avatarIds=1}: one full entry (info + the login AvatarData) for the player.</summary>
+    /// <summary>GetAvatarsAllDataRequest{avatarIds=1}: one full entry (info + the login AvatarData) for the player,
+    /// with the guild fields 3..7 while in a guild, and {info, data{6 equippeds}} for each named bot (the online wave's
+    /// friends and guild members) with its guild.</summary>
     public ApiResult GetAvatarsAllData(ApiCall c)
     {
         var ids = Fields.Parse(c, out _).Ids(1);
         var a = Own(c, ids);
         var data = a != null ? AvatarDataBuilder.Build(a) : [];
-        Log.Info("api", $"<- GetAvatarsAllData(ids={ids.Count}) -> {(a != null ? "1 entry (own)" : "no entry")}");
-        return ApiResult.Ok(ProfileApiCodec.SocialPkg + "GetAvatarsAllDataResponse", ProfileApiCodec.AvatarsAllDataResponse(a, data));
+        var bytes = ProfileApiCodec.AvatarsAllDataResponse(a, data, a != null ? SocialApi.GuildOf(a, a.AvatarId) : null);
+        var viewer = a ?? _store.ForApi(c.Token);
+        int bots = 0;
+        if (viewer != null)
+        {
+            ulong now = Periods.Unix(_clock.Now);
+            var w = new ProtoWriter();
+            foreach (var id in ids.Distinct())
+                if (BotRoster.Get(id) is { } b) { w.LenField(1, ProfileApiCodec.AllDataEntry(id, SocialCodec.BotInfo(b, now), ProfileApiCodec.BotAvatarData, SocialApi.GuildOf(viewer, id))); bots++; }
+            bytes = [.. bytes, .. w.ToArray()];
+        }
+        Log.Info("api", $"<- GetAvatarsAllData(ids={ids.Count}) -> {(a != null ? "1 entry (own)" : "no own entry")}{(bots > 0 ? $", {bots} bot(s)" : "")}");
+        return ApiResult.Ok(ProfileApiCodec.SocialPkg + "GetAvatarsAllDataResponse", bytes);
     }
 
-    /// <summary>GetAvatarsShareDataRequest{avatarIds=1, needState=2}: {info, state Idle} for the player.</summary>
+    /// <summary>GetAvatarsShareDataRequest{avatarIds=1, needState=2}: {info, state Idle} for the player and for each named
+    /// bot (friends, guild members), in request order.</summary>
     public ApiResult GetAvatarsShareData(ApiCall c)
     {
         var ids = Fields.Parse(c, out _).Ids(1);
         var a = Own(c, ids);
-        Log.Info("api", $"<- GetAvatarsShareData(ids={ids.Count}) -> {(a != null ? "1 entry (own, Idle)" : "no entry")}");
-        return ApiResult.Ok(ProfileApiCodec.SocialPkg + "GetAvatarsShareDataResponse", ProfileApiCodec.AvatarsShareDataResponse(a));
+        var bytes = ProfileApiCodec.AvatarsShareDataResponse(a);
+        ulong now = Periods.Unix(_clock.Now);
+        var w = new ProtoWriter();
+        int bots = 0;
+        foreach (var id in ids.Distinct())
+            if (BotRoster.Get(id) is { } b) { w.LenField(1, SocialCodec.BotShare(b, now)); bots++; }
+        Log.Info("api", $"<- GetAvatarsShareData(ids={ids.Count}) -> {(a != null ? "1 entry (own, Idle)" : "no own entry")}{(bots > 0 ? $", {bots} bot(s)" : "")}");
+        return ApiResult.Ok(ProfileApiCodec.SocialPkg + "GetAvatarsShareDataResponse", [.. bytes, .. w.ToArray()]);
     }
 
     // ---- battle-statistic -----------------------------------------------------------------------------------
