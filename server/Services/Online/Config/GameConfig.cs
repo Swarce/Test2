@@ -134,7 +134,8 @@ public sealed class GameConfig
                     if (bytes == null) Log.Warn("config", $"{asset}: not found in the game config; using the fallback");
                     else value = decode(bytes) ?? empty;
                 }
-                catch (Exception e) when (e is FormatException or IOException or InvalidDataException or ArgumentException or IndexOutOfRangeException or OverflowException)
+                catch (Exception e) when (e is FormatException or IOException or InvalidDataException or ArgumentException or IndexOutOfRangeException
+                    or OverflowException or UnauthorizedAccessException or NotSupportedException)
                 {
                     Log.Warn("config", $"{asset}: cannot be decoded ({e.Message}); using the fallback");
                 }
