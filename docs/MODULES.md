@@ -106,6 +106,19 @@ expected behaviour, to be confirmed on a device.
   answers (`Profile/ProfileApiHandlers`) cover bot ids and the guild fields. INFERRED values (starter amounts, fish
   quality weights, the prayer pool, guild upgrade spending its funds, the canned replies, NPC guild contents) are named
   in `Homeland/HomelandTables.cs`, `Guild/GuildRules.cs`, `Social/ChatMethod.cs` and `Mail/MailBox.cs`.
+- **UGC and bytes-storage** (step 6; expected, to be confirmed on a device): `Online/Ugc`. The index (file rows with
+  their property blobs, shares, room snapshots, follows, votes, bytes-storage details) is `UgcIndexRef` in the account
+  JSON; the content bytes are blobs on disk in `UgcStore` (`<SaveDir>/ugc/<avatarId>/...`, `<SaveDir>/storage/...`;
+  validated path components, atomic writes, 64 MiB cap). `UgcApi` answers `/api ugc/*` (AddUserFile / CopyShareFile /
+  CopyShadowFile always carry the file, so the client wrapper no longer throws; a local gallery of the player's own
+  shares; instant review pass; own rows on the ranks; election and reviewer kinds "not in an election" / "not a
+  checker"), `BytesStorageApi` answers `/api bytes-storage/*` (palette and homeland layout; a success always has its
+  detail), `UgcGetRouter` serves the S3 and STORAGE GETs in `GameServer` before the fallback (404 when absent, never
+  500). AvatarData 8 carries nextId and the per-type property maps; KBE 66/67/68/70 mirror the property the client now
+  holds (72 is not mirrored: the field depends on the weapon-effect config); custom icons use negative ids with
+  AvatarInfo.iconMD5. MD5 and SHA-1 are managed code (`UgcHash`), because the OpenSSL shim is absent in the game
+  process. INFERRED: the GetBattleSeasonMapStatus week flag, the share counter keys, the homeland content file name,
+  the summary GET formats and the cap for types without a slot limit (`UgcRules`).
 - **Client-baked tables** (battle-pass tiers, newbie, weekly retain, basic chest, COCGacha) are git-ignored `*.g.cs`
   partials next to `Config/Baked/BakedTables.cs`, written by `tools/gen_baked_tables.py` from the research extractors'
   output when `CNR_BAKED` is set for `scripts/build.sh`; absent, the tables are empty and the features fall back.
