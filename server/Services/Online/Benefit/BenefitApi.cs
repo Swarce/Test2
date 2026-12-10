@@ -139,7 +139,9 @@ public sealed class BenefitApi
             {
                 var b = a.Online.Benefit;
                 var (week, start) = RetainWeek(b, now);
-                uint today = (uint)Math.Min(6, (Periods.DayStart(now) - start) / Periods.Day);
+                // A device clock set before the retain start must not wrap the ulong subtraction (all 7 days claimable).
+                ulong ds = Periods.DayStart(now);
+                uint today = ds > start ? (uint)Math.Min(6UL, (ds - start) / Periods.Day) : 0;
                 uint mask = b.RetainReceived.GetValueOrDefault(week);
                 if (week >= RetainWeeks) { why = $"retain finished (week {week})"; return false; }
                 if (day > today) { why = $"day {day} is ahead of today ({today})"; return false; }
@@ -158,7 +160,7 @@ public sealed class BenefitApi
         {
             w.VarintField(5, 1);
             CommonCodec.WriteRewards(w, 6, res.Granted);
-            Send(acc!.AccountId, res.After);
+            Send(acc!.AccountId, res.Before.Concat(res.After).ToList());
             Log.Info("api", $"<- benefit/ReceiveWeeklyRetainRewards(day={day}, byAds={byAds}) -> isSuccess, rewards [{string.Join(" ", res.Granted)}]");
         }
         else Log.Info("api", $"<- benefit/ReceiveWeeklyRetainRewards(day={day}, byAds={byAds}) -> isSuccess=false ({why})");
@@ -196,7 +198,7 @@ public sealed class BenefitApi
         if (res != null)
         {
             CommonCodec.WriteRewards(w, 2, res.Granted);
-            Send(acc!.AccountId, res.After);
+            Send(acc!.AccountId, res.Before.Concat(res.After).ToList());
         }
         Log.Info("api", $"<- benefit/ReceiveRedemptionCodeRewards(code={code.Length} chars) -> errorCode {result}");
         return ApiResult.Ok(Pkg + "ReceiveRedemptionCodeRewardsResponse", w.ToArray());

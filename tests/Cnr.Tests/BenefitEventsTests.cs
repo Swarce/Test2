@@ -603,6 +603,54 @@ public sealed class BenefitEventsTests
         Assert.Equal(5u, k.Acc.WeaponGradeCores.GetValueOrDefault(4u));
     }
 
+    /// <summary>Records the frames an /api handler pushes (sent from a background task).</summary>
+    private sealed class RecordingSessions : IKbeSessions
+    {
+        public readonly System.Collections.Concurrent.ConcurrentQueue<byte[]> Sent = new();
+        public Task<bool> TrySend(ulong accountId, ushort msgId, byte[] payload) { Sent.Enqueue(payload); return Task.FromResult(true); }
+
+        public List<string> WaitFor(int count)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (Sent.Count < count && DateTime.UtcNow < deadline) Thread.Sleep(10);
+            return Sent.Select(Hex).ToList();
+        }
+    }
+
+    private static string Frame(KbePush p) => Hex(KbeMsg.RemoteMethodCall(KbeListener.AvatarEid, AvatarDef.UseMethodAlias, p.Alias, p.Args));
+
+    [Fact]
+    public void Redemption_code_rod_reaches_the_client_in_session_through_the_before_push()
+    {
+        var k = new OnlineKit();
+        k.Settings = new OnlineSettings { RedemptionCodes = new() { ["RODCODE"] = "66,1,7" } };
+        var push = new RecordingSessions();
+        var api = new BenefitApi(k.Store, push, new OnlineServices(k.Config, k.Settings, CommonRegistry.Default(),
+            new KbeMethodRegistry(OnlineHandlers.KbeMethods), OnlineHandlers.MatchHooks));
+        var r = api.ReceiveRedemptionCode(Call("ReceiveRedemptionCodeRewards", w => { w.VarintField(1, 1); w.LenField(2, "RODCODE"u8.ToArray()); }));
+        Assert.StartsWith("0801", Hex(r.Response));
+        var rod = Assert.Single(k.Acc.Online.Homeland.Rods, x => x.Value.RodId == 7);
+        // The AddFishingRodsNotice CommonNotify (the engine's Before list) is the only in-session path for rods.
+        var expected = new ServerNotifyBuilder().Common("AddFishingRodsNotice", CommonCodec.Homeland("AddFishingRodsNotice"),
+            RewardEngine.AddFishingRodsNotice(7, rod.Value.Persistance, [rod.Key])).Pushes();
+        var sent = push.WaitFor(expected.Count);
+        Assert.Equal(expected.Select(Frame).ToList(), sent.Take(expected.Count).ToList());
+    }
+
+    [Fact]
+    public void Weekly_retain_with_the_clock_before_the_retain_start_allows_only_day_0()
+    {
+        var (api, k) = Api();
+        api.GetWeeklyRetain(Call("GetWeeklyRetain"));                    // migration: RetainStart = Day0
+        Assert.Equal(Day0, k.Acc.Online.Benefit.RetainStart);
+        k.Time.Now = k.Time.Now.AddDays(-1);                              // the device clock moved back a day
+        for (uint day = 1; day <= 6; day++)
+            Assert.DoesNotContain("2801", Hex(api.ReceiveWeeklyRetainRewards(Call("ReceiveWeeklyRetainRewards", w => w.VarintField(1, day))).Response));
+        Assert.Equal(0u, k.Acc.Online.Benefit.RetainReceived.GetValueOrDefault(0u));
+        Assert.Contains("2801", Hex(api.ReceiveWeeklyRetainRewards(Call("ReceiveWeeklyRetainRewards")).Response));
+        Assert.Equal(1u, k.Acc.Online.Benefit.RetainReceived[0]);
+    }
+
     [Fact]
     public void Video_record_round_trips_and_teams_are_unavailable()
     {

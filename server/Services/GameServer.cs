@@ -69,7 +69,7 @@ public sealed class GameServer : IAsyncDisposable
         _kbe = new KbeListener(Accounts, Online);
         Patch = new PatchService(settings.PatchDir);
         AccountHandlers.Register(Api, Accounts);
-        ProfileApiHandlers.Register(Api, Accounts, _kbe, Clock);                         // profile / rank / record screens
+        ProfileApiHandlers.Register(Api, Accounts, _kbe, Clock, Online);                 // profile / rank / record screens
         BenefitApi.Register(Api, Accounts, _kbe, Online);         // benefit/* (weekly retain, codes)
         RecallApi.Register(Api);                                   // recall/* (typed refusals)
         BattlePassApi.Register(Api, Accounts, _kbe, Online);      // battle-pass/* (season, tiers, extra gifts)

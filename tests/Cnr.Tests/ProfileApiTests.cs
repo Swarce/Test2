@@ -376,6 +376,25 @@ public sealed class ProfileApiTests
     }
 
     [Fact]
+    public void Avatars_all_data_builds_the_own_entry_with_the_login_context()
+    {
+        var clock = new FixedClock(Gen);
+        var store = new AccountStore(TestData.TempDir(), clock);
+        var acc = store.ForWorld("tester");
+        // A runtime config with a spray table: the ownership seed must reach the profile entry as it reaches the login.
+        var cfg = new Cnr.Services.Online.Config.GameConfig(null);
+        cfg.Preload<IReadOnlyList<Cnr.Services.Online.Config.IdRow>>("AllSprayProps",
+            new List<Cnr.Services.Online.Config.IdRow> { new(1, true), new(2, false), new(3, false) });
+        var online = Cnr.Services.Online.Common.OnlineServices.Create(cfg);
+        var h = new ProfileApiHandlers(store, null, clock, online);
+        var res = h.GetAvatarsAllData(Call("social", "GetAvatarsAllData", Msg(w => w.LenField(1, [0x81, 0xad, 0xe2, 0x04]))));
+        var a = store.Get(acc.AccountId)!;
+        var login = AvatarDataBuilder.Build(a, online.LoginContext((ulong)Gen));
+        Assert.Equal(Hex(ProfileApiCodec.AvatarsAllDataResponse(a, login)), Hex(res.Response));
+        Assert.NotEqual(Hex(ProfileApiCodec.AvatarsAllDataResponse(a, AvatarDataBuilder.Build(a))), Hex(res.Response));
+    }
+
+    [Fact]
     public void Avatars_all_data_answers_the_player_only_with_info_and_data()
     {
         var (_, _, h, _, _) = Setup();

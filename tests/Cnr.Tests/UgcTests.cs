@@ -466,6 +466,19 @@ public sealed class UgcTests
     }
 
     [Fact]
+    public void Bytes_storage_refuses_new_keys_past_the_key_cap()
+    {
+        var e = new Env();
+        ApiCall Create(string key) => Bs("CreateContent", w => { w.LenField(1, Encoding.ASCII.GetBytes(key)); w.LenField(2, [1, 2]); });
+        for (int i = 0; i < BytesStorageApi.MaxKeys; i++)
+            Assert.StartsWith("0801", Hex(Ok(e.Storage.CreateContent(Create($"key{i}")), "CreateContentResponse")));
+        // A new key past the cap: OutOfLimit (4), nothing stored; an existing key still takes contents.
+        Assert.Equal("0804", Hex(Ok(e.Storage.CreateContent(Create("onemore")), "CreateContentResponse")));
+        Assert.Equal(BytesStorageApi.MaxKeys, e.K.Acc.Online.Ugc.Keys.Count);
+        Assert.StartsWith("0801", Hex(Ok(e.Storage.CreateContent(Create("key0")), "CreateContentResponse")));
+    }
+
+    [Fact]
     public void Homeland_layout_files_round_trip_through_Put_and_the_STORAGE_GETs()
     {
         var e = new Env();

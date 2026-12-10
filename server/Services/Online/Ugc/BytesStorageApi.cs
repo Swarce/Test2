@@ -26,6 +26,9 @@ public sealed class BytesStorageApi
     public const int CheckPassed = 2;
     /// <summary>Bounds: contents per key, path contents per account, key and path lengths.</summary>
     public const int MaxPerKey = 500, MaxPaths = 500, MaxKeyLength = 64, MaxPathLength = 512;
+    /// <summary>Most distinct keys per account (the client uses a couple, e.g. the palette): a client cycling keys must not
+    /// grow the save file and the storage tree without bound.</summary>
+    public const int MaxKeys = 8;
 
     private readonly AccountStore _store;
     private readonly OnlineServices _online;
@@ -68,16 +71,22 @@ public sealed class BytesStorageApi
         ulong now = Now;
         uint index = 0;
         UgcBlobMeta? meta = null;
+        bool tooManyKeys = false;
         Ctx(acc.AccountId).Mutate(a =>
         {
             var keys = a.Online.Ugc.Keys;
-            if (!keys.TryGetValue(key, out var ks)) keys[key] = ks = new UgcKeyedStore();
+            if (!keys.TryGetValue(key, out var ks))
+            {
+                if (keys.Count >= MaxKeys) { tooManyKeys = true; return false; }
+                keys[key] = ks = new UgcKeyedStore();
+            }
             if (ks.Details.Count >= MaxPerKey) return false;
             index = ++ks.Counter;
             ks.Details[index] = meta = Meta(content, now, now);
             return true;
         });
-        if (meta == null) return Code(c, "CreateContentResponse", OutOfLimit, $"key '{key}' holds {MaxPerKey} contents");
+        if (meta == null) return Code(c, "CreateContentResponse", OutOfLimit,
+            tooManyKeys ? $"too many keys ({MaxKeys} stored), new key '{key}' refused" : $"key '{key}' holds {MaxPerKey} contents");
         _blobs.Write(UgcStore.KeyedPath(acc.AvatarId, key, index), content);
         return Detail(c, "CreateContentResponse", index, meta, $"'{key}' #{index} created, {content.Length} B");
     }

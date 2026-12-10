@@ -25,12 +25,15 @@ public static class SingleModeRules
         => s.Record = new SingleModeRecordState { Level = StartLevel, Difficulty = difficulty, RespawnLimit = StartRespawns };
 
     /// <summary>Apply one action; <paramref name="takePoints"/> grants up to n points under the daily cap and returns
-    /// the points granted.</summary>
-    public static void Apply(SingleModeState s, int action, int value, Func<int, int> takePoints)
+    /// the points granted. Returns true when a stored field moved (the caller saves only then): false for PickCoin,
+    /// unknown actions, any action without a record (GameOver clearing an existing record is a change) and kills
+    /// that grant nothing.</summary>
+    public static bool Apply(SingleModeState s, int action, int value, Func<int, int> takePoints)
     {
         var r = s.Record;
-        if (action == GameOver) { s.Record = null; return; }
-        if (r == null) return;
+        if (action == GameOver) { s.Record = null; return r != null; }
+        if (r == null) return false;
+        var before = Fields(s, r);
         switch (action)
         {
             case BuyBloodPak or PickBloodPak: r.BloodPakNum++; break;
@@ -61,7 +64,11 @@ public static class SingleModeRules
                 break;
             }
         }
+        return Fields(s, r) != before;
     }
+
+    private static (int, int, int, int, int, int, int, int, int, int) Fields(SingleModeState s, SingleModeRecordState r)
+        => (r.Level, r.Difficulty, r.Point, r.RespawnLimit, r.BloodPakNum, r.BulletPakNum, r.Exp, s.TotalPoint, s.PassDifficulty, s.HighestScore);
 
     private static int Sat(int a, int b) => (int)Math.Clamp((long)a + b, int.MinValue, int.MaxValue);
 }
@@ -99,8 +106,8 @@ public sealed class SingleModeActionMethod : IKbeMethodHandler
         ctx.Mutate(a =>
         {
             var o = a.Online;
-            SingleModeRules.Apply(o.Single, action, value, want => o.Daily.TakeUpTo(DailyKeys.SinglePoints, want, cap, ctx.UnixNow));
-            return true;
+            // Saved only when a field moved (no-op actions would rewrite and rotate the save file for nothing).
+            return SingleModeRules.Apply(o.Single, action, value, want => o.Daily.TakeUpTo(DailyKeys.SinglePoints, want, cap, ctx.UnixNow));
         });
         var w = new KbeWriter(); w.I32(AvatarDef.SuccessCode); w.I32(action); w.I32(value);
         return new KbeMethodResult($"notifySingleModeAction(action={action}, value={value}) -> onSingleModeActionResult(200)",

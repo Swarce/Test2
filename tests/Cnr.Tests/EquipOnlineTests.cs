@@ -399,6 +399,24 @@ public sealed class EquipOnlineTests
     }
 
     [Fact]
+    public void Single_mode_rules_report_a_change_only_when_a_field_moved()
+    {
+        var s = new SingleModeState();
+        int Take(int want) => want;
+        Assert.False(SingleModeRules.Apply(s, SingleModeRules.KillEnemy, 4, Take));          // no record
+        Assert.False(SingleModeRules.Apply(s, SingleModeRules.GameOver, 0, Take));           // nothing to clear
+        SingleModeRules.NewRecord(s, 2);
+        Assert.False(SingleModeRules.Apply(s, SingleModeRules.PickCoin, 1, Take));
+        Assert.False(SingleModeRules.Apply(s, 99, 1, Take));                                  // unknown action
+        Assert.False(SingleModeRules.Apply(s, SingleModeRules.KillEnemy, 0, Take));          // nothing granted
+        Assert.False(SingleModeRules.Apply(s, SingleModeRules.KillEnemy, -3, Take));
+        Assert.True(SingleModeRules.Apply(s, SingleModeRules.PickBloodPak, 0, Take));
+        Assert.True(SingleModeRules.Apply(s, SingleModeRules.KillEnemy, 4, _ => 0));         // exp moves at the cap
+        Assert.True(SingleModeRules.Apply(s, SingleModeRules.GameOver, 0, Take));
+        Assert.Null(s.Record);
+    }
+
+    [Fact]
     public void Cancel_match_and_req_match_close_their_spinners()
     {
         var k = new OnlineKit();

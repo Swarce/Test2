@@ -28,21 +28,26 @@ public sealed class ProfileApiHandlers
     private readonly AccountStore _store;
     private readonly IKbeSessions? _sessions;
     private readonly IClock _clock;
+    private readonly OnlineServices _online;
 
     /// <summary>rank BasicResponse.generatedTime: constant for this server run (the server start, unix seconds).</summary>
     public long GeneratedTime { get; }
 
-    public ProfileApiHandlers(AccountStore store, IKbeSessions? sessions, IClock clock)
+    /// <param name="online">The server's online services: the own AvatarData is built with the same login context
+    /// (runtime config, settings) as the login blob. Null (tests) uses an empty config.</param>
+    public ProfileApiHandlers(AccountStore store, IKbeSessions? sessions, IClock clock, OnlineServices? online = null)
     {
         _store = store;
         _sessions = sessions;
         _clock = clock;
+        _online = online ?? OnlineServices.Create();
         GeneratedTime = clock.Now.ToUnixTimeSeconds();
     }
 
-    public static ProfileApiHandlers Register(FrontendService api, AccountStore store, IKbeSessions? sessions, IClock clock)
+    public static ProfileApiHandlers Register(FrontendService api, AccountStore store, IKbeSessions? sessions, IClock clock,
+                                              OnlineServices? online = null)
     {
-        var h = new ProfileApiHandlers(store, sessions, clock);
+        var h = new ProfileApiHandlers(store, sessions, clock, online);
         api.Register(new ApiHandler("ugc", "SetUserIcon", h.SetUserIcon));
         api.Register(new ApiHandler("ugc", "SetGuildIcon", h.SetGuildIcon));
         api.Register(new ApiHandler("rank", "GetRankList", h.GetRankList));
@@ -285,7 +290,7 @@ public sealed class ProfileApiHandlers
     {
         var ids = Fields.Parse(c, out _).Ids(1);
         var a = Own(c, ids);
-        var data = a != null ? AvatarDataBuilder.Build(a) : [];
+        var data = a != null ? AvatarDataBuilder.Build(a, _online.LoginContext(Periods.Unix(_clock.Now))) : [];
         var bytes = ProfileApiCodec.AvatarsAllDataResponse(a, data, a != null ? SocialApi.GuildOf(a, a.AvatarId) : null);
         var viewer = a ?? _store.ForApi(c.Token);
         int bots = 0;
