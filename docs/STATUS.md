@@ -1354,3 +1354,10 @@ verb x host x path matrix; a seeded 120 000-case fuzz; no write type buildable (
 scans, project references); every probe decision row. Not run against the official server from here (port 15030 is
 blocked in the build environment): the decision comes from a player's probe. Expected; to be confirmed by the first
 probe-decision.json.
+Ready-made probe programs for players without .NET: `scripts/build.sh publish-workshop-archive` builds
+`cnr-workshop-archive` as one self-contained file each for win-x64, linux-x64 and osx-arm64 (single-file, not
+NativeAOT; ad-hoc signed Mach-O, not notarized) and zips each with docs/workshop-archive.md. The archive tool's publish
+never embeds endpoints.json (game-derived) and carries no .pdb or build path. Checked here: the linux-x64 program's
+`--help` and `probe --dry-run` run in a namespace without network; the dry run opens no network socket (strace: only
+the runtime's local diagnostics socket) and writes no file. The Windows and macOS programs were not run here.
+Binaries are not committed.

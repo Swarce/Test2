@@ -27,6 +27,10 @@ usage: scripts/build.sh <command>
               step 1 of the read-only official workshop archive (docs/workshop-archive.md): one router check
               and one list page with no login and no token; writes workshop-work/probe-decision.json
   publish     self-contained cnr-server, cnr-patch and cnr-workshop-archive for linux-x64, win-x64, osx-arm64 in build/publish
+  publish-workshop-archive
+              only cnr-workshop-archive, one single-file program per system in build/publish/workshop-archive/<rid>,
+              zipped with docs/workshop-archive.md as build/publish/workshop-archive-<rid>.zip (for players without
+              .NET); never embeds endpoints.json, no .pdb, no local paths
   all         build + test
 USAGE
 }
@@ -117,14 +121,36 @@ workshop_archive() {
   dotnet "tools/workshop-archive/Cnr.WorkshopArchive/bin/$CONFIG/net10.0/cnr-workshop-archive.dll" "$@"
 }
 
+# The workshop archive program is handed to players, so it must carry no game-derived data: the endpoint table that
+# Cnr.Services embeds when build/research/endpoints.json exists is switched off, and no .pdb or build path goes in.
+publish_archive_tool() {
+  local rid="$1" out="$2"
+  dotnet publish tools/workshop-archive/Cnr.WorkshopArchive/Cnr.WorkshopArchive.csproj -c Release -r "$rid" \
+    --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+    -p:CnrEndpointsJson="$ROOT/build/no-endpoints-for-the-archive-tool.json" -p:DebugType=none \
+    -p:PathMap="$ROOT=/_" -o "$out" -nologo -v:q
+}
+
 publish() {
   for rid in linux-x64 win-x64 osx-arm64; do
-    for proj in hosts/standalone/Cnr.Standalone.csproj patcher/Cnr.Patcher.csproj tools/workshop-archive/Cnr.WorkshopArchive/Cnr.WorkshopArchive.csproj; do
+    for proj in hosts/standalone/Cnr.Standalone.csproj patcher/Cnr.Patcher.csproj; do
       dotnet publish "$proj" -c Release -r "$rid" --self-contained -p:PublishSingleFile=true \
         -p:IncludeNativeLibrariesForSelfExtract=true -o "build/publish/$rid" -nologo -v:q
     done
+    publish_archive_tool "$rid" "build/publish/$rid"
   done
   ls -la build/publish/*
+}
+
+publish_workshop_archive() {
+  local base="$ROOT/build/publish/workshop-archive"
+  for rid in win-x64 linux-x64 osx-arm64; do
+    rm -rf "${base:?}/$rid" "$base-$rid.zip"
+    publish_archive_tool "$rid" "$base/$rid"
+    cp docs/workshop-archive.md "$base/$rid/"
+    (cd "$base/$rid" && zip -q -X "$base-$rid.zip" ./*)
+  done
+  ls -la "$base"-*.zip
 }
 
 cmd="${1:-build}"
@@ -141,6 +167,7 @@ case "$cmd" in
   content) content ;;
   workshop-archive) workshop_archive "$@" ;;
   publish) publish ;;
+  publish-workshop-archive) publish_workshop_archive ;;
   all) build && run_tests ;;
   help|-h|--help) usage ;;
   *) usage; exit 2 ;;

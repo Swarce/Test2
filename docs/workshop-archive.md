@@ -46,9 +46,52 @@ PC's public IP address, and your DNS resolver sees the server names.
 
 ## How to run it
 
-You need a PC with **.NET 10** (the same requirement as for patching; see [PLAYER-SETUP.md](PLAYER-SETUP.md)), this
-repository, and a network where **outgoing port 15030 is open**. Home networks and phone hotspots usually are;
+You need a network where **outgoing port 15030 is open**. Home networks and phone hotspots usually are;
 office, school and some public Wi-Fi networks often block it.
+
+### With the ready-made program (no .NET needed)
+
+There is one zip per system: `workshop-archive-win-x64.zip` (Windows on Intel/AMD), `workshop-archive-linux-x64.zip`
+(Linux on Intel/AMD) and `workshop-archive-osx-arm64.zip` (Macs with an Apple chip, M1 or later). Each holds a single
+program file, `cnr-workshop-archive` (`cnr-workshop-archive.exe` on Windows), and this page. Unzip it into an empty
+folder and open a terminal in that folder.
+
+**Windows** (PowerShell or Command Prompt):
+
+```powershell
+.\cnr-workshop-archive.exe probe --dry-run   # optional: show what would be sent
+.\cnr-workshop-archive.exe probe
+```
+
+Windows may warn that the program is from an unknown publisher (it is not signed): choose "More info", then "Run
+anyway".
+
+**Linux:**
+
+```bash
+chmod +x cnr-workshop-archive                # only if unzipping lost the permission
+./cnr-workshop-archive probe --dry-run       # optional: show what would be sent
+./cnr-workshop-archive probe
+```
+
+**macOS:** the program is not notarized, so macOS blocks it when it comes from a download. Clear the download mark
+once, then run it:
+
+```bash
+xattr -d com.apple.quarantine cnr-workshop-archive
+chmod +x cnr-workshop-archive
+./cnr-workshop-archive probe --dry-run       # optional: show what would be sent
+./cnr-workshop-archive probe
+```
+
+The program is the same code as in the repository (`scripts/build.sh publish-workshop-archive`), built as one
+self-contained file. It installs nothing, reads nothing from your game, save or phone, and writes only into its
+output folder.
+
+### From the repository (with .NET 10)
+
+You need **.NET 10** (the same requirement as for patching; see [PLAYER-SETUP.md](PLAYER-SETUP.md)) and this
+repository.
 
 **Linux or macOS** (from the repository folder):
 
