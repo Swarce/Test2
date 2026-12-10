@@ -116,6 +116,7 @@ public sealed class GuestSession : IAsyncDisposable
         if (_o.Presence?.Snapshot() is not { Known: true } p) return idle;
         if (p.InWorkshop)
             return $"in the workshop scene but no workshop request for {GuestConstants.WorkshopSceneIdleCap.TotalMinutes:0} min";
+        if (p.Paused) return $"{idle}; the app is in the background ({(Now - p.Since).TotalSeconds:0} s outside the workshop)";
         return $"{idle}; left the workshop {(Now - p.Since).TotalSeconds:0} s ago (game state {p.State})";
     }
 
@@ -333,7 +334,7 @@ public sealed class GuestSession : IAsyncDisposable
             {
                 _st = GuestSessionState.Closed;
                 _closeReason = s.Reason; _closeDetail = s.Detail; _closedAt = now; _lastOpenFor = s.OpenFor;
-                _heldClosedAt = now; _heldCloseReason = s.Reason;
+                _heldClosedAt = HeldCloseBasis(s, now); _heldCloseReason = s.Reason;
                 if (s.Reason.ServerEnded() && _token != null)
                 {
                     _token.Orphaned = true;
@@ -365,6 +366,21 @@ public sealed class GuestSession : IAsyncDisposable
             else if (s.Reason is not (HeldCloseReason.Stalled or HeldCloseReason.LiveOff or HeldCloseReason.Stopped)) _prevDroppedEarly = false;
         }
         foreach (var l in lines) Log.Info("live", l);
+    }
+
+    /// <summary>
+    /// The time the re-login settle counts from for a close the pump noticed (embLIVE2 review R2): "now" for every close
+    /// of a live socket, except a <see cref="HeldCloseReason.Stalled"/> close whose socket had been silent (no ack, the
+    /// app frozen or the phone asleep) for at least <see cref="GuestConstants.ReloginSettle"/>: the official server has
+    /// had that long to release the session already, so the settle counts from the last contact and is over at once
+    /// (no 60 s of local-only answers after a long background). A shorter stall keeps the full settle from now (the
+    /// server may have held the session until our close).
+    /// </summary>
+    private static TimeSpan HeldCloseBasis(KeepAliveSummary s, TimeSpan now)
+    {
+        if (s.Reason != HeldCloseReason.Stalled) return now;
+        var silent = s.LastAckAgo ?? s.OpenFor;
+        return silent >= GuestConstants.ReloginSettle ? now - silent : now;
     }
 
     private static string TokenNote(Held? t, TimeSpan now, bool dropped)
@@ -502,6 +518,7 @@ public sealed class GuestSession : IAsyncDisposable
     private string PresenceText(TimeSpan now)
     {
         if (_o.Presence?.Snapshot() is not { Known: true } p) return "";
+        if (p.Paused) return $"; the app is in the background ({Dur(now - p.Since)} outside the workshop)";
         return p.InWorkshop ? $"; in the workshop for {Dur(now - p.Since)}" : $"; left the workshop {Dur(now - p.Since)} ago";
     }
 

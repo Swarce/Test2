@@ -82,14 +82,18 @@ The rookie-rewards tip (the "top five skins" request, count 5) stays local: it i
   creator, a download). The session therefore stays open while you edit your own files. **2 minutes after you leave
   the workshop** (to the lobby, a match, the store) the connection is closed and the token forgotten. Sitting in the
   workshop scene for **30 minutes without any workshop request** closes it too (an idle player; open decision, see
-  below). Coming back after a close logs in again (one login, about 3-4 s). Leaving the game in the background for
-  2 minutes closes it the same way (no requests, and Android may freeze the app: `Stalled`).
+  below). Coming back after a close logs in again (one login, about 3-4 s). Sending the game to the background counts as
+  leaving the workshop (review R1: the loader also reports the stock `clientapp::OnApplicationPause`, because pausing
+  changes no scene), so 2 minutes in the background close it the same way (`Idle ... the app is in the background`),
+  or earlier as `Stalled` if Android freezes the app; coming back within 2 minutes keeps it open. A `Stalled` close
+  after the connection was silent for a minute or more needs no 60 s wait below: the next request logs in at once.
 - **A quick return after a close:** the official server needs about half a minute to release the previous session (on
   the embLIVE2 device run a login 30 s after the close was answered "busy", KBE code 8 `SERVER_ERR_BUSY`). So no new
   login is made until **60 s after the previous session closed** (`SETTLE: ...` in the log); meanwhile the lists you
   already saw are shown from the phone's memory, also when they are older than 10 minutes. If the server still answers
   "previous session still held" (code 8, or 10 `ACCOUNT_IS_ONLINE`), that is not counted as a failure: the next login
-  waits 60, 90, then 120 s (on top of the 60 s spacing), and after a 4th such answer no login is made for 10 minutes
+  waits 60, 90, then 120 s on top of the 60 s spacing (so 120, 150, then 180 s after the answered login), and after a
+  4th such answer no login is made for 10 minutes, also on top of the spacing
   (`SESSION_STILL_HELD_REPEAT`, a diagnostic); cached pages are shown throughout. The stock client itself retries
   such a login every few seconds, up to five times; the guest is gentler. A close for a refused token keeps its "one
   login and one resend" without the 60 s wait.
@@ -280,7 +284,7 @@ Every item: **expected; to be confirmed on a device.** Logs to send: `adb logcat
 | 18 | After 16 January 2027: the first failed attempt writes `ended.json`; later opens are local-only at once | server log `the official workshop is gone` | |
 | 19 | Leave the workshop for 3 minutes, come back: lists work again after one new login | server log `game session closed: Idle`, then a new `[L1]` and `guest login OK` | |
 | 20 | Status page **Switch the live workshop off** while browsing: the connection closes within a second | server log `game session closed: LiveOff`; no baseapp connection in `adb shell ss -tn` | |
-| 21 | Send the app to the background for 3 minutes | server log `game session closed: Idle` (or `Stalled` if Android froze the app) | |
+| 21 | Send the app to the background for 3 minutes from a workshop scene | server log `game session closed: Idle (no workshop use for 120 s; the app is in the background ...)` about 2 minutes after leaving (or `Stalled` if Android froze the app; then the next list logs in at once, no `SETTLE`); logcat `CNRBOOT trace: hooked clientapp::OnApplicationPause`; coming back within a minute keeps the session open | |
 | 22 | If a `token refused` line appears, send the whole `[live]` block: it carries the class, the token's age and the tick / ack counts, which decide whether the token is tied to the session (H1) or has a fixed lifetime (H2) | server log | |
 | 23 | A 30-minute browse: `guest logins: this run 1 of 8` on the status page; no `SESSION_DROPPED_REPEAT` | status page, server log | |
 | 24 | Scroll the Hot board, the recommendations, a tag list and the selection window for several pages; open previews and press download on untagged official items | no `NullReferenceException` in `UGCItemInfo.InitUGCData`, `UGCPreviewWindow.ShowDetailPanel`, `OnDownloadBtnClicked` or `CallRemoteServiceAsCoroutine` in logcat; tiles keep their pictures; the download goes the normal (free) way, never a coupon dialog; `[api] <- GetShareFileRank ... n with an empty extraData` lines | |

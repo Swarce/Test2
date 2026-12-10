@@ -1593,3 +1593,21 @@ data copied here):
   presence signal; with the old libcnrboot only requests count as workshop use.
 - Open for the player: the 30 min scene cap and the 60 s settle window (both estimates). Device checklist items 24-30
   are in docs/design/workshop-live.md.
+
+**embLIVE3 review fixes (2026-12-10).** Every item below is expected; to be confirmed on a device.
+- R1: backgrounding the app counts as leaving the workshop. libcnrboot traces the stock `clientapp::OnApplicationPause(bool)`
+  (RVA 0x3022E78, first word `stp x30, x21, [sp, #-0x20]!`) and passes the pseudo-states -1 (paused) / -2 (resumed) to
+  `cnr_game_state`. While paused the player is outside the workshop (since the pause): the held session closes 2 min
+  later (`Idle ... the app is in the background`), not after the 30 min scene cap. On resume the last scene counts
+  again (a workshop scene from the resume). Nothing is sent for it.
+- R2: a `Stalled` close after the socket was silent for at least `ReloginSettle` (60 s, last ack or the open time)
+  needs no settle: the next request logs in at once. A shorter stall keeps the full settle from the close.
+- R3: the "still held" backoff (60 / 90 / 120 s, then 10 min) now really comes on top of the 60 s spacing: it starts
+  when the spacing of the answered L1 ends (or at the answer, if later), so the next L1 is 120 s after a code-8
+  login, not about 63 s. The log line gives the wait from now.
+- R5: the `answered local-only (next login allowed in N s; RULE)` line after a token refusal gives the longest timed
+  wait (spacing, settle, still-held backoff) and the rule, not the spacing alone (`RunBudget.LoginWait`).
+- Read-only policy unchanged. Tests: 4 new, 3 changed (all synthetic); 1031 tests: with the real-game variables 1030 pass
+  and 1 is skipped; without them 1008 pass and 23 are skipped. libcnrsrv.so rebuilt with build-srv13.sh (generators OK,
+  no warnings), sha256 b25098b8…; libcnrboot.so rebuilt with build-boot.sh (all host self-tests pass), sha256
+  d658989f…. Both are needed for R1; with the previous libcnrboot a paused app still counts by its scene.

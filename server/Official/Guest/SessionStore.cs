@@ -195,37 +195,48 @@ public sealed class RunBudget
                     var next = inWindow[inWindow.Count - GuestConstants.LoginsPer24h] + TimeSpan.FromHours(24) - now;
                     return $"LOGIN_CAP: {GuestConstants.LoginsPer24h} logins in the last 24 hours (next allowed in {Math.Ceiling(next.TotalMinutes):0} min)";
                 }
-                var wait = SpacingWaitLocked(now);
-                // the longest of the waits decides the text (they all end in "(next login in N s)" or "in N s")
-                string? why = wait > TimeSpan.Zero ? $"LOGIN_CAP: next login allowed in {Secs(wait)} s" : null;
-                if (_mono != null)
-                {
-                    var mono = _mono();
-                    if (_settleUntil?.Invoke() is { } settle && settle > mono && settle - mono >= wait)
-                    {
-                        wait = settle - mono;
-                        why = $"SETTLE: the official server is still releasing the previous game session (next login in {Secs(wait)} s)";
-                    }
-                    if (_stillHeldUntil is { } held && held > mono && held - mono >= wait)
-                    {
-                        wait = held - mono;
-                        why = _stillHeld > GuestConstants.StillHeldBackoff.Length
-                            ? $"SESSION_STILL_HELD_REPEAT: the official server answered \"previous session still held\" {_stillHeld} times in a row; cached pages only (next login in {Secs(wait)} s)"
-                            : $"STILL_HELD: the official server still holds the previous game session (next login in {Secs(wait)} s)";
-                    }
-                }
-                return why;
+                return TimedDenialLocked(now).Why;
             }
         }
+    }
+
+    /// <summary>How long until the timed rules (spacing, settle, "still held" backoff) allow the next L1: the longest of
+    /// their waits (zero: none of them holds it back; a cap or an unusable guest is not a wait).</summary>
+    public TimeSpan LoginWait { get { lock (_sync) return TimedDenialLocked(_clock()).Wait; } }
+
+    /// <summary>The longest of the timed waits and its text (the waits all end in "(next login in N s)" or "in N s").</summary>
+    private (TimeSpan Wait, string? Why) TimedDenialLocked(DateTimeOffset now)
+    {
+        var wait = SpacingWaitLocked(now);
+        string? why = wait > TimeSpan.Zero ? $"LOGIN_CAP: next login allowed in {Secs(wait)} s" : null;
+        if (_mono != null)
+        {
+            var mono = _mono();
+            if (_settleUntil?.Invoke() is { } settle && settle > mono && settle - mono >= wait)
+            {
+                wait = settle - mono;
+                why = $"SETTLE: the official server is still releasing the previous game session (next login in {Secs(wait)} s)";
+            }
+            if (_stillHeldUntil is { } held && held > mono && held - mono >= wait)
+            {
+                wait = held - mono;
+                why = _stillHeld > GuestConstants.StillHeldBackoff.Length
+                    ? $"SESSION_STILL_HELD_REPEAT: the official server answered \"previous session still held\" {_stillHeld} times in a row; cached pages only (next login in {Secs(wait)} s)"
+                    : $"STILL_HELD: the official server still holds the previous game session (next login in {Secs(wait)} s)";
+            }
+        }
+        return (wait, why);
     }
 
     private static string Secs(TimeSpan t) => Math.Ceiling(t.TotalSeconds).ToString("0", System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>The game-session login was answered "previous session still held" (KBE code 8 SERVER_ERR_BUSY or 10
     /// ACCOUNT_IS_ONLINE; embLIVE2 F5): no failure, a bounded backoff instead. After the k-th such answer in a row the
-    /// next login waits <see cref="GuestConstants.StillHeldBackoff"/>[k-1] (60 / 90 / 120 s, on top of the 60 s spacing);
-    /// the 4th and later hold every login for <see cref="GuestConstants.StillHeldRepeatHold"/>. Logins still happen only
-    /// on a player request. Returns the count in this episode and the wait.</summary>
+    /// next login waits <see cref="GuestConstants.StillHeldBackoff"/>[k-1] (60 / 90 / 120 s) on top of the 60 s spacing:
+    /// the backoff starts when the spacing of the answered L1 ends (or at the answer, when that is later; embLIVE2
+    /// review R3), so a code 8 three seconds after the L1 allows the next L1 120 s after it, not 63 s;
+    /// the 4th and later hold every login for <see cref="GuestConstants.StillHeldRepeatHold"/> the same way. Logins still
+    /// happen only on a player request. Returns the count in this episode and the wait from now.</summary>
     public (int Count, TimeSpan Wait) NoteStillHeld()
     {
         lock (_sync)
@@ -233,7 +244,14 @@ public sealed class RunBudget
             _stillHeld++;
             var wait = _stillHeld <= GuestConstants.StillHeldBackoff.Length
                 ? GuestConstants.StillHeldBackoff[_stillHeld - 1] : GuestConstants.StillHeldRepeatHold;
-            if (_mono != null) _stillHeldUntil = _mono() + wait;
+            if (_mono != null)
+            {
+                var start = _mono();
+                var mono = start;
+                if (_lastL1Mono is { } l1 && l1 + _minSpacing > start) start = l1 + _minSpacing;
+                _stillHeldUntil = start + wait;
+                wait = _stillHeldUntil.Value - mono;                         // the wait from now
+            }
             return (_stillHeld, wait);
         }
     }

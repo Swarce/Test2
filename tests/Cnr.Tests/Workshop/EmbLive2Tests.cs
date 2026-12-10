@@ -265,6 +265,58 @@ public sealed class EmbLive2Tests : IDisposable
     }
 
     [Fact]
+    public void Presence_counts_a_paused_app_as_outside_and_restores_the_scene_on_resume()
+    {
+        var t = new FakeTime(Today);
+        var p = new WorkshopPresence(t.Monotonic);
+        p.Set(9);
+        t.Advance(TimeSpan.FromSeconds(5));
+        p.Set(WorkshopPresence.PausedState);
+        var paused = p.Snapshot();
+        Assert.False(paused.InWorkshop);
+        Assert.True(paused.Paused);
+        Assert.Equal(t.Mono, paused.Since);
+        Assert.Equal(9, paused.State);
+        t.Advance(TimeSpan.FromSeconds(30));
+        p.Set(WorkshopPresence.ResumedState);
+        var back = p.Snapshot();
+        Assert.True(back.InWorkshop);
+        Assert.False(back.Paused);
+        Assert.Equal(t.Mono, back.Since);
+        p.Set(2);                                                           // in the lobby, then paused and resumed
+        var left = p.Snapshot().Since;
+        t.Advance(TimeSpan.FromSeconds(5));
+        p.Set(WorkshopPresence.PausedState);
+        Assert.Equal(left, p.Snapshot().Since);
+        p.Set(WorkshopPresence.ResumedState);
+        Assert.False(p.Snapshot().InWorkshop);
+        Assert.Equal(left, p.Snapshot().Since);
+    }
+
+    [Fact]
+    public async Task Backgrounding_the_app_in_the_workshop_closes_after_two_minutes_and_a_resume_keeps_it_open()
+    {
+        // review R1: pausing changes no game state; libcnrboot passes OnApplicationPause as -1 / -2
+        var e = Env();
+        e.Presence.Set(9);
+        Assert.Equal(12, await Browse(e));
+        e.Presence.Set(WorkshopPresence.PausedState);
+        e.Run(TimeSpan.FromSeconds(60));
+        e.Presence.Set(WorkshopPresence.ResumedState);                       // back in the workshop within a minute
+        e.Run(TimeSpan.FromMinutes(10));
+        Assert.Equal(GuestSessionState.Open, G(e).State);
+        Assert.Contains("in the workshop for", string.Join("\n", e.Live.Status().Lines));
+        e.Presence.Set(WorkshopPresence.PausedState);                        // background again, for longer
+        e.Run(TimeSpan.FromSeconds(110));
+        Assert.Equal(GuestSessionState.Open, G(e).State);
+        Assert.Contains("the app is in the background", string.Join("\n", e.Live.Status().Lines));
+        e.Run(TimeSpan.FromSeconds(15));
+        WaitClosed(e, HeldCloseReason.Idle);
+        Assert.Contains("the app is in the background (12", Logs);
+        Assert.Equal(1, Logins(e));
+    }
+
+    [Fact]
     public async Task An_idle_player_in_the_workshop_scene_is_closed_after_the_scene_cap()
     {
         var e = Env();
@@ -345,17 +397,18 @@ public sealed class EmbLive2Tests : IDisposable
         Assert.Equal(0, await Browse(e));
         Assert.Equal(2, Logins(e));
         Assert.Contains("re-login 61.0 s after the previous game session closed (Idle) -> KBE_SESSION_STILL_HELD code 8 (SERVER_ERR_BUSY)", Logs);
-        Assert.Contains("still holds the previous game session; next login not before 60 s", Logs);
+        // review R3: the 60 s backoff comes on top of the 60 s spacing of the answered login: 120 s after it
+        Assert.Contains("still holds the previous game session; next login not before 120 s", Logs);
         Assert.Equal(0, e.Live.State.Failures);
         Assert.True(e.Live.IsActive);
         Assert.Contains("\"previous session still held\" answers in this episode: 1", string.Join("\n", e.Live.Status().Lines));
         Assert.Equal(first.Count, (await e.Rank(3, 3, 0, 12)).Count);       // cached pages keep being served
 
-        // backoff 60 / 90 / 120 s, then 10 min; never from a timer
+        // backoff 60 / 90 / 120 s on top of the 60 s spacing, then 10 min; never from a timer
         var waits = new[] { 60, 90, 120 };
         for (int i = 0; i < 3; i++)
         {
-            e.Run(TimeSpan.FromSeconds(waits[i] - 1));
+            e.Run(TimeSpan.FromSeconds(60 + waits[i] - 1));
             Assert.Equal(0, await Browse(e));
             Assert.Equal(2 + i, Logins(e));                                  // denied one second before the backoff ends
             Assert.Contains("STILL_HELD: the official server still holds the previous game session", Logs);
@@ -494,5 +547,10 @@ public sealed class EmbLive2Tests : IDisposable
         var boot = File.ReadAllText(Path.Combine(root!, "hosts", "embedded", "native", "boot.c"));
         Assert.Contains("dlsym(h, \"cnr_game_state\")", boot);
         Assert.Contains("{ \"GameStateManager::ChangeGameStateTo\",          0x3EA9AF4ULL, 0xF81C0FFEu, 0, gs_h_state }", boot);
+        // review R1: the stock pause callback (stp x30, x21, [sp, #-0x20]!) feeds the pseudo-states -1 / -2
+        Assert.Contains("{ \"clientapp::OnApplicationPause\",                0x3022E78ULL, 0xA9BE57FEu, 0, gs_h_pause }", boot);
+        Assert.Contains("if (fn) fn((a1 & 0xFFu) ? -1 : -2);", boot);
+        Assert.Equal(-1, WorkshopPresence.PausedState);
+        Assert.Equal(-2, WorkshopPresence.ResumedState);
     }
 }

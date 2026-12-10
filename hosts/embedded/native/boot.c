@@ -770,6 +770,15 @@ static uintptr_t gs_h_state(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t 
     if (fn) fn((int32_t)a1);
     return 0;
 }
+// clientapp::OnApplicationPause(this, bool pause): w1 is the flag. Pausing changes no GameStateType, so the app going to
+// the background is handed to libcnrsrv as the pseudo-state -1 (paused: outside the workshop) and coming back as -2
+// (resumed: the last scene counts again); embLIVE2 review R1. Same rules as gs_h_state; always resumes the method.
+static uintptr_t gs_h_pause(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
+    (void)a0; (void)a2; (void)a3; (void)a4;
+    game_state_t fn = __atomic_load_n(&g_game_state_fn, __ATOMIC_ACQUIRE);
+    if (fn) fn((a1 & 0xFFu) ? -1 : -2);
+    return 0;
+}
 static const cnr_trace_target_t TRACE_TARGETS[] = {
     { "LobbyMatchWindow::MatchingGame",               0x43FE914ULL, 0xF81D0FFEu, 0, 0 },
     { "LobbyMatchCtrl::MatchingJoinRoom",             0x3FAB9D8ULL, 0xF81C0FFEu, 0, MS_H(ms_h_join) },
@@ -790,6 +799,7 @@ static const cnr_trace_target_t TRACE_TARGETS[] = {
     { "LobbyWaitingCtrl::Enter",                      0x3FAEA54ULL, 0xF81E0FFEu, 0, 0 },
     { "LobbyWaitingCtrl::Exit",                       0x3FAEDE0ULL, 0xF81E0FFEu, 0, 0 },
     { "GameStateManager::ChangeGameStateTo",          0x3EA9AF4ULL, 0xF81C0FFEu, 0, gs_h_state },
+    { "clientapp::OnApplicationPause",                0x3022E78ULL, 0xA9BE57FEu, 0, gs_h_pause },
     { "NetworkLogic::Start",                          0x33096E0ULL, 0xA9BD5FFEu, TF_ARMER, 0 },
     { "PhotonNetwork::ConnectUsingSettings(String)",  0x2EF0DECULL, 0xD10143FFu, 0, 0 },
     { "PhotonCustomExtensions::ConnectUsingSettings", 0x3E985DCULL, 0xD10303FFu, 0, 0 },

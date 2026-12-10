@@ -393,8 +393,11 @@ public sealed class LiveSession : IAsyncDisposable
             if (attempt > 0) return null;
             if (!await EnsureLoginAsync(_o.Budgets.FirstSessionWait, ct).ConfigureAwait(false))
             {
-                var wait = _budget?.SpacingWait ?? TimeSpan.Zero;
-                Log.Info("live", $"{req.Label}: answered local-only (next login allowed in {Math.Ceiling(wait.TotalSeconds):0} s)");
+                // embLIVE2 review R5: the longest timed wait (spacing, settle, "still held" backoff) and its rule, not
+                // the spacing alone
+                var wait = _budget?.LoginWait ?? TimeSpan.Zero;
+                var rule = _budget?.LoginDenial is { } d && d.IndexOf(':') is > 0 and var i ? $"; {d[..i]}" : "";
+                Log.Info("live", $"{req.Label}: answered local-only (next login allowed in {Math.Ceiling(wait.TotalSeconds):0} s{rule})");
                 return null;
             }
         }

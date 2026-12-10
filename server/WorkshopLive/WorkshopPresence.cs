@@ -1,8 +1,9 @@
 namespace Cnr.WorkshopLive;
 
 /// <summary>A snapshot of <see cref="WorkshopPresence"/>: whether a game state was reported at all, whether the player
-/// is in the workshop, the last reported state and when the in/out classification last changed (monotonic).</summary>
-public readonly record struct PresenceSnapshot(bool Known, bool InWorkshop, int State, TimeSpan Since);
+/// is in the workshop, the last reported state, when the in/out classification last changed (monotonic) and whether
+/// the app is in the background (<see cref="WorkshopPresence.PausedState"/>; it then counts as outside the workshop).</summary>
+public readonly record struct PresenceSnapshot(bool Known, bool InWorkshop, int State, TimeSpan Since, bool Paused = false);
 
 /// <summary>
 /// Whether the player is in the workshop scene (embLIVE2 finding A, live_relogin F1): the game's own scene funnel
@@ -14,7 +15,12 @@ public readonly record struct PresenceSnapshot(bool Known, bool InWorkshop, int 
 /// from the lobby is the shooting range, not the workshop). Everything else (GS_Home 2, battles, the store 17, ...) is
 /// outside. The held game session's idle clock does not run while the player is inside (bounded by
 /// GuestConstants.WorkshopSceneIdleCap without any workshop request) and counts from the moment they left.
-/// It is only a signal: it never opens a session and never sends anything. Thread-safe; <see cref="Set"/> runs on the
+/// The app going to the background counts as leaving the workshop (embLIVE2 review R1): libcnrboot also traces the
+/// stock <c>clientapp::OnApplicationPause(bool)</c> and passes the pseudo-states <see cref="PausedState"/> (-1) and
+/// <see cref="ResumedState"/> (-2); pausing changes no GameStateType, so without it a player who backgrounds the app in a
+/// workshop scene would keep the held session (one stock tick every 16 s) for the 30-minute scene cap instead of 2 min.
+/// While paused the player is outside (since the pause); on resume the scene classification is back, a workshop scene
+/// counting from the resume. It is only a signal: it never opens a session and never sends anything. Thread-safe; <see cref="Set"/> runs on the
 /// game's main thread (through the native export) and does no I/O, no logging and no waiting beyond one short lock.
 /// Expected; to be confirmed on a device.
 /// </summary>
@@ -28,7 +34,14 @@ public sealed class WorkshopPresence
     private bool _known, _in;
     private int _state = -1;
     private TimeSpan _since;
+    private bool _paused;
+    private TimeSpan _pausedAt;
     private long _changes;
+
+    /// <summary>The pseudo-state libcnrboot passes when the app goes to the background (OnApplicationPause(true)).</summary>
+    public const int PausedState = -1;
+    /// <summary>The pseudo-state libcnrboot passes when the app comes back (OnApplicationPause(false)).</summary>
+    public const int ResumedState = -2;
 
     public WorkshopPresence(Func<TimeSpan> monotonic) => _mono = monotonic;
 
@@ -47,6 +60,23 @@ public sealed class WorkshopPresence
         var now = _mono();
         lock (_lock)
         {
+            if (state == PausedState)
+            {
+                if (!_paused) { _paused = true; _pausedAt = now; }
+                if (!_known) { _known = true; _in = false; _since = now; }
+                Interlocked.Increment(ref _changes);
+                return;
+            }
+            if (state == ResumedState)
+            {
+                if (_paused)
+                {
+                    _paused = false;
+                    if (_in) _since = now;                                   // back in a workshop scene from now on
+                }
+                Interlocked.Increment(ref _changes);
+                return;
+            }
             bool inside = IsWorkshopState(state) || (Inherits(state) && _in);
             if (!_known || inside != _in) _since = now;
             _known = true;
@@ -58,6 +88,12 @@ public sealed class WorkshopPresence
 
     public PresenceSnapshot Snapshot()
     {
-        lock (_lock) return new PresenceSnapshot(_known, _in, _state, _since);
+        lock (_lock)
+        {
+            if (!_paused) return new PresenceSnapshot(_known, _in, _state, _since);
+            // in the background: outside the workshop, since the pause when the player was inside (or entered one meanwhile)
+            var since = _in ? (_since > _pausedAt ? _since : _pausedAt) : _since;
+            return new PresenceSnapshot(_known, false, _state, since, Paused: true);
+        }
     }
 }

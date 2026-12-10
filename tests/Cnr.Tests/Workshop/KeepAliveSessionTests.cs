@@ -169,12 +169,47 @@ public sealed class KeepAliveSessionTests : IDisposable
         Closed(e, HeldCloseReason.Stalled);
         Assert.Null(e.Live.Session.Token);
         Assert.Null(G(e).DroppedRepeat);
+        // review R2: the socket was silent for 3 minutes, longer than the settle window: the official server has had
+        // that time to release the session, so the next request logs in at once (no 60 s of local-only answers)
+        Assert.Equal(12, await Browse(e));
+        Assert.Equal(2, e.Http.Count(GuestConstants.ReqLoginPath));
+        Assert.DoesNotContain("SETTLE:", Logs);
+    }
+
+    [Fact]
+    public async Task A_short_stall_keeps_the_settle_window_from_the_close()
+    {
+        var e = Env();
+        Assert.Equal(12, await Browse(e));
+        e.Clock.Advance(TimeSpan.FromSeconds(30));                            // silent for about 30 s: the server may still hold it
+        Closed(e, HeldCloseReason.Stalled);
         // embLIVE2 F4: no login while the official server releases the previous session; then one login
         Assert.Equal(0, await Browse(e));
         Assert.Contains("SETTLE: the official server is still releasing the previous game session", Logs);
+        Assert.Equal(1, e.Http.Count(GuestConstants.ReqLoginPath));
         e.Run(GuestConstants.ReloginSettle);
         Assert.Equal(12, await Browse(e));
         Assert.Equal(2, e.Http.Count(GuestConstants.ReqLoginPath));
+    }
+
+    [Fact]
+    public async Task A_refused_orphaned_token_inside_the_settle_window_logs_the_settle_wait_not_the_spacing()
+    {
+        // review R5: a server-ended close starts the settle window; the orphaned token is refused inside it, so the
+        // re-login is denied by SETTLE although the 60 s spacing is long over: the local-only line says so
+        var e = Env();
+        Assert.Equal(12, await Browse(e));
+        e.Run(TimeSpan.FromSeconds(70));
+        e.Kbe.HeldStream!.Push(FakeKbe.Fixed(517, FakeKbe.U16Body(1)));
+        e.Settle();
+        Closed(e, HeldCloseReason.Kicked);
+        e.Http.Accepted = ["tok-live-2"];                                   // the orphaned token is refused from now on
+        e.Run(TimeSpan.FromSeconds(10));
+        Assert.Equal(0, await Browse(e));
+        Assert.Contains("class EXPIRED", Logs);
+        Assert.Equal(1, e.Http.Count(GuestConstants.ReqLoginPath));
+        Assert.Matches(@"answered local-only \(next login allowed in (4\d|50) s; SETTLE\)", Logs);
+        Assert.DoesNotContain("answered local-only (next login allowed in 0 s", Logs);
     }
 
     // ------------------------------------------------------------------ server-ended closes and the orphaned token (checker C4)
