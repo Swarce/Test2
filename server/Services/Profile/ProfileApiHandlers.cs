@@ -94,9 +94,8 @@ public sealed class ProfileApiHandlers
                     var file = Online.Ugc.UgcRules.Find(x.Online.Ugc, Online.Ugc.UgcRules.UserIcon, (uint)-(long)iconId);
                     if (file == null) { missing = true; return false; }
                     x.Online.Ugc.UserIconMd5 = file.RawMd5;
-                    x.Online.Ugc.CustomUserIcon = true;
                 }
-                else { x.Online.Ugc.UserIconMd5 = ""; x.Online.Ugc.CustomUserIcon = false; }
+                else x.Online.Ugc.UserIconMd5 = "";
                 x.IconId = iconId;
                 return true;
             });

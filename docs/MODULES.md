@@ -125,13 +125,15 @@ confirmed on a device.
   answers (`Profile/ProfileApiHandlers`) cover bot ids and the guild fields. INFERRED values (starter amounts, fish
   quality weights, the prayer pool, guild upgrade spending its funds, the canned replies, NPC guild contents) are named
   in `Homeland/HomelandTables.cs`, `Guild/GuildRules.cs`, `Social/ChatMethod.cs` and `Mail/MailBox.cs`.
-- **UGC and bytes-storage** (step 6; expected, to be confirmed on a device): `Online/Ugc`. The index (file rows with
+- **UGC and bytes-storage** (step 6; opening the workshop and saving are device-confirmed in embONL1b, the rest is
+  expected, to be confirmed on a device): `Online/Ugc`. The index (file rows with
   their property blobs, shares, room snapshots, follows, votes, bytes-storage details) is `UgcIndexRef` in the account
   JSON; the content bytes are blobs on disk in `UgcStore` (`<SaveDir>/ugc/<avatarId>/...`, `<SaveDir>/storage/...`;
   validated path components, atomic writes, 64 MiB cap). `UgcApi` answers `/api ugc/*` (AddUserFile / CopyShareFile /
   CopyShadowFile always carry the file, so the client wrapper no longer throws; a local gallery of the player's own
-  shares; instant review pass; own rows on the ranks; election and reviewer kinds "not in an election" / "not a
-  checker"), `BytesStorageApi` answers `/api bytes-storage/*` (palette and homeland layout; a success always has its
+  shares; instant review pass; own rows on the user rank; election and reviewer kinds "not in an election" / "not a
+  checker"; with the live workshop, `IOfficialGallery` merges read-only official items and creators into the lists, the
+  by-id reads and the local copies, see `design/workshop-live.md`), `BytesStorageApi` answers `/api bytes-storage/*` (palette and homeland layout; a success always has its
   detail; at most 8 keys per account), `UgcGetRouter` serves the S3 and STORAGE GETs in `GameServer` before the fallback (404 when absent, never
   500). AvatarData 8 carries nextId and the per-type property maps (each property capped at 4 KB, all of them within a
   16 KB login budget so the one-frame login stays under the KBE limit); KBE 66/67/68/70 mirror the property the client now

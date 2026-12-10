@@ -233,15 +233,10 @@ public sealed class BytesStorageApi
 
     private ulong Now => Periods.Unix(_store.Clock.Now);
 
-    private CommonCtx Ctx(ulong accountId) => new(accountId, _store, _store.Clock, _online.Config, _online.Settings);
+    private CommonCtx Ctx(ulong accountId) => OnlineApi.Ctx(_store, _online, accountId);
 
-    private LocalAccount? Account(ApiCall c)
-    {
-        var a = _store.ForApi(c.Token);
-        if (a == null || a.Online.SchemaVersion >= OnlineMigration.Current) return a;
-        Ctx(a.AccountId).Mutate(_ => false);
-        return _store.Get(a.AccountId) ?? a;
-    }
+    /// <summary>The token's account after its migration (<see cref="OnlineApi.Migrated"/>), or null.</summary>
+    private LocalAccount? Account(ApiCall c) => _store.ForApi(c.Token) is { } a ? OnlineApi.Migrated(_store, _online, a) : null;
 
     private ApiResult Detail(ApiCall c, string response, uint index, UgcBlobMeta meta, string what)
     {

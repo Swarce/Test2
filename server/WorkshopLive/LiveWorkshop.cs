@@ -1,6 +1,7 @@
 using Cnr.Core;
 using Cnr.Official;
 using Cnr.Official.Kbe;
+using Cnr.Services.Online.Common;
 using Cnr.Services.Online.Ugc;
 
 namespace Cnr.WorkshopLive;
@@ -131,7 +132,7 @@ public sealed class LiveWorkshop : IOfficialGallery
     /// <summary>The live ranges (checker C3/C5): anything else is answered local-only without asking the gate.</summary>
     private bool Valid(OfficialListQuery q)
     {
-        bool type = q.Type is >= 1 and <= 12, sub = q.SubType is >= 0 and <= Endpoints.MaxLiveSubType;
+        bool type = UgcRules.IsValidType(q.Type), sub = q.SubType is >= 0 and <= Endpoints.MaxLiveSubType;
         return q.List switch
         {
             OfficialList.Rank => type && sub && q.Rank is >= 1 and <= 11 && q.SubRank is >= 0 and <= 2,
@@ -235,7 +236,7 @@ public sealed class LiveWorkshop : IOfficialGallery
         if (creator == 0) return;
         try
         {
-            var info = Cnr.Services.Online.Common.CommonCodec.ReadFields(raw).Where(f => f.Field == 2 && f.Wire == 2).Select(f => f.Bytes).LastOrDefault();
+            var info = CommonCodec.ReadFields(raw).Where(f => f.Field == 2 && f.Wire == 2).Select(f => f.Bytes).LastOrDefault();
             if (info != null) _items.Users.Set(creator, info);
         }
         catch (FormatException) { }
@@ -311,7 +312,7 @@ public sealed class LiveWorkshop : IOfficialGallery
                             ResponseParsers.UserInfos(ev, read.Response, read.Answer);
                             foreach (var raw in RepeatedMessages(read.Answer.Value, 1))
                             {
-                                ulong id = UserInfoId(raw);
+                                ulong id = OfficialRewrite.UserInfoId(raw);
                                 if (id != 0 && seen.Contains(id)) { _items.Users.Set(id, raw); found[id] = raw; }
                             }
                         }
@@ -362,14 +363,14 @@ public sealed class LiveWorkshop : IOfficialGallery
         {
             bool shadow = blob.Family is OfficialBlobFamily.ShadowData or OfficialBlobFamily.ShadowPreview;
             uint known = shadow ? OfficialRewrite.ShadowKey(item).Type : OfficialRewrite.ShareKey(item).Type;
-            if (blob.Family != OfficialBlobFamily.CreatorIcon && known != type) return null;
+            if (known != type) return null;                     // item is null for creator icons
         }
         string key = $"{blob.Family}-{type}-{blob.OfficialId}";
         string tag = Tag(blob, item);
         if (_cache.Get(key, tag) is { } hit) return hit;
         if (!IsActive) return null;
         if (_negative.TryGet(key, out var until) && _o.Now() < until) return null;
-        if (blob.Family != OfficialBlobFamily.CreatorIcon && !UgcRulesType(type)) return null;
+        if (blob.Family != OfficialBlobFamily.CreatorIcon && !UgcRules.IsValidType(type)) return null;
 
         var timeout = data ? _o.Budgets.Data : _o.Budgets.Preview;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -397,8 +398,6 @@ public sealed class LiveWorkshop : IOfficialGallery
         return body;
     }
 
-    private static bool UgcRulesType(uint t) => t is >= 1 and <= 12;
-
     /// <summary>The cache tag of an object: the item's md5 (preview md5, shadow content md5, creator icon md5) or the
     /// share's version for share Data; "" when the item is not known now.</summary>
     private string Tag(OfficialBlob blob, byte[]? item)
@@ -412,7 +411,7 @@ public sealed class LiveWorkshop : IOfficialGallery
                 case OfficialBlobFamily.ShadowPreview when item != null: return "md5:" + Str(item, 8);
                 case OfficialBlobFamily.ShadowData when item != null: return "md5:" + Str(item, 14);
                 case OfficialBlobFamily.CreatorIcon when _items.Users.TryGet(blob.OfficialId, out var u):
-                    var details = Cnr.Services.Online.Common.CommonCodec.ReadFields(u).Where(f => f.Field == 9 && f.Wire == 2).Select(f => f.Bytes).LastOrDefault();
+                    var details = CommonCodec.ReadFields(u).Where(f => f.Field == 9 && f.Wire == 2).Select(f => f.Bytes).LastOrDefault();
                     return details == null ? "" : "md5:" + Str(details, 5);
             }
         }
@@ -439,7 +438,6 @@ public sealed class LiveWorkshop : IOfficialGallery
     // ------------------------------------------------------------------ cache-only reads, status
 
     public byte[]? CachedShare(ulong officialId) => _items.Shares.TryGet(officialId, out var r) ? r : null;
-    public byte[]? CachedShadow(ulong officialId) => _items.Shadows.TryGet(officialId, out var r) ? r : null;
 
     public IReadOnlyList<byte[]> CachedSharesMatching(uint type, string keyword, int max)
     {
@@ -464,7 +462,8 @@ public sealed class LiveWorkshop : IOfficialGallery
             (_session.Token is { } t ? t.ToString() : "token: none") + " (memory only; it lives as long as its game session)",
             _session.Guest.StatusLine(),
             _session.LoginsLine(),
-            "router: " + (_session.RouterUtc is { } r ? $"OK at {LiveFiles.Iso(r)}" : "not asked yet"),
+            "router: " + (_session.RouterUtc is not { } r ? "not asked yet"
+                : _session.RouterStale ? $"stale since a network failure (last OK at {LiveFiles.Iso(r)})" : $"OK at {LiveFiles.Iso(r)}"),
             $"official items seen: {_items.Shares.Count} shares, {_items.Shadows.Count} maps, {_items.Users.Count} creators; lists {_lists.Count}",
             $"disk cache: {_cache.TotalBytes / (1 << 20)} of {_cache.CapBytes / (1 << 20)} MiB ({_cache.Count} objects)",
             "last outcome: " + (_state.LastOutcome is { } o ? $"{o} ({LiveFiles.Iso(_state.LastOutcomeUtc!.Value)})" : "none yet"),
@@ -480,20 +479,14 @@ public sealed class LiveWorkshop : IOfficialGallery
 
     private static IEnumerable<byte[]> RepeatedMessages(byte[] msg, int field)
     {
-        foreach (var f in Cnr.Services.Online.Common.CommonCodec.ReadFields(msg))
+        foreach (var f in CommonCodec.ReadFields(msg))
             if (f.Field == field && f.Wire == 2) yield return f.Bytes;
     }
 
-    private static ulong UserInfoId(byte[] userInfo)
-    {
-        var d = Cnr.Services.Online.Common.CommonCodec.ReadFields(userInfo).Where(f => f.Field == 9 && f.Wire == 2).Select(f => f.Bytes).LastOrDefault();
-        return d == null ? 0 : Cnr.Services.Online.Common.CommonCodec.ReadFields(d).Where(f => f.Field == 1 && f.Wire == 0).Select(f => f.Varint).LastOrDefault();
-    }
-
     private static string Str(byte[] msg, int field) =>
-        Cnr.Services.Online.Common.CommonCodec.ReadFields(msg).Where(f => f.Field == field && f.Wire == 2)
+        CommonCodec.ReadFields(msg).Where(f => f.Field == field && f.Wire == 2)
             .Select(f => System.Text.Encoding.UTF8.GetString(f.Bytes)).LastOrDefault() ?? "";
 
     private static ulong Var(byte[] msg, int field) =>
-        Cnr.Services.Online.Common.CommonCodec.ReadFields(msg).Where(f => f.Field == field && f.Wire == 0).Select(f => f.Varint).LastOrDefault();
+        CommonCodec.ReadFields(msg).Where(f => f.Field == field && f.Wire == 0).Select(f => f.Varint).LastOrDefault();
 }

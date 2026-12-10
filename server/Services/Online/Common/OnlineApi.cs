@@ -2,8 +2,8 @@ using Cnr.Services.Account;
 
 namespace Cnr.Services.Online.Common;
 
-/// <summary>Shared plumbing of the online /api services (battle-pass, benefit, social): the CommonCtx of an account and
-/// the migrate-before-use step.</summary>
+/// <summary>Shared plumbing of the online /api services (battle-pass, benefit, social, ugc, bytes-storage): the CommonCtx
+/// of an account and the migrate-before-use step.</summary>
 public static class OnlineApi
 {
     /// <summary>The mutation context of <paramref name="accountId"/> over <paramref name="store"/>.</summary>

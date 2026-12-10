@@ -146,6 +146,30 @@ public sealed class KeepAliveSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task After_a_network_failure_the_status_page_shows_a_stale_router_with_its_last_good_time()
+    {
+        // polish ugc-live-01: the failure used to set the router time to MinValue, and the page read "OK at 0001-..."
+        var e = Env();
+        Assert.Equal(12, await Browse(e));
+        string Router() => Assert.Single(e.Live.Status().Lines, l => l.StartsWith("router: ", StringComparison.Ordinal));
+        string ok = Router();
+        Assert.StartsWith("router: OK at 2026-", ok);
+        e.Http.Override = q => q.Verb == "GET" ? throw new TransportFailure(FailureKind.Connect, "synthetic: no route") : null;
+        await e.Get($"/Share/Preview/UserFileWeapon/{B + 10008}");
+        e.Http.Override = null;
+        string stale = Router();
+        Assert.DoesNotContain("0001", stale);
+        Assert.Equal("router: stale since a network failure (last OK at " + ok["router: OK at ".Length..] + ")", stale);
+        Assert.True(e.Live.Session.RouterStale);
+        // the next read checks the router again and the page reads OK once more
+        int routers = e.Http.Count(Endpoints.RouterPath);
+        Assert.NotNull(await e.Get($"/Share/Preview/UserFileWeapon/{B + 10009}"));
+        Assert.Equal(routers + 1, e.Http.Count(Endpoints.RouterPath));
+        Assert.False(e.Live.Session.RouterStale);
+        Assert.StartsWith("router: OK at 2026-", Router());
+    }
+
+    [Fact]
     public async Task A_wall_clock_jump_neither_closes_the_session_nor_stops_the_ticks()
     {
         var e = Env();

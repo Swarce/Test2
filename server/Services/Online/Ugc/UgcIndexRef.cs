@@ -14,7 +14,6 @@ public sealed class UgcIndexRef
     public Dictionary<uint, uint> NextIndex { get; set; } = new();
     public ulong NextShareId { get; set; } = 1;
     public uint RewardScore { get; set; }
-    public bool CustomUserIcon { get; set; }
     /// <summary>AvatarInfo.iconMD5 while the player's icon is a custom one (iconId &lt; 0): the MD5-hex of the bytes served
     /// at <c>Show/UserFileUserIcon/&lt;avatarId&gt;</c>. "" otherwise.</summary>
     public string UserIconMd5 { get; set; } = "";

@@ -77,8 +77,12 @@ public static class UgcRules
     /// copies from records written before the cap.</summary>
     public static byte[] Capped(byte[] p) => p.Length <= MaxPropertyBytes ? p : [];
 
-    /// <summary>Bound on shares, shadows and follows per account.</summary>
+    /// <summary>Bounds per account on shares, shadows and follows, and per share on the update history
+    /// (<see cref="MaxHistory"/> snapshots).</summary>
     public const int MaxShares = 200, MaxShadows = 50, MaxFollows = 200, MaxHistory = 50;
+
+    /// <summary>Bound on the battle-season map votes of one week.</summary>
+    public const int MaxVotes = 200;
 
     /// <summary>Share id space: <c>avatarId * 100000 + n</c> (unique across the accounts of one device).</summary>
     public static ulong ShareId(ulong avatarId, ulong n) => avatarId * 100_000 + n;

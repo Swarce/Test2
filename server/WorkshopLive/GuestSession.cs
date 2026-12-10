@@ -12,7 +12,7 @@ public enum GuestSessionState { Closed, Opening, Open }
 public enum TokenRejectClass { REFUSED_FIRST_READ, EXPIRED, DIED_WHILE_OPEN }
 
 /// <summary>What <see cref="LiveSession"/> does after a rejection: one fresh login and one resend, or live off.</summary>
-internal readonly record struct RejectDecision(TokenRejectClass Class, string? OffReason);
+internal readonly record struct RejectDecision(string? OffReason);
 
 /// <summary>
 /// The long-lived owner of one guest login (design §K.4.1, user decision D6): the state (Closed -> Opening -> Open ->
@@ -42,12 +42,10 @@ public sealed class GuestSession : IAsyncDisposable
     private long _lastActivityTicks;
     private TimeSpan _openedAt;
     private HeldCloseReason? _closeReason;
-    private string _closeDetail = "";
     private TimeSpan _closedAt, _lastOpenFor;
     private TimeSpan? _heldClosedAt;
     private HeldCloseReason _heldCloseReason;
     private string? _pendingTokenNote;
-    private KeepAliveSummary? _lastSummary;
     private bool _prevDroppedEarly;
     private string? _droppedRepeat;
     private bool _lastFirstReadRefused;
@@ -301,13 +299,13 @@ public sealed class GuestSession : IAsyncDisposable
                 case GuestSessionState.Opening:
                     cts = _openingCts; gate = _openingGate;
                     _st = GuestSessionState.Closed;
-                    _closeReason = reason; _closeDetail = detail; _closedAt = now; _lastOpenFor = TimeSpan.Zero;
+                    _closeReason = reason; _closedAt = now; _lastOpenFor = TimeSpan.Zero;
                     line = $"game session closed during the login: {reason} ({detail}); nothing more is sent";
                     break;
                 case GuestSessionState.Open:
                     pump = _pump;
                     _st = GuestSessionState.Closed;
-                    _closeReason = reason; _closeDetail = detail; _closedAt = now; _lastOpenFor = now - _openedAt;
+                    _closeReason = reason; _closedAt = now; _lastOpenFor = now - _openedAt;
                     _heldClosedAt = now; _heldCloseReason = reason;
                     _pendingTokenNote = TokenNote(_token, now, dropped: true);
                     _token = null;
@@ -333,7 +331,7 @@ public sealed class GuestSession : IAsyncDisposable
             if (current && _st == GuestSessionState.Open)
             {
                 _st = GuestSessionState.Closed;
-                _closeReason = s.Reason; _closeDetail = s.Detail; _closedAt = now; _lastOpenFor = s.OpenFor;
+                _closeReason = s.Reason; _closedAt = now; _lastOpenFor = s.OpenFor;
                 _heldClosedAt = HeldCloseBasis(s, now); _heldCloseReason = s.Reason;
                 if (s.Reason.ServerEnded() && _token != null)
                 {
@@ -348,7 +346,7 @@ public sealed class GuestSession : IAsyncDisposable
             }
             else tokenNote = _pendingTokenNote ?? "token dropped";
             _pendingTokenNote = null;
-            if (current) { _lastSummary = s; _pump = null; }
+            if (current) _pump = null;
             string ack = s.LastAckAgo is { } a ? $"{a.TotalSeconds:0} s ago" : "never";
             string top = s.TopIds.Length > 0 ? $" ({s.TopIds})" : "";
             lines.Add($"game session closed: {s.Reason} after {s.OpenFor.TotalSeconds:0} s open ({s.Detail}); ticks {s.Ticks}, acks {s.Acks}, " +
@@ -415,8 +413,8 @@ public sealed class GuestSession : IAsyncDisposable
     /// second in a row switches live off; (b) EXPIRED - the token is orphaned (server-ended close) or no longer held (a
     /// race with a close / a newer login): drop it, one fresh login; (c) DIED_WHILE_OPEN - Open, same generation, good
     /// reads before: close and one fresh login; again within 10 minutes, or on the token of the login a previous (c)
-    /// triggered, live off. Returns the class and, for an off-switch, its reason (the caller calls SetProcessOff outside
-    /// any lock) plus the diagnostics line.
+    /// triggered, live off. Returns, for an off-switch, its reason (the caller calls SetProcessOff outside any lock) and
+    /// the diagnostics line, which names the class.
     /// </summary>
     internal (RejectDecision Decision, string Line) OnRejected(SessionToken token, int generation, string kind, string method)
     {
@@ -465,7 +463,7 @@ public sealed class GuestSession : IAsyncDisposable
             line = $"{extra}token refused ({kind}) on {method}: class {cls}; {diag}; action {(off != null ? "off" : "one login + resend")}";
         }
         if (close is { } c) Close(c, $"the token was refused ({kind})");
-        return (new RejectDecision(cls, off), line);
+        return (new RejectDecision(off), line);
     }
 
     /// <summary>The K.4.5 diagnostics of a token and the game session (no token value, id, address or account name).</summary>

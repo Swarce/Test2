@@ -403,6 +403,74 @@ public sealed class UgcTests
     }
 
     [Fact]
+    public void Cancelling_a_share_also_forgets_the_players_rating_of_it()
+    {
+        // polish ugc-live-08: share ids are never reused, so a rating of a cancelled share was kept forever
+        var e = new Env();
+        var (i, _) = e.Add(3, Gzip("rated map"u8.ToArray()), init: []);
+        ulong shareId = new ProtoReaderFields(Ok(e.Ugc.AddOrUpdateShareFile(Call("AddOrUpdateShareFile", w => { w.VarintField(1, 3); w.VarintField(2, i); })), "AddOrUpdateShareFileResponse")).V(2);
+        Assert.Equal("0801", Hex(Ok(e.Ugc.RateShareFile(Call("RateShareFile", w => { w.VarintField(1, shareId); w.VarintField(2, 4); })), "RateShareFileResponse")));
+        Assert.Equal(4, e.Acc.Online.Ugc.Rated[shareId]);
+        Assert.Empty(Ok(e.Ugc.CancelShareFile(Call("CancelShareFile", w => { w.VarintField(1, 3); w.VarintField(2, i); })), "CancelShareFileResponse"));
+        Assert.False(e.Acc.Online.Ugc.Rated.ContainsKey(shareId));
+    }
+
+    [Fact]
+    public void BatchDownloadShareFiles_serves_own_snapshots_and_skips_foreign_local_ids()
+    {
+        var e = new Env();
+        var content = Gzip("batch map"u8.ToArray());
+        var (i, _) = e.Add(3, content, init: []);
+        ulong shareId = new ProtoReaderFields(Ok(e.Ugc.AddOrUpdateShareFile(Call("AddOrUpdateShareFile", w => { w.VarintField(1, 3); w.VarintField(2, i); })), "AddOrUpdateShareFileResponse")).V(2);
+        var resp = Ok(e.Ugc.BatchDownloadShareFiles(Call("BatchDownloadShareFiles", w => { w.VarintField(1, shareId); w.VarintField(1, 77); w.VarintField(1, shareId); })), "BatchDownloadShareFilesResponse");
+        var entry = FieldChunks.Payload(Assert.Single(FieldChunks.Split(resp).Items, c => c.Field == 1).Raw);
+        Assert.Equal(shareId, new ProtoReaderFields(entry).V(1));
+        Assert.Equal(content, CommonCodec.ReadFields(entry).Single(f => f.Field == 2).Bytes);
+    }
+
+    [Fact]
+    public void MakeSuit_honours_a_free_index_refuses_when_the_slots_are_full_and_DropSuit_removes_it()
+    {
+        var e = new Env();
+        var made = Ok(e.Ugc.MakeSuit(Call("MakeSuit", w => { w.VarintField(1, 5); w.LenField(4, "Night Ops"u8.ToArray()); })), "MakeSuitResponse");
+        var r = new ProtoReaderFields(made);
+        Assert.Equal(1ul, r.V(1));                                                  // isSuccess
+        var file = new ProtoReaderFields(FieldChunks.Payload(FieldChunks.Split(made).Items.First(c => c.Field == 2).Raw));
+        Assert.Equal((ulong)UgcRules.Suit, file.V(1));
+        Assert.Equal(5ul, file.V(2));
+        Assert.Contains(FieldChunks.Split(made).Items, c => c.Field == 3);         // the (empty) SuitProperty is present
+        var suit = Assert.Single(e.Acc.Online.Ugc.Files, f => f.Type == UgcRules.Suit);
+        Assert.Equal((5u, "Night Ops"), (suit.Index, suit.Name));
+        // DropSuit removes it
+        Assert.Equal("0801", Hex(Ok(e.Ugc.DropSuit(Call("DropSuit", w => w.VarintField(1, 5))), "DropSuitResponse")));
+        Assert.DoesNotContain(e.Acc.Online.Ugc.Files, f => f.Type == UgcRules.Suit);
+        // every suit slot taken: isSuccess false, nothing stored
+        e.K.Edit(a => { for (uint n = 1; n <= UgcRules.Limit(a, UgcRules.Suit); n++) a.Online.Ugc.Files.Add(new UgcFile { Type = UgcRules.Suit, Index = 100 + n }); });
+        int before = e.Acc.Online.Ugc.Files.Count;
+        Assert.Empty(Ok(e.Ugc.MakeSuit(Call("MakeSuit", w => w.VarintField(1, 1))), "MakeSuitResponse"));
+        Assert.Equal(before, e.Acc.Online.Ugc.Files.Count);
+    }
+
+    [Fact]
+    public void AddUserFollow_at_the_follow_cap_answers_not_permitted_but_an_existing_follow_still_succeeds()
+    {
+        // polish ugc-live-07: at the cap nothing was stored, but the answer said success
+        var e = new Env();
+        ulong creator = OfficialIds.Base + 9_000;
+        e.K.Edit(a =>
+        {
+            for (int n = 0; n < UgcRules.MaxFollows; n++)
+                a.Online.Ugc.Follows.Add(new UgcFollow { Type = 2, FollowId = creator + (ulong)n });
+        });
+        var full = Ok(e.Ugc.AddUserFollow(Call("AddUserFollow", w => { w.VarintField(1, 2); w.VarintField(2, creator + 500); })), "AddUserFollowResponse");
+        Assert.Equal("08" + UgcApi.FollowNotPermitted.ToString("x2"), Hex(full));
+        Assert.Equal(UgcRules.MaxFollows, e.Acc.Online.Ugc.Follows.Count);
+        var again = Ok(e.Ugc.AddUserFollow(Call("AddUserFollow", w => { w.VarintField(1, 2); w.VarintField(2, creator + 3); })), "AddUserFollowResponse");
+        Assert.DoesNotContain(FieldChunks.Split(again).Items, c => c.Field == 1);   // errorCode SUCCESS
+        Assert.Contains(FieldChunks.Split(again).Items, c => c.Field == 2);
+    }
+
+    [Fact]
     public void Shadow_files_snapshot_an_own_map_for_a_room()
     {
         var e = new Env();

@@ -87,21 +87,16 @@ public static class OfficialRewrite
         catch (FormatException) { return []; }
     }
 
-    /// <summary>ShareFileData for the client: ids mapped, couponPrice dropped, extraData always present, the local
-    /// overlay applied.</summary>
-    public static byte[]? Share(byte[] raw, LocalAccount? acc) => Share(raw, acc, out _);
-
     /// <summary>
-    /// <see cref="Share(byte[], LocalAccount?)"/>; <paramref name="extraRestored"/> is true when the served extraData
-    /// is empty (the official item had no systemTags: before embLIVE2's fix such an item went out without field 28).
-    /// Field 28 is ALWAYS written (live_nre: four stock methods read <c>ugc.extraData.couponPrice</c> without a null
-    /// check - UGCItemInfo.InitUGCData, UGCPreviewWindow.ShowDetailPanel / OnDownloadBtnClicked / RefreshUI - and an
-    /// absent message is null in Google.Protobuf C#, while a zero-length one is an empty, non-null message). systemTags
-    /// are kept as sent; couponPrice is never sent (a non-zero price opens the coupon purchase dialog).
+    /// ShareFileData for the client: ids mapped, couponPrice dropped, extraData always present, the local overlay
+    /// applied. Field 28 is ALWAYS written, also when the official item has no systemTags (live_nre, fixed in embLIVE2:
+    /// four stock methods read <c>ugc.extraData.couponPrice</c> without a null check - UGCItemInfo.InitUGCData,
+    /// UGCPreviewWindow.ShowDetailPanel / OnDownloadBtnClicked / RefreshUI - and an absent message is null in
+    /// Google.Protobuf C#, while a zero-length one is an empty, non-null message). systemTags are kept as sent;
+    /// couponPrice is never sent (a non-zero price opens the coupon purchase dialog).
     /// </summary>
-    public static byte[]? Share(byte[] raw, LocalAccount? acc, out bool extraRestored)
+    public static byte[]? Share(byte[] raw, LocalAccount? acc)
     {
-        extraRestored = false;
         try
         {
             var fields = CommonCodec.ReadFields(raw);
@@ -116,7 +111,6 @@ public static class OfficialRewrite
             byte[] served = extra == null ? [] : WithoutField(extra, 2);
             fc.Remove(28);
             fc.Len(28, served);                     // present even when empty: extraData must never be null in the client
-            extraRestored = served.Length == 0;
             // a weapon's WeaponProperty.extraData (16) is read unchecked by ShowDetailPanel: added only when missing
             if (LastVarint(fields, 6) == UgcRules.Weapon)
             {
@@ -185,7 +179,9 @@ public static class OfficialRewrite
         catch (FormatException) { return null; }
     }
 
-    private static ulong UserInfoId(byte[] userInfo)
+    /// <summary>The user id (UserInfoData.details field 9 -> field 1), 0 when absent; throws FormatException on bad
+    /// bytes.</summary>
+    public static ulong UserInfoId(byte[] userInfo)
     {
         var d = Last(CommonCodec.ReadFields(userInfo), 9);
         return d == null ? 0 : LastVarint(CommonCodec.ReadFields(d), 1);

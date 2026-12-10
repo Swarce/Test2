@@ -123,17 +123,15 @@ public sealed class EmbLive2Tests : IDisposable
                      ("absent", null),
                  })
         {
-            var served = OfficialRewrite.Share(Official(extra), null, out bool restored);
+            var served = OfficialRewrite.Share(Official(extra), null);
             Assert.NotNull(served);
             var e28 = LastLen(served!, 28);
             Assert.True(e28 is { Length: 0 }, name);
-            Assert.True(restored, name);
             AssertClientSafe(served!);
             // the bytes on the wire: E2 01 00
             Assert.Contains("E20100", Convert.ToHexString(served!), StringComparison.Ordinal);
         }
-        var tagged = OfficialRewrite.Share(Official(w => w.LenField(28, FakeCatalogue.Msg(e => { e.PackedUInt32(1, [3, 7]); e.OptVarint(2, 9); }))), null, out bool r2);
-        Assert.False(r2);
+        var tagged = OfficialRewrite.Share(Official(w => w.LenField(28, FakeCatalogue.Msg(e => { e.PackedUInt32(1, [3, 7]); e.OptVarint(2, 9); }))), null);
         Assert.Equal(FakeCatalogue.Msg(e => e.PackedUInt32(1, [3, 7])), LastLen(tagged!, 28));
         Assert.Single(CommonCodec.ReadFields(tagged!), f => f.Field == 28);
     }
@@ -212,7 +210,6 @@ public sealed class EmbLive2Tests : IDisposable
         // every extraData kind of the synthetic catalogue came through: tagged, coupon only, absent, empty
         Assert.Contains(all, s => LastLen(s, 28) is { Length: > 0 });
         Assert.Contains(all, s => LastLen(s, 28) is { Length: 0 });
-        Assert.Contains("with an empty extraData", Logs);
     }
 
     // ================================================================== (A) workshop presence and every request

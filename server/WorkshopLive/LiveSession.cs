@@ -54,6 +54,7 @@ public sealed class LiveSession : IAsyncDisposable
     private GatedTransport? _transport;
     private RouterResult? _router;
     private DateTimeOffset _routerUtc;
+    private bool _routerStale;                                       // a network failure since the last router check
     private string? _boundOrigin;
     private TimeSpan? _lastDenialLog;
     private string? _lastDenial;
@@ -69,14 +70,15 @@ public sealed class LiveSession : IAsyncDisposable
     }
 
     public SendGate? Gate => _gate;
-    public RouterTargets? Targets => _router?.Targets;
     public bool GuestPresent => _guest != null || File.Exists(GuestIdentity.PathIn(_o.Dir));
     public SessionToken? Token => _guestSession.CurrentToken;
+    /// <summary>When the router was last accepted (null before the first accepted check).</summary>
     public DateTimeOffset? RouterUtc => _router == null ? null : _routerUtc;
-    public int LoginsThisProcess => _budget?.LoginsThisRun ?? 0;
+    /// <summary>A network failure since <see cref="RouterUtc"/>: the next read checks the router again first.</summary>
+    public bool RouterStale => _routerStale;
     public GuestSession Guest => _guestSession;
 
-    private bool RouterFresh => _router?.Targets != null && _o.Now() - _routerUtc < RouterTtl && _o.Now() >= _routerUtc;
+    private bool RouterFresh => _router?.Targets != null && !_routerStale && _o.Now() - _routerUtc < RouterTtl && _o.Now() >= _routerUtc;
 
     /// <summary>True when router + token are ready now (no wait, no traffic).</summary>
     public bool Ready => RouterFresh && _guestSession.HasToken;
@@ -285,6 +287,7 @@ public sealed class LiveSession : IAsyncDisposable
         _gate!.AcceptRouter(router);
         _router = router;
         _routerUtc = _o.Now();
+        _routerStale = false;
         _state.RecordSuccess("router OK");
         Log.Info("live", "router OK");
         return true;
@@ -363,7 +366,7 @@ public sealed class LiveSession : IAsyncDisposable
             }
             var req = build(_router!.Targets!.Frontend, token);
             OfficialResponse resp;
-            string? kind = null;
+            bool dropped = false;
             try { resp = await _transport!.SendAsync(req, _o.Budgets.ApiRead, ct).ConfigureAwait(false); }
             catch (TransportFailure tf) { OnTransportFailure(tf, req.Label); return null; }
             catch (GateRefused g) when (!_guestSession.IsCurrent(token, gen))
@@ -371,14 +374,14 @@ public sealed class LiveSession : IAsyncDisposable
                 // checker C8: the token was dropped (idle close, a refusal elsewhere) between building and sending
                 Log.Info("live", $"{req.Label}: the token was dropped while this read was being sent (game session {_guestSession.LastCloseReason}); not sent ({g.Reason})");
                 resp = null!;
-                kind = "dropped before the send";
+                dropped = true;
             }
             catch (GateRefused g) { Log.Warn("live", $"internal: the send gate refused {req.Label} ({g.Reason}); it was not sent"); return null; }
             catch (OperationCanceledException) { _state.RecordFailure($"{req.Label}: no answer within the budget", unreachable: false); return null; }
 
-            if (kind == null)
+            if (!dropped)
             {
-                var (answer, auth, why) = Classify(resp, method, req.Label);
+                var (answer, auth) = Classify(resp, method, req.Label);
                 if (auth == null)
                 {
                     if (answer == null) return null;
@@ -388,7 +391,6 @@ public sealed class LiveSession : IAsyncDisposable
                 var (decision, line) = _guestSession.OnRejected(token, gen, auth, method.ToString());
                 Log.Info("live", line);
                 if (decision.OffReason is { } off) { _state.SetProcessOff(off); return null; }
-                _ = why;
             }
             if (attempt > 0) return null;
             if (!await EnsureLoginAsync(_o.Budgets.FirstSessionWait, ct).ConfigureAwait(false))
@@ -411,41 +413,41 @@ public sealed class LiveSession : IAsyncDisposable
     /// <summary>The answer, or the auth-rejection kind (HTTP 401, ugc TOKEN_INVALID 5, errorCode 4 on a list method). HTTP
     /// 403 is an ordinary failure (the stock client maps it to a generic error, not an auth code: checker C6); errorCode 4 on
     /// a by-id read means "absent" (no token action, no breaker failure).</summary>
-    private (ApiAnswer? Answer, string? Auth, string Why) Classify(OfficialResponse resp, ApiMethod method, string label)
+    private (ApiAnswer? Answer, string? Auth) Classify(OfficialResponse resp, ApiMethod method, string label)
     {
         int st = resp.Http.Status;
-        if (st == 401) return (null, "HTTP 401", "");
+        if (st == 401) return (null, "HTTP 401");
         if (st == 429)
         {
             var d = resp.Http.RetryAfter is { } ra && ra > LiveState.RateLimitPause ? ra : LiveState.RateLimitPause;
             _state.Pause(d, $"{label}: HTTP 429 Too Many Requests");
-            return (null, null, "");
+            return (null, null);
         }
-        if (st != 200) { _state.RecordFailure($"{label}: HTTP {st}", unreachable: false); return (null, null, ""); }
+        if (st != 200) { _state.RecordFailure($"{label}: HTTP {st}", unreachable: false); return (null, null); }
         ApiAnswer a;
         try { a = ResponseParsers.ParseApiResponse(resp.Http.Body); }
         catch (Exception e) when (e is FormatException or OverflowException or ArgumentException)
         {
             _state.RecordFailure($"{label}: not an APIResponse", unreachable: false);
-            return (null, null, "");
+            return (null, null);
         }
         var web = ResponseParsers.UgcWebResponseCode(a);
-        if (web == Endpoints.UgcWebResponseTokenInvalid) return (null, "TOKEN_INVALID (5)", "");
-        if (web == RequestDuplicated) { _state.Pause(LiveState.RateLimitPause, $"{label}: RequestDuplicated"); return (null, null, ""); }
+        if (web == Endpoints.UgcWebResponseTokenInvalid) return (null, "TOKEN_INVALID (5)");
+        if (web == RequestDuplicated) { _state.Pause(LiveState.RateLimitPause, $"{label}: RequestDuplicated"); return (null, null); }
         if (a.ErrorCode == ApiAnswer.PermissionDenied)
         {
-            if (IsList(method)) return (null, "errorCode 4", "");
+            if (IsList(method)) return (null, "errorCode 4");
             Log.Info("live", $"{label}: errorCode 4 PermissionDenied on a by-id read: those ids are treated as absent");
-            return (null, null, "");
+            return (null, null);
         }
         if (a.ErrorCode != ApiAnswer.Success)
         {
             _state.RecordFailure($"{label}: errorCode {a.ErrorCode} {ApiAnswer.CodeName(a.ErrorCode)}", unreachable: false);
-            return (null, null, "");
+            return (null, null);
         }
-        if (a.TypeUrl != Endpoints.ResponseTypeUrl(method)) { _state.RecordFailure($"{label}: unexpected answer type", unreachable: false); return (null, null, ""); }
+        if (a.TypeUrl != Endpoints.ResponseTypeUrl(method)) { _state.RecordFailure($"{label}: unexpected answer type", unreachable: false); return (null, null); }
         _state.RecordSuccess(label);
-        return (a, null, "");
+        return (a, null);
     }
 
     /// <summary>ugc.client WebResponse.ErrorCode RequestDuplicated (design §L.3.7, I).</summary>
@@ -487,7 +489,7 @@ public sealed class LiveSession : IAsyncDisposable
                 _state.SetProcessOff("the phone's HTTPS bridge is unavailable or switched off");
                 break;
             case FailureKind.Dns or FailureKind.Connect or FailureKind.Tls or FailureKind.Refused:
-                _routerUtc = DateTimeOffset.MinValue;                   // refresh the router after a network failure
+                _routerStale = true;                                    // refresh the router after a network failure
                 _state.RecordFailure(text, unreachable: true);
                 break;
             default:

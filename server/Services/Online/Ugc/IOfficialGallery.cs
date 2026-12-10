@@ -100,9 +100,8 @@ public interface IOfficialGallery : IAsyncDisposable
     /// <summary>The item and its Data for a local copy, or null. Never sends an official copy call.</summary>
     Task<OfficialCopySource?> CopySourceAsync(bool shadow, ulong officialId, CancellationToken ct);
 
-    /// <summary>A cached official share or shadow (no traffic), or null.</summary>
+    /// <summary>A cached official share (no traffic), or null.</summary>
     byte[]? CachedShare(ulong officialId);
-    byte[]? CachedShadow(ulong officialId);
 
     /// <summary>Cached official shares of a type (0 = any) whose name contains <paramref name="keyword"/> (no traffic):
     /// the keyword search while live search is off.</summary>

@@ -507,6 +507,46 @@ public sealed class LiveGalleryTests : IDisposable
     }
 
     [Fact]
+    public async Task The_version_history_of_a_seen_official_share_passes_through_and_nothing_else_is_sent()
+    {
+        var e = Env();
+        await e.Rank(1, 1, 0, 12);
+        e.Http.Clear();
+        ulong seen = B + FakeCatalogue.ShareId(1, 1);
+        Task<byte[]> History(ulong id) => e.Dispatch("GetShareFileVersionInfo", w => { w.VarintField(1, id); w.VarintField(4, 10); });
+        // a share the gate saw in a list: one A8 read, its answer served unchanged
+        var passed = await History(seen);
+        var version = Assert.Single(LiveEnv.Items(passed, 2));
+        Assert.Equal("synthetic first version", Encoding.UTF8.GetString(OnlineKit.Field(version, 2)));
+        Assert.Equal(1, e.Http.Count("/GetShareFileVersionInfo"));
+        Assert.Equal(seen - B, (ulong)LiveEnv.InnerVarint(e.Http.Requests.Last(), 1));
+        // an official id never seen: nothing is sent, the local (empty) answer
+        Assert.Empty(await History(B + 999_999));
+        Assert.Equal(1, e.Http.Count("/GetShareFileVersionInfo"));
+        // live off: nothing is sent, also for the seen share
+        e.Live.SetPlayerSwitch(false);
+        int before = e.Http.Requests.Count;
+        Assert.Empty(await History(seen));
+        Assert.Equal(before, e.Http.Requests.Count);
+    }
+
+    [Fact]
+    public async Task Cached_official_creators_are_served_while_live_is_off_and_nothing_is_sent()
+    {
+        // polish ugc-live-09: GetShareFile served cached official shares while live was off, GetUserInfoByIds hid their
+        // creators
+        var e = Env();
+        await e.Rank(1, 1, 0, 12);
+        ulong creator = B + FakeCatalogue.Creator(1);
+        e.Live.SetPlayerSwitch(false);
+        e.Http.Clear();
+        var infos = await e.Dispatch("GetUserInfoByIds", w => w.LenField(1, Packed(creator, B + 999_999)));
+        var info = Assert.Single(LiveEnv.Items(infos, 1));
+        Assert.Equal(creator, CommonCodec.Varints(OnlineKit.Field(info, 9))[1]);
+        Assert.Empty(e.Http.Requests);
+    }
+
+    [Fact]
     public async Task Data_that_is_not_a_creation_and_an_unknown_item_are_TARGET_FILE_INVALID()
     {
         var e = Env();
