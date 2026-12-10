@@ -78,6 +78,32 @@ public sealed class GameConfig
     public IReadOnlyDictionary<uint, GuildStoreRow> GuildStore => Get("guild_store", ConfigTables.GuildStore, None<GuildStoreRow>());
     public ConstRow Const => Get("const", ConfigTables.Const, ConstRow.Defaults);
 
+    /// <summary>
+    /// Decode every table now (instead of on first use) and log one summary line with the row count of each, plus one
+    /// FALLBACK warning naming the tables that came out empty (each consumer then uses its documented fallback). The
+    /// host runs it once in the background at start, so the bundle is parsed before the first login and a device log
+    /// shows whether the config was read from the installed APK. Returns the counts by TextAsset name.
+    /// </summary>
+    public IReadOnlyDictionary<string, int> WarmUp()
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal)
+        {
+            ["system_weapon"] = SystemWeapons.Count, ["system_weapon_skin"] = WeaponSkins.Count, ["weapon_inlay"] = WeaponInlays.Count,
+            ["system_armor"] = SystemArmors.Count, ["armor_inlay"] = ArmorInlays.Count, ["AllDefenseModules"] = DefenseModules.Count,
+            ["badge"] = Badges.Count, ["chat_phiz"] = ChatPhizs.Count, ["AllSurvivalModeStrategyToolSkin"] = SurvivalToolSkins.Count,
+            ["AllBattlePassTaskConfigs"] = BattlePassTasks.Count, ["task"] = Tasks.Count, ["AllCouponItemGroups"] = CouponItems.Count,
+            ["AllHomelandFishAttribute"] = HomelandFish.Count, ["AllHomelandFishingBaitAttribute"] = HomelandBaits.Count,
+            ["AllHomelandFishingRodAttribute"] = HomelandRods.Count, ["homeland_props"] = HomelandProps.Count, ["guild_store"] = GuildStore.Count,
+            ["const"] = ReferenceEquals(Const, ConstRow.Defaults) ? 0 : 1,
+        };
+        foreach (var k in Enum.GetValues<SpecialOfferKind>()) counts[SpecialOfferTableName(k)] = SpecialOffersOf(k).Count;
+        foreach (var t in Enum.GetValues<CosmeticTable>()) counts[CosmeticTableName(t)] = Ids(t).Count;
+        Log.Info("config", "tables: " + string.Join(" ", counts.Select(kv => $"{kv.Key}={kv.Value}")));
+        var empty = counts.Where(kv => kv.Value == 0).Select(kv => kv.Key).ToList();
+        if (empty.Count > 0) Log.Warn("config", $"FALLBACK: {empty.Count} of {counts.Count} tables empty ({string.Join(", ", empty)})");
+        return counts;
+    }
+
     /// <summary>Cache key of the combined special-offer list (not a TextAsset).</summary>
     public const string AllSpecialOffersKey = "AllSpecialOfferPacks";
 

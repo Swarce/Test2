@@ -1,6 +1,7 @@
 using Cnr.Services.Account;
 using Cnr.Services.Kbe;
 using Cnr.Services.Online.Common;
+using Cnr.Services.Online.Config;
 using Cnr.Services.Online.Rewards;
 using Cnr.Services.Online.Weapons;
 
@@ -120,12 +121,20 @@ public sealed class EquipHandlers : ICommonHandler
 
     // ---- armor -------------------------------------------------------------------------------------------------
 
-    /// <summary>The armor type of an armor: system armors from the system_armor table, custom ones from the type stored
-    /// by reqActiveCustomArmorNew; 0 when unknown.</summary>
+    /// <summary>The armor type of an armor: system armors from the system_armor table (or, when that table is empty
+    /// because the config could not be read, from the build-time snapshot <see cref="SystemArmorTypes"/>), custom ones
+    /// from the type stored by reqActiveCustomArmorNew; 0 when unknown.</summary>
     public static uint ArmorTypeOf(CommonCtx ctx, LocalAccount a, uint armorId, bool isSystem)
         => isSystem
-            ? (ctx.Config.SystemArmors.TryGetValue(armorId, out var row) ? row.ArmorType : 0)
+            ? SystemArmorTypeOf(ctx.Config.SystemArmors, armorId)
             : a.Online.Equip.CustomArmorTypes.GetValueOrDefault(armorId);
+
+    /// <summary>A system armor's type from the run-time table, or from the build-time snapshot when the run-time table
+    /// is empty; 0 when unknown.</summary>
+    public static uint SystemArmorTypeOf(IReadOnlyDictionary<uint, SystemArmorRow> runtime, uint armorId)
+        => runtime.Count > 0
+            ? (runtime.TryGetValue(armorId, out var row) ? row.ArmorType : 0)
+            : SystemArmorTypes.Table.GetValueOrDefault(armorId);
 
     /// <summary>Make sure the stored plans list has exactly <see cref="ArmorPlans"/> entries.</summary>
     public static void EnsurePlans(EquipState e)

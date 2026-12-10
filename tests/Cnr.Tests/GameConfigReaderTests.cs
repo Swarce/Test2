@@ -138,6 +138,56 @@ public class GameConfigReaderTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void Maps_parsing_lists_every_apk_of_this_package_base_first()
+    {
+        string[] lines =
+        [
+            "7a00000000-7a00100000 r--p 00000000 fe:2e 123  /data/app/~~x==/com.google.android.webview-ab==/base.apk",
+            "7c00000000-7c00100000 r--p 00000000 fe:2e 125  /data/app/~~q1==/com.joydo.minestrikenew-Xy7==/split_config.arm64_v8a.apk",
+            "7c10000000-7c10100000 r--p 00100000 fe:2e 125  /data/app/~~q1==/com.joydo.minestrikenew-Xy7==/split_config.arm64_v8a.apk",
+            "7d00000000-7d00100000 r--p 00000000 fe:2e 126  /data/app/~~q1==/com.joydo.minestrikenew-Xy7==/base.apk",
+            "7e00000000-7e00100000 r--p 00000000 fe:2e 127  /data/app/~~q1==/com.joydo.minestrikenew-Old==/base.apk (deleted)",
+            "7f00000000-7f00100000 r--p 00000000 fe:2e 128  /x.apk",
+            "7f10000000-7f10100000 r--p 00000000 00:00 0    [anon:dalvik]",
+        ];
+        Assert.Equal(["/data/app/~~q1==/com.joydo.minestrikenew-Xy7==/base.apk",
+            "/data/app/~~q1==/com.joydo.minestrikenew-Xy7==/split_config.arm64_v8a.apk"], ApkLocator.FindInstalledApks(lines));
+        Assert.Equal(["/data/app/~~q1==/com.joydo.minestrikenew-Xy7==/split_config.arm64_v8a.apk"], ApkLocator.FindInstalledApks(lines[..3]));
+        Assert.Empty(ApkLocator.FindInstalledApks(lines[..1]));
+    }
+
+    [Fact]
+    public void The_bundle_is_taken_from_the_first_package_that_has_it()
+    {
+        var dir = TestData.TempDir();
+        var bundle = ConfigSynth.Bundle([("const", new byte[] { 0x30, 0x05 })], infoAtEnd: false);
+        var without = Path.Combine(dir, "base.apk");
+        File.WriteAllBytes(without, ConfigSynth.Zip([("AndroidManifest.xml", new byte[64], CompressionLevel.Optimal)]));
+        var with = Path.Combine(dir, "split_UnityDataAssetPack.apk");
+        File.WriteAllBytes(with, ConfigSynth.Zip([("assets/aa/Android/configs_assets_all_77.bundle", bundle, CompressionLevel.NoCompression)]));
+        var missing = Path.Combine(dir, "missing.apk");
+
+        Assert.Equal(bundle, ApkLocator.ReadConfigBundle([missing, without, with]));
+        Assert.Equal(5, new GameConfig(ApkLocator.ForPackages([without, with])).Const.FriendCap);
+        var e = Assert.Throws<FileNotFoundException>(() => ApkLocator.ReadConfigBundle([missing, without]));
+        Assert.Contains("2 package(s)", e.Message);
+        Assert.Empty(new GameConfig(ApkLocator.ForPackages([without])).SystemArmors);     // warning, empty, no exception
+    }
+
+    [Fact]
+    public void Warm_up_decodes_every_table_and_counts_rows()
+    {
+        var dir = TestData.TempDir();
+        File.WriteAllBytes(Path.Combine(dir, "const.bytes"), [0x30, 0x09]);
+        var counts = new GameConfig(new DirectoryConfigSource(dir)).WarmUp();
+        Assert.Equal(1, counts["const"]);
+        Assert.Equal(0, counts["system_armor"]);
+        Assert.Equal(GameConfig.TableNames.Count, counts.Count);
+        Assert.All(GameConfig.TableNames, n => Assert.True(counts.ContainsKey(n), n));
+        Assert.Equal(0, GameConfig.Empty.WarmUp()["const"]);        // no source: everything on its fallback
+    }
+
+    [Fact]
     public void Resolve_prefers_the_test_folder_then_the_configured_package()
     {
         var dir = TestData.TempDir();
@@ -376,6 +426,24 @@ public class GameConfigReaderTests(ITestOutputHelper output)
         Assert.Equal(["Add(l, 4, 1, 7, 0, 1);", "Add(l, 1, 0, 0, 0, 0);"], chest);   // index order, None -> 0
     }
 
+    [Fact]
+    public void Armor_type_generator_writes_an_empty_partial_without_a_game_copy()
+    {
+        var root = RepoRoot();
+        var python = FindOnPath("python3");
+        if (root == null || python == null) Assert.Skip("python3 or the repo checkout not available");
+        var outFile = Path.Combine(TestData.TempDir(), "SystemArmorTypes.g.cs");
+        var psi = new System.Diagnostics.ProcessStartInfo(python, ["-I", Path.Combine(root, "tools", "gen_armor_types.py"), TestData.TempDir(), outFile])
+        { RedirectStandardOutput = true, RedirectStandardError = true };
+        using var p = System.Diagnostics.Process.Start(psi)!;
+        p.WaitForExit(60_000);
+        Assert.Equal(0, p.ExitCode);
+        var text = File.ReadAllText(outFile);
+        Assert.Contains("public static partial class SystemArmorTypes", text);
+        Assert.Contains("static partial void Load(Dictionary<uint, uint> t)", text);
+        Assert.DoesNotContain("t[", text);
+    }
+
     private static string? RepoRoot()
     {
         for (var d = new DirectoryInfo(AppContext.BaseDirectory); d != null; d = d.Parent)
@@ -437,6 +505,14 @@ public class GameConfigReaderTests(ITestOutputHelper output)
         Check(cfg.Ids(CosmeticTable.UserIconFrames).Any(r => r.IsDefault), "user_icon_frame free ids");
         Check(cfg.Ids(CosmeticTable.MonsterSkins).Any(r => r.IsDefault), "MonsterSkins default ids");
         Check(cfg.Const.FriendCap > 0 && cfg.Const.GuildDailySignLimit > 0, "const caps");
+        // 107 needs exchangeType 29 or 33 on the weapons it spends debris for
+        Check(cfg.SystemWeapons.Values.Any(w => w.ExchangeType is 29 or 33 && w.Debris > 0), "system_weapon exchangeType + debris");
+        // the build-time armor-type snapshot (when generated) agrees with the run-time table
+        if (SystemArmorTypes.IsAvailable)
+            Check(cfg.SystemArmors.Count == SystemArmorTypes.Table.Count
+                  && cfg.SystemArmors.All(kv => SystemArmorTypes.Table.GetValueOrDefault(kv.Key) == kv.Value.ArmorType), "armor-type snapshot");
+        // the warm-up summary covers every table and none comes out empty
+        Check(new GameConfig(src).WarmUp().Values.All(n => n > 0), "warm-up counts");
     }
 
     // ---- helpers -----------------------------------------------------------------------------------------------------

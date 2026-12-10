@@ -122,12 +122,16 @@ event exchange 5, ...) and reach the client through `onDailyContent` at login an
 ## 2. Game config at runtime
 
 The config TextAssets are read from the player's own installed APK, never copied out of the process and never
-committed. Source: in the embedded host this package's `base.apk` found through `/proc/self/maps`; in the standalone
+committed. Source: in the embedded host this package's `base.apk` found through `/proc/self/maps` (then the other
+APKs mapped from the same install folder, in case the bundle is in a split); in the standalone
 host `--game`, `ServerSettings.GameApk` or `CNR_XAPK`; in tests `ServerSettings.GameConfigDir` (a folder of synthetic
 TextAsset files) or preloaded rows. The reader opens the ZIP central directory, finds the config bundle, reads its
 UnityFS container (LZ4 blocks), the serialized file and its TextAssets, and decodes only the fields the server needs.
-The first access loads the bundle once; any failure (no APK, another format, a decode error) logs one warning and
-yields an empty table. Every consumer has a fallback: the ownership seed shrinks to persisted grants, chests fall back
+The host warms the config up in the background at start (one `config tables:` summary line with every row count, and a
+`FALLBACK` warning naming the empty tables), so the bundle is parsed before the first login and a device log shows
+whether it was read; any failure (no APK, another format, a decode error) logs one warning and yields an empty table.
+When the run-time `system_armor` table is empty, the armor type of a system armor comes from a build-time snapshot
+(`SystemArmorTypes.g.cs`, git-ignored, written by `tools/gen_armor_types.py` from `CNR_XAPK` in `scripts/build.sh`). Every consumer has a fallback: the ownership seed shrinks to persisted grants, chests fall back
 to generic pools, task lists to none, shops to refusals.
 
 Tables used: system weapons (grades, minimum levels, relations), weapon skins (skin chest pools), weapon inlay cards,
@@ -158,7 +162,9 @@ Weapon-skin chests (four pools, x1 and x10; owned skins become debris), weapon r
 discard, reset; a daily top-up of 99 modifiers per weapon type), inlay card debris, the card chest (KBE 101) and the
 debris-to-card exchange (KBE 99), weapon relations (clamped to the client's maximum) and their rewards, promotion buys,
 monster retrofit and factors, the component exchange (KBE 108), expired try cards (KBE 53, with the alias 99 prompt),
-and custom armor activation (KBE 70). Event-gated weapon tries stay refused (their source event or offer is not
+and custom armor activation (KBE 70). KBE 105 (debris exchange) and 107 mirror the client's own deduction: the skin's
+`debris` from `weaponSkinDebris[skinId]`, the weapon's `debris` from `systemWeaponDebris[id]` (exchangeType 29) or from
+`weaponComponents[defaultGrade]` (exchangeType 33), the entry removed at or below the cost. Event-gated weapon tries stay refused (their source event or offer is not
 emulated).
 
 ### 3.3 Badges
@@ -193,7 +199,9 @@ recharge benefits) are refused; `recall/*` and the Anniversary26 teams answer ty
 
 The home Treasure chest (`CommonSlots`, which used to hang), the UGC custom-skin entry reward, coupon shops
 (`BuyItemWithCoupon` from the client's coupon item groups with daily / all-time limits; `PurchaseWithCoupon` for
-special offers, weapon rebuild cards, the growth fund and VIP cards; every coupon spent fills the cumulative recharge
+special offers, weapon rebuild cards and the products whose names are constants at the client's call sites: growth
+fund `specialoffer10dollar`/`GrowthFund`, GemBoost `specialoffer3dollar`/`GemBoost` (VIP type 4, 15 days, INFERRED),
+Social VIP `socialpack` (30 days), crafting VIP `craftingvip7days` / `craftingvip30days` (VIP type 1); every coupon spent fills the cumulative recharge
 counter), special offers generated per day by weight and level, the COCGacha light event (draws, pity, staged rewards,
 exchanges, the daily exchange), the FestivalGacha event VIP (draws, collections, gift records, task counters), the
 cumulative recharge rewards and DailyBattle (special-boss rewards counted by a match hook). Pumpkins and Xmas event
@@ -273,27 +281,31 @@ the typed-empty fallback (rank and battle-season boards, account screens, dun-16
 
 Skin and card chest grade weights, duplicate and card debris rates, the card exchange cost 50, component exchange
 rates, badge roll odds and the three-day chance-up window, the custom armor item count 3; the COCGacha / FestivalGacha
-stand-in pools, stage thresholds and pity, DailyBattle tiers, coupon catalog prices (a flat 100) and product-name
-matching; battle-pass task progress mapping, the "Classic" mode set, extra-gift contents, growth-fund gems, the
-upgrade cost 0; homeland starter amounts, fish quality weights, the prayer pool, Colee pity and amounts; guild upgrade
-spending its funds, bot replies, NPC guild contents, the mail expiry of 365 days; the UGC week flag of the
-battle-season map status, the share counter keys, the homeland content file name, the summary GET formats and the cap
-for types without a slot limit. Each is a named constant in its feature folder.
+stand-in pools, stage thresholds and pity, DailyBattle tiers, coupon catalog prices (a flat 100), the GemBoost days
+(15) and the VIP days per product; battle-pass task progress mapping, the "Classic" mode set, extra-gift contents,
+growth-fund gems, the upgrade cost 0; homeland starter amounts, fish quality weights, the prayer pool, Colee pity and
+amounts; guild upgrade spending its funds, bot replies, NPC guild contents, the mail expiry of 365 days; the UGC week
+flag of the battle-season map status, the share counter keys, the homeland content file name, the summary GET formats
+and the cap for types without a slot limit. Each is a named constant in its feature folder.
 
 ## 7. Known gaps (deferred)
 
 * The real config bundle has not been read on a device from the installed `base.apk` (the real-game test reads it on
-  the computer from `CNR_XAPK`).
+  the computer from `CNR_XAPK`; the xapk's base split holds the bundle, stored). The start-up `config tables:` line
+  will show it. Only the armor types have a build-time fallback; with an empty config the ownership seed, emotes
+  (`chat_phiz`), the battle-pass task list, tasks / achievements and coupon groups still fall back to empty.
 * Theme chests, the FestivalGacha / COCGacha full pools and handbook level rewards need an emulator pass over the
   client's constructors.
-* Not mirrored: KBE 105/107 debris deductions, KBE 69 custom skin level, KBE 72 weapon-effect write-through (needs the
+* Not mirrored: KBE 69 custom skin level, KBE 72 weapon-effect write-through (needs the
   weapon-effect config decoder); the custom-mode result (KBE 51) does not push the mode achievement update.
 * Chest-driven battle-pass tasks and level speed-up key 2 (no hook from the chest handler); season tasks that need a
   ranked or survival season; achievement tasks whose data the server never receives.
 * Guild-battle lobby notifies, bot member activity, the CHAT TCP service.
 * UGC preview downloads (404), BuySuit from other players, election and reviewer tools.
-* PurchaseWithCoupon product names other than special offers and rebuild cards are matched heuristically; a device log
-  of the real names is needed.
+* PurchaseWithCoupon: the novice packs (`Newbie2:1..4`) and the rookie benefits pack (`MARKET_SPECIAL_2`) answer
+  InvalidProduct (their contents are not known offline); data-driven storefronts (gem / coin packs of
+  RechargeManager, the ad-free card, ice-fishing and Xmas lucky packs, InAppGift) answer InvalidProduct unless their
+  name is a special offer's. Each refusal logs both strings, so a device log names the missing products.
 * Explicit listener cases (equip/unequip weapon, store kinds) still drop a malformed body without a reply, as before
   this wave.
 
@@ -303,15 +315,18 @@ All items: expected; to be confirmed on a device.
 
 1. Login: no new popups; the lobby battle-pass button is visible; mailbox red dot; the weekly-retain home button; the
    homeland opens with 2000 coins and a rod. The server log has no `FALLBACK` line for HintLogin,
-   GetRecommendLikes, AutoTakeRewardHint, GetBattleSeasonMapStatus or the benefit polls.
+   GetRecommendLikes, AutoTakeRewardHint, GetBattleSeasonMapStatus or the benefit polls. The log has one
+   `config tables:` line (row counts, all non-zero) and a `config bundle found in base.apk` line.
 2. Warehouse: equip armor plans 1 and 2, activate and upgrade a defense module, equip a skin (alias 30), sprays,
    frames and kill icons; relogin: all still equipped.
 3. Chests: weapon-skin chest A x1 and x10, the card chest, the home Treasure chest; relogin: items owned, debris shown.
+   Then exchange a weapon skin for its debris and a weapon for weapon debris; relogin: the debris stays spent.
 4. Battle pass: claim all tiers, the task tab shows today's tasks, online minutes tick every minute, post-match exp in
    BR / Mutation (capped at 50); relogin keeps the claimed state.
 5. Ads: any "free" button, then "skip with coupon", then the reward is granted and the coupon balance shown.
 6. Event tabs: COCGacha draw x1 / x10 and exchange, DailyBattle, FestivalGacha, cumulative recharge after a coupon
-   purchase; the special-offer shop contents.
+   purchase; the special-offer shop contents; the growth fund, GemBoost, Social VIP and crafting VIP bought with
+   coupons (relogin: active). Any `PurchaseWithCouponRequest` refusal line names a product still missing.
 7. Homeland: guide reward, try and commit fishing, sell, buy a rod, exchange, Colee gifts and draw; relogin keeps it.
 8. Guild: create (then the icon upload and its change notify), sign in, donate, buy store item 3 (weapon 74 owned after
    relogin), join an NPC guild, a guild chat line shows.

@@ -130,6 +130,27 @@ public sealed class EquipOnlineTests
     }
 
     [Fact]
+    public void System_armor_type_falls_back_to_the_build_snapshot_only_when_the_runtime_table_is_empty()
+    {
+        var runtime = new Dictionary<uint, SystemArmorRow> { [417] = new(417, 1) };
+        Assert.Equal(1u, EquipHandlers.SystemArmorTypeOf(runtime, 417));
+        Assert.Equal(0u, EquipHandlers.SystemArmorTypeOf(runtime, 1));          // a non-empty table is authoritative
+        var none = new Dictionary<uint, SystemArmorRow>();
+        if (!SystemArmorTypes.IsAvailable)
+        {
+            Assert.Equal(0u, EquipHandlers.SystemArmorTypeOf(none, 1));         // no snapshot generated: unknown
+            // and the plan equip refuses (isSuccess=false), it does not hang
+            var k = new OnlineKit();
+            Assert.Empty(k.Common("EquipPlannedArmorRequest", w => { w.VarintField(1, 1); w.VarintField(2, 1); w.VarintField(3, 1); w.VarintField(4, 1); }).Value);
+            return;
+        }
+        var (id, type) = SystemArmorTypes.Table.First();
+        Assert.Equal(type, EquipHandlers.SystemArmorTypeOf(none, id));
+        var kit = new OnlineKit();                                                // config with no system_armor table
+        Assert.StartsWith("0801", Hex(kit.Common("EquipPlannedArmorRequest", w => { w.VarintField(1, 1); w.VarintField(2, id); w.VarintField(3, 1); w.VarintField(4, 1); }).Value));
+    }
+
+    [Fact]
     public async Task Custom_armor_activation_stores_its_type_for_the_plan_equip()
     {
         var k = new OnlineKit();

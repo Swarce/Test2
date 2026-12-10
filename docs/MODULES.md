@@ -54,8 +54,8 @@ expected behaviour, to be confirmed on a device.
   are listed in the tests).
 - **Game config** comes from the player's own APK at runtime through `GameConfig`; a missing table is empty and every
   consumer has a fallback. No config data in the repo. `Online/Config`: `ApkLocator` picks the source
-  (`GameConfigDir` for tests, `GameApk` / `CNR_XAPK` for the standalone host, this package's `base.apk` from
-  `/proc/self/maps` in the embedded host), `ZipDir` / `UnityFs` / `Lz4` / `SerializedFile` read the TextAssets of the
+  (`GameConfigDir` for tests, `GameApk` / `CNR_XAPK` for the standalone host, this package's `base.apk` and then its
+  other mapped APKs from `/proc/self/maps` in the embedded host; `GameConfig.WarmUp` logs the row counts at start), `ZipDir` / `UnityFs` / `Lz4` / `SerializedFile` read the TextAssets of the
   config bundle on first use, and `Tables/ConfigTables.cs` decodes them (field numbers noted per table). Expected to
   work on the device's installed APK; to be confirmed on a device.
 - **Inventory features** (step 2; expected, to be confirmed on a device): `Online/Equip` (equip and cosmetics

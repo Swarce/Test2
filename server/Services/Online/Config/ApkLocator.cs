@@ -9,7 +9,8 @@ namespace Cnr.Services.Online.Config;
 /// <item><see cref="ServerSettings.GameApk"/>: the player's own .apk or .xapk (the standalone host fills it from
 /// <c>CNR_XAPK</c>, see <see cref="FromEnvironment"/>);</item>
 /// <item>the embedded host: the game's own <c>base.apk</c>, found in <c>/proc/self/maps</c> inside this package's
-/// install folder (the rule the native map selector uses).</item>
+/// install folder (the rule the native map selector uses), then the other APKs mapped from that folder (splits,
+/// install-time asset packs) in case the bundle is not in the base APK of the installed copy.</item>
 /// </list>
 /// Nothing is read until the first table is used, and nothing leaves the process.
 /// </summary>
@@ -33,11 +34,11 @@ public static class ApkLocator
             Log.Info("config", "game config from the configured game package (read on first use)");
             return ForPackage(s.GameApk);
         }
-        var installed = FindInstalledApk();
-        if (installed != null)
+        var installed = FindInstalledApks();
+        if (installed.Count > 0)
         {
-            Log.Info("config", "game config from the installed game APK (read on first use)");
-            return ForPackage(installed);
+            Log.Info("config", $"game config from the installed game APK ({installed.Count} candidate APK(s), read on first use)");
+            return ForPackages(installed);
         }
         Log.Info("config", "no game config source: online features use their fallbacks");
         return null;
@@ -53,15 +54,66 @@ public static class ApkLocator
     /// <summary>A lazy source over an .apk or .xapk file.</summary>
     public static BundleConfigSource ForPackage(string path) => new(() => ReadConfigBundle(path));
 
-    /// <summary>This package's base.apk from <c>/proc/self/maps</c>, or null (not on Android, or not readable).</summary>
-    public static string? FindInstalledApk()
+    /// <summary>A lazy source over the first of <paramref name="paths"/> that holds the config bundle (each tried in
+    /// order; the one used is logged). Throws, inside the source, when none holds it.</summary>
+    public static BundleConfigSource ForPackages(IReadOnlyList<string> paths) => new(() => ReadConfigBundle(paths));
+
+    /// <summary>The config bundle from the first package of <paramref name="paths"/> that has it.</summary>
+    public static byte[] ReadConfigBundle(IReadOnlyList<string> paths)
+    {
+        var why = new List<string>();
+        foreach (var p in paths)
+        {
+            try
+            {
+                var b = ReadConfigBundle(p);
+                Log.Info("config", $"config bundle found in {Path.GetFileName(p)} ({b.Length} bytes)");
+                return b;
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException)
+            {
+                why.Add($"{Path.GetFileName(p)}: {e.Message}");
+            }
+        }
+        throw new FileNotFoundException($"no config bundle in {paths.Count} package(s): {string.Join("; ", why)}");
+    }
+
+    private static IEnumerable<string>? MapsLines()
     {
         try
         {
             const string maps = "/proc/self/maps";
-            return File.Exists(maps) ? FindInstalledApk(File.ReadLines(maps)) : null;
+            return File.Exists(maps) ? File.ReadAllLines(maps) : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>This package's base.apk from <c>/proc/self/maps</c>, or null (not on Android, or not readable).</summary>
+    public static string? FindInstalledApk() => MapsLines() is { } l ? FindInstalledApk(l) : null;
+
+    /// <summary>Every APK of this package from <c>/proc/self/maps</c> (base.apk first); empty off Android.</summary>
+    public static IReadOnlyList<string> FindInstalledApks() => MapsLines() is { } l ? FindInstalledApks(l) : [];
+
+    /// <summary>The distinct APKs mapped from this package's install folder: <c>base.apk</c> first, then the others
+    /// (<c>split_*.apk</c>) in map order. Other packages' APKs and unlinked (" (deleted)") mappings are ignored.</summary>
+    public static IReadOnlyList<string> FindInstalledApks(IEnumerable<string> mapsLines)
+    {
+        var all = new List<string>();
+        foreach (var line in mapsLines)
+        {
+            var slash = line.IndexOf('/');
+            if (slash < 0) continue;
+            var path = line[slash..].TrimEnd();
+            if (!path.EndsWith(".apk", StringComparison.Ordinal)) continue;
+            var nameStart = path.LastIndexOf('/') + 1;
+            if (nameStart < 2) continue;
+            var dirStart = path.LastIndexOf('/', nameStart - 2) + 1;
+            if (dirStart <= 0) continue;
+            var folder = path[dirStart..(nameStart - 1)];
+            if (folder.Length > Package.Length + 1 && folder.StartsWith(Package + "-", StringComparison.Ordinal) && !all.Contains(path))
+                all.Add(path);
+        }
+        return [.. all.Where(p => p.EndsWith("/base.apk", StringComparison.Ordinal)), .. all.Where(p => !p.EndsWith("/base.apk", StringComparison.Ordinal))];
     }
 
     /// <summary>The first mapped path that ends in <c>/base.apk</c> and whose folder is this package's install folder

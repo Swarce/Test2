@@ -66,6 +66,7 @@ public sealed class GameServer : IAsyncDisposable
         settings.Online = OnlineSettingsFile.LoadOrDefault(settings.DataDir, settings.Online);
         Accounts.OnlineSettings = settings.Online;
         Online = OnlineServices.Create(new GameConfig(ApkLocator.Resolve(settings)), settings.Online);
+        if (Online.Config.HasSource) WarmUpConfig(Online.Config);
         _kbe = new KbeListener(Accounts, Online);
         Patch = new PatchService(settings.PatchDir);
         AccountHandlers.Register(Api, Accounts);
@@ -84,6 +85,14 @@ public sealed class GameServer : IAsyncDisposable
         LoadEndpointTable(Path.Combine(AppContext.BaseDirectory, "content", "endpoints.json"));
         _http = new HttpServer(Handle);
     }
+
+    /// <summary>Read the game config in the background (GameConfig.WarmUp: one summary line, a FALLBACK warning for
+    /// empty tables), so the bundle is parsed before the first login instead of during it. Never throws.</summary>
+    private static void WarmUpConfig(GameConfig config) => _ = Task.Run(() =>
+    {
+        try { config.WarmUp(); }
+        catch (Exception e) { Log.Warn("config", $"warm-up failed ({e.GetType().Name}: {e.Message}); tables load on first use"); }
+    });
 
     // The generated endpoint table also ships INSIDE the server assembly (EmbeddedResource "endpoints.json", added
     // by Cnr.Services.csproj when the research output exists at build time). The in-APK server has no content

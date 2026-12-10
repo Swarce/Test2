@@ -12,7 +12,8 @@ usage() {
 usage: scripts/build.sh <command>
 
   build       build the server, patcher and tests (default); with CNR_BAKED set, first generate the
-              client-baked online tables from that extractor-output folder (tools/gen_baked_tables.py)
+              client-baked online tables from that extractor-output folder (tools/gen_baked_tables.py);
+              with CNR_XAPK set, the armor-type fallback snapshot (tools/gen_armor_types.py)
   test        run the tests; real-game tests run when CNR_XAPK / CNR_FF_LATE / CNR_PROTOS are set
   server      run the standalone server on 127.0.0.1:15030 (data in ./cnr-data)
   patch       patch your game: needs CNR_XAPK and CNR_FF_LATE; writes ./deliver
@@ -33,6 +34,11 @@ build() {
   # features use their fallbacks.
   if [[ -n "${CNR_BAKED:-}" ]]; then
     "$PY" -I tools/gen_baked_tables.py "$CNR_BAKED" server/Services/Online/Config/Baked
+  fi
+  # Armor-type snapshot (system_armor id -> type) from your own copy: the server's fallback when the run-time config
+  # read fails on a device (git-ignored SystemArmorTypes.g.cs; needs UnityPy, skipped cleanly without it).
+  if [[ -n "${CNR_XAPK:-}" && -f "${CNR_XAPK}" ]]; then
+    "$PY" -I tools/gen_armor_types.py "$CNR_XAPK" server/Services/Online/Config/Baked/SystemArmorTypes.g.cs
   fi
   dotnet build Cnr.slnx -c "$CONFIG" -nologo -v:q
   # Verify the native loader's arm64 stub encoding and map selection (host self-tests; no NDK needed). The arm64
