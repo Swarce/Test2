@@ -67,7 +67,11 @@ public sealed class ProfileApiHandlers
     /// SetUserIconRequest{iconId=1 int32} -&gt; {isSuccess=true, errorCode=Success}. Persists IconId (sent as property
     /// 10 at every login) and, when the player is in the world, pushes 511 {10: iconId} on the KBE connection before
     /// this HTTP answer returns. If there is no live connection (or the push does not finish in
-    /// <see cref="PushTimeout"/>), the next login carries the icon.
+    /// <see cref="PushTimeout"/>), the next login carries the icon. A negative iconId selects the player's custom icon
+    /// (UGC file type 5, index -iconId; the client's CheckAndUnloadInvalidCustomItems does the same lookup): it must
+    /// exist, else {isSuccess=false, errorCode=FileNotExists(2)} and nothing changes. Its image is then served at
+    /// <c>Show/UserFile_UserIcon/&lt;avatarId&gt;</c> and AvatarInfo.iconMD5 carries the MD5 of those bytes (design §2.9;
+    /// expected, to be confirmed on a device).
     /// </summary>
     public ApiResult SetUserIcon(ApiCall c)
     {
@@ -75,12 +79,30 @@ public sealed class ProfileApiHandlers
         int iconId = (int)req.Varint(1);
         var a = _store.ForApi(c.Token);
         string push = "no account";
+        bool missing = false;
         if (ok && a != null)
         {
-            _store.Mutate(a.AccountId, x => x.IconId = iconId);
-            push = Push(a.AccountId, iconId);
+            _store.MutateIf(a.AccountId, x =>
+            {
+                if (iconId < 0)
+                {
+                    var file = Online.Ugc.UgcRules.Find(x.Online.Ugc, Online.Ugc.UgcRules.UserIcon, (uint)-(long)iconId);
+                    if (file == null) { missing = true; return false; }
+                    x.Online.Ugc.UserIconMd5 = file.RawMd5;
+                    x.Online.Ugc.CustomUserIcon = true;
+                }
+                else { x.Online.Ugc.UserIconMd5 = ""; x.Online.Ugc.CustomUserIcon = false; }
+                x.IconId = iconId;
+                return true;
+            });
+            push = missing ? "custom icon file absent; not stored" : Push(a.AccountId, iconId);
         }
         else if (!ok) push = "malformed request; not stored";
+        if (missing)
+        {
+            Log.Info("api", $"<- SetUserIcon(iconId={iconId}) -> isSuccess=false, FileNotExists ({push})");
+            return ApiResult.Ok(ProfileApiCodec.UgcPkg + "SetUserIconResponse", ProfileApiCodec.SetIconRefused(ProfileApiCodec.SetIconFileNotExists));
+        }
         Log.Info("api", $"<- SetUserIcon(iconId={iconId}) -> isSuccess=true, {push}");
         return ApiResult.Ok(ProfileApiCodec.UgcPkg + "SetUserIconResponse", ProfileApiCodec.SetIconResponse());
     }
@@ -110,15 +132,29 @@ public sealed class ProfileApiHandlers
         var a = _store.ForApi(c.Token);
         string result = "isSuccess=true (not the player's guild; nothing stored)";
         byte[]? notify = null;
+        bool missing = false;
         if (a != null)
             _store.MutateIf(a.AccountId, x =>
             {
                 var g = x.Online.Guild;
                 if (g == null || g.GuildId != guildId || !GuildRules.CanManage(x)) return false;
+                if (iconId < 0)
+                {
+                    // A custom guild icon (UGC file type 6, index -iconId): its stored bytes are served at
+                    // Show/UserFile_GuildIcon/<guildId>, and GuildData.iconMd5 is their MD5.
+                    var file = Online.Ugc.UgcRules.Find(x.Online.Ugc, Online.Ugc.UgcRules.GuildIcon, (uint)-(long)iconId);
+                    if (file == null) { missing = true; return false; }
+                    g.Icon = file.RawMd5;
+                }
                 g.IconId = iconId;
                 notify = GuildCodec.IconChanged(g);
                 return true;
             });
+        if (missing)
+        {
+            Log.Info("api", $"<- SetGuildIcon(guildId={guildId}, iconId={iconId}) -> isSuccess=false, FileNotExists");
+            return ApiResult.Ok(ProfileApiCodec.UgcPkg + "SetGuildIconResponse", ProfileApiCodec.SetIconRefused(ProfileApiCodec.SetIconFileNotExists));
+        }
         if (notify != null) result = "isSuccess=true, stored" + PushOnline(a!.AccountId, GuildCodec.Pushes(notify));
         Log.Info("api", $"<- SetGuildIcon(guildId={guildId}, iconId={iconId}) -> {result}");
         return ApiResult.Ok(ProfileApiCodec.UgcPkg + "SetGuildIconResponse", ProfileApiCodec.SetIconResponse());

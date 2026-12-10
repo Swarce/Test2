@@ -29,8 +29,8 @@ public static class ProfileApiCodec
     // ---- shared ---------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// AvatarInfo{id=1 uint64, name=2, level=3 int32, iconId=4, introduction=6, iconFrameId=10, chatBubbleId=12}. The
-    /// level is the login level property (the INT32 prop the lobby shows).
+    /// AvatarInfo{id=1 uint64, name=2, level=3 int32, iconId=4, iconMD5=5 (custom icon only), introduction=6, iconFrameId=10,
+    /// chatBubbleId=12}. The level is the login level property (the INT32 prop the lobby shows).
     /// </summary>
     public static byte[] AvatarInfo(LocalAccount a)
     {
@@ -39,6 +39,9 @@ public static class ProfileApiCodec
         w.OptString(2, AvatarProfileCodec.DisplayName(a));
         w.OptInt32(3, AvatarDef.Int32Default("level"));
         w.OptInt32(4, a.IconId);
+        // iconMD5 (5): only for a custom icon (negative iconId), the MD5-hex of the bytes served at
+        // Show/UserFile_UserIcon/<avatarId>; PrepareUserIconCache keeps its cached image while the hashes match.
+        if (a.IconId < 0) w.OptString(5, a.Online.Ugc.UserIconMd5);
         w.OptString(6, a.Introduction);
         w.OptInt32(10, a.IconFrameId);
         w.OptInt32(12, a.ChatBubbleId);
@@ -95,6 +98,17 @@ public static class ProfileApiCodec
         var w = new ProtoWriter();
         w.OptBool(1, true);
         w.OptInt32(2, SetIconSuccess);
+        return w.ToArray();
+    }
+
+    /// <summary>SetIconErrorCode.FileNotExists: a custom icon id (negative) whose UGC file the player does not have.</summary>
+    public const int SetIconFileNotExists = 2;
+
+    /// <summary>SetUserIconResponse / SetGuildIconResponse {isSuccess=false, errorCode=<paramref name="code"/>}.</summary>
+    public static byte[] SetIconRefused(int code)
+    {
+        var w = new ProtoWriter();
+        w.OptInt32(2, code);
         return w.ToArray();
     }
 

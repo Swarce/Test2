@@ -13,6 +13,7 @@ using Cnr.Services.Online.Common;
 using Cnr.Services.Online.Config;
 using Cnr.Services.Online.Mail;
 using Cnr.Services.Online.Social;
+using Cnr.Services.Online.Ugc;
 using Cnr.Services.Patch;
 using Cnr.Services.Profile;
 using Cnr.Services.Router;
@@ -39,6 +40,7 @@ public sealed class GameServer : IAsyncDisposable
     private readonly ServerSettings _settings;
     private readonly HttpServer _http;
     private readonly KbeListener _kbe;
+    private readonly UgcGetRouter _ugcGet;
     private readonly CancellationTokenSource _cts = new();
     private Task? _statusLoop;
 
@@ -73,6 +75,10 @@ public sealed class GameServer : IAsyncDisposable
         BattlePassApi.Register(Api, Accounts, _kbe, Online);      // battle-pass/* (season, tiers, extra gifts)
         SocialApi.Register(Api, Accounts, _kbe, Online);          // social/* friends + guilds, push/UploadDeviceToken
         MessageApi.Register(Api, Accounts, _kbe, Online);         // message/* (mailbox, welcome mail)
+        var ugcBlobs = new UgcStore(settings.SaveDir);            // UGC / bytes-storage blobs on disk
+        UgcApi.Register(Api, Accounts, Online, ugcBlobs);         // ugc/* (own files, local gallery, rooms)
+        BytesStorageApi.Register(Api, Accounts, Online, ugcBlobs); // bytes-storage/* (palette, homeland layout)
+        _ugcGet = new UgcGetRouter(Accounts, ugcBlobs);           // S3 / STORAGE GETs serving those blobs
         LoadEmbeddedEndpointTable();                                                      // base layer, shipped in the assembly
         LoadEndpointTable(Path.Combine(settings.DataDir, "content", "endpoints.json"));   // local additions/overrides
         LoadEndpointTable(Path.Combine(AppContext.BaseDirectory, "content", "endpoints.json"));
@@ -142,7 +148,7 @@ public sealed class GameServer : IAsyncDisposable
         else if (req.Path.StartsWith("/api/", StringComparison.Ordinal)) resp = Api.Handle(req);
         else if (req.Method == "GET" && (req.Path == "/" || req.Path == "/cnr" || req.Path == "/cnr/status")) resp = StatusPage();
         else if (PatchService.CanHandle(req)) resp = Patch.Handle(req);
-        else resp = Fallback(req);
+        else resp = _ugcGet.TryHandle(req) ?? Fallback(req);    // UGC / STORAGE GETs: 200 or 404, never 500
         return Task.FromResult(resp);
     }
 

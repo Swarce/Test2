@@ -172,7 +172,8 @@ public static class AvatarDataBuilder
         // field 8: ugcItems map<uint32 UserFileType, UgcItemData{limit}>, always the seeded types {1,2,3,7,9,12} with the
         // stored limit (0 = locked, which reads exactly like a missing key). Seeded at every login so a code=1
         // NewExtendUgcItemLimit reply never hits the client's KeyNotFound (see AvatarProfileCodec.WriteUgcItems).
-        AvatarProfileCodec.WriteUgcItems(w, a.UgcLimits);
+        // The online wave adds nextId and the per-type property maps of the player's own UGC files (design §2.9).
+        AvatarProfileCodec.WriteUgcItems(w, a.UgcLimits, a.Online.Ugc);
 
         // field 10: systemArmors map<uint32 armorId, SystemArmorExtraData{}> (empty value)
         foreach (var id in a.SystemArmors)
