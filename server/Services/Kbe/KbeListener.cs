@@ -232,6 +232,19 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
         var w = new KbeWriter(); w.I32(result); w.U32(weaponId); w.I32((int)Math.Min(level, int.MaxValue)); return w;
     }
 
+    /// <summary>The CommonRequest kinds answered by the explicit cases of <see cref="HandleCommonRequest"/> (not by the
+    /// online registry): equip/unequip weapon, the match result, the user flags (persisted, deliberately no reply: the
+    /// client applied the flag first and a reply would apply it again), the UGC slot extension and the store kinds of
+    /// <see cref="StoreCommonHandlers"/>. The coverage audit (OnlineEndToEndTests) checks every constructed kind is here,
+    /// in the registry or in the refusal table.</summary>
+    internal static readonly IReadOnlySet<string> ExplicitCommonKinds = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "EquipWeaponRequest", "UnEquipWeaponRequest", "CompetitionResultRequest", "OperateUserFlagsRequest",
+        "NewExtendUgcItemLimitRequest", "BuyCharacterItemRequest", "ModifyEquippedCharacterItemRequest", "ActiveFlyEffectRequest",
+        "EquipFlyEffectRequest", "BuyMutationMonsterRequest", "ModifyEquippedMutationMonsterRequest",
+        "UnlockOrUpgradeSurvivalPropsRequest", "UpdateCollectItemRequest",
+    };
+
     /// <summary>
     /// Parse and route one <c>CommonRequest{CallId, Method, Content:Any}</c> from the generic reqCommonRequest
     /// channel. Equip/unequip mutate the account's loadout, then we reply onCommonResponse (so the client's
@@ -368,7 +381,9 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
     /// <summary>
     /// An online-wave CommonRequest (CommonRegistry): the handler mutates the store and builds the reply; we send its
     /// Before pushes, the onCommonResponse, then its After pushes. A day rollover since the last alias 26 adds a fresh
-    /// onDailyContent first (sent before the handler runs). A handler exception is logged and the kind left unanswered (never a dropped connection).
+    /// onDailyContent first (sent before the handler runs). A handler that throws (any exception: a bug in one feature
+    /// must not drop the game connection) or declines still gets an answer: <see cref="FallbackReply"/>, so the
+    /// client's per-CallId callback resolves as a failure and its spinner closes ("never block the game").
     /// </summary>
     private async Task HandleOnlineCommon(Conn conn, NetworkStream s, int eid, ulong callId, string method, byte[] body)
     {
@@ -377,23 +392,36 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
         await SendDailyRolloverIfNeeded(conn, s, eid);
         CommonReply? reply;
         try { reply = _online.Common.Handle(new CommonCtx(conn.AccountId, _store, _store.Clock, _online.Config, _online.Settings), method, body); }
-        catch (Exception e) when (e is FormatException or InvalidOperationException or ArgumentException or KeyNotFoundException or IndexOutOfRangeException or OverflowException)
+        catch (Exception e) when (e is not OperationCanceledException)
         {
-            Log.Warn("kbe", $"<- {method} callId={callId} handler failed ({e.GetType().Name}: {e.Message}); not answered");
-            return;
+            Log.Warn("kbe", $"<- {method} callId={callId} handler failed ({e.GetType().Name}: {e.Message}); answered with the empty fallback");
+            reply = null;
         }
-        if (reply == null) { Log.Info("kbe", $"<- {method} callId={callId} (declined by its handler; unanswered)"); return; }
+        reply ??= FallbackReply(method);
         await SendPushes(conn, s, eid, reply.Before);
         await SendCommonBlob(conn, s, eid, reply.Envelope(callId));
         await SendPushes(conn, s, eid, reply.After);
         Log.Info("kbe", $"<- {method} callId={callId} -> {reply.Log}{(reply.Before.Count + reply.After.Count > 0 ? $" (+{reply.Before.Count} before, +{reply.After.Count} after)" : "")}");
     }
 
-    /// <summary>An online-wave base method (KbeMethodRegistry): its pushes in order (reply alias first).</summary>
+    /// <summary>The answer to a CommonRequest whose handler threw or declined: ErrorCode=1 + the kind's response class with
+    /// an empty value (every success field reads its default: isSuccess=false / code=0, a clean failure).</summary>
+    internal static CommonReply FallbackReply(string method)
+        => new(CommonCodec.ResponseFor(method), [], "empty fallback answer (handler failed or declined)");
+
+    /// <summary>An online-wave base method (KbeMethodRegistry): its pushes in order (reply alias first). A handler that
+    /// throws is logged and the call dropped (as an unmodelled utype), never the connection; short bodies (KbeShort) and
+    /// malformed ones are logged by the caller.</summary>
     private async Task HandleOnlineMethod(Conn conn, NetworkStream s, int eid, ushort utype, KbeReader args)
     {
         await SendDailyRolloverIfNeeded(conn, s, eid);
-        var result = _online.Methods.Handle(new KbeMethodCtx(conn.AccountId, eid, _store, _store.Clock, _online.Config, _online.Settings), utype, args);
+        KbeMethodResult? result;
+        try { result = _online.Methods.Handle(new KbeMethodCtx(conn.AccountId, eid, _store, _store.Clock, _online.Config, _online.Settings), utype, args); }
+        catch (Exception e) when (e is not (KbeShort or FormatException or OperationCanceledException))
+        {
+            Log.Warn("kbe", $"<- base utype={utype} handler failed ({e.GetType().Name}: {e.Message}); ignored");
+            return;
+        }
         if (result == null) return;
         await SendPushes(conn, s, eid, result.Pushes);
         Log.Info("kbe", $"<- base utype={utype} -> {result.Log} ({result.Pushes.Count} push(es))");
@@ -455,7 +483,7 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
         {
             List<KbePush> pushes;
             try { pushes = hook.OnMatchRecorded(mctx, match); }
-            catch (Exception e) when (e is FormatException or InvalidOperationException or ArgumentException or KeyNotFoundException or IndexOutOfRangeException or OverflowException)
+            catch (Exception e) when (e is not OperationCanceledException)
             {
                 Log.Warn("kbe", $"match hook {hook.GetType().Name} failed ({e.Message}); skipped");
                 continue;
