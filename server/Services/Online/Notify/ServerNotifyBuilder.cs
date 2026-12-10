@@ -44,6 +44,13 @@ public sealed class ServerNotifyBuilder
         return Add(CaseConfig, c.ToArray());
     }
 
+    /// <summary>Append every notify of <paramref name="other"/>, in order (one login source's isolated batch).</summary>
+    public ServerNotifyBuilder AddFrom(ServerNotifyBuilder other)
+    {
+        _notifies.AddRange(other._notifies);
+        return this;
+    }
+
     /// <summary>ConfigNotify.removeConfig{1 configKey}: the client sets that config to its empty defaults.</summary>
     public ServerNotifyBuilder RemoveConfig(string configKey)
     {

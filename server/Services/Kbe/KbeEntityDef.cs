@@ -279,7 +279,7 @@ public static class AvatarDef
         public const ushort AddGuildFunds = 27;         // avatar_table.txt:34  (INT32 coins, INT32 gems)      -> alias 6
         public const ushort GuildDonate = 29;           // avatar_table.txt:35  (INT32, INT32)                 -> alias 36
         public const ushort GuildSignIn = 31;           // avatar_table.txt:36  ()                             -> alias 37
-        public const ushort EquippedSkin = 48;          // avatar_table.txt:50  (UINT32 skinId, UINT8 isCustom) -> alias 30
+        public const ushort EquippedSkin = 48;          // avatar_table.txt:50  (UINT32 skinId, UINT8 isSystem) -> alias 30
         public const ushort EquippedTexturePkg = 50;    // avatar_table.txt:52  (UINT32 id)                    -> alias 31
         public const ushort CompetitionResult = 51;     // avatar_table.txt:53  (BLOB)                         -> alias 22
         public const ushort ActiveCustomArmorNew = 70;  // avatar_table.txt:62  (UINT32 id, INT32 type)        -> alias 2

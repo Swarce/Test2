@@ -59,7 +59,18 @@ public static class AvatarDataBuilder
     /// <summary>The login AvatarData: the base fields below (weapon grades / levels from the runtime system_weapon when the
     /// config has the weapon, else the build-time table) plus every online feature's contribution
     /// (<see cref="OnlineContributors.All"/>, merged in ascending field order; a feature with nothing to say adds no byte).</summary>
-    public static byte[] Build(LocalAccount a, LoginContext ctx) => Build(a, id => WeaponGrades.For(ctx.Config, id), ctx);
+    public static byte[] Build(LocalAccount a, LoginContext ctx) => Build(a, ctx, int.MaxValue);
+
+    /// <summary>The login AvatarData within <paramref name="maxBytes"/> (see the budgeted overload). The runtime
+    /// system_weapon table is read once, guarded: when it cannot be read the build-time table is used, as before the
+    /// online wave.</summary>
+    public static byte[] Build(LocalAccount a, LoginContext ctx, int maxBytes)
+    {
+        var table = FeatureGuard.Run<IReadOnlyDictionary<uint, Online.Config.SystemWeaponRow>?>(
+            "login weapon grades (system_weapon config)", () => ctx.Config.SystemWeapons, null);
+        Func<uint, (uint grade, uint level)> info = table == null ? WeaponGrades.For : id => WeaponGrades.For(table, id);
+        return Build(a, info, ctx, OnlineContributors.All, maxBytes);
+    }
 
     /// <summary>Upper bound on a stored weapon-effect count (the reply's num is an INT32).</summary>
     public const uint MaxWeaponEffectCount = int.MaxValue;
@@ -86,14 +97,66 @@ public static class AvatarDataBuilder
 
     /// <summary>The base fields from <paramref name="weaponInfo"/>, plus the online contributions for <paramref name="ctx"/>.</summary>
     public static byte[] Build(LocalAccount a, Func<uint, (uint grade, uint level)> weaponInfo, LoginContext ctx)
+        => Build(a, weaponInfo, ctx, OnlineContributors.All, int.MaxValue);
+
+    /// <summary>
+    /// The login AvatarData with fault isolation and a size budget (review LOGIN-1, LOGIN-2):
+    /// <list type="bullet">
+    /// <item>Each contributor writes into its own parts; one that throws is logged and skipped (its partial output is
+    /// discarded), so the base inventory bytes never depend on a feature. A failed merge falls back to the base bytes.</item>
+    /// <item>The result is kept within <paramref name="maxBytes"/> (the room left in the onConnectInitSuccessNew frame) by
+    /// dropping optional contributions in a fixed order: the UGC properties, then the ownership seed, then the per-weapon
+    /// extras, then every contribution. Each drop is logged. The base frame (owned inventory) is always returned.</item>
+    /// </list>
+    /// </summary>
+    public static byte[] Build(LocalAccount a, Func<uint, (uint grade, uint level)> weaponInfo, LoginContext ctx,
+        IReadOnlyList<IAvatarDataContributor> contributors, int maxBytes)
     {
+        // Per-contributor isolation: the ownership seed is kept apart so it can be dropped for size.
         var parts = new AvatarDataParts(ctx);
-        foreach (var c in OnlineContributors.All) c.Contribute(a, parts);
-        return AvatarDataMerge.Merge(BuildBase(a, weaponInfo), parts);
+        var seed = new AvatarDataParts(ctx);
+        foreach (var c in contributors)
+        {
+            var own = new AvatarDataParts(ctx);
+            if (FeatureGuard.Run($"login AvatarData contributor {FeatureGuard.Name(c)}", () => c.Contribute(a, own)))
+                (c is Online.Equip.OwnershipSeedContributor ? seed : parts).MergeFrom(own);
+        }
+
+        var full = new AvatarDataParts(ctx);
+        full.MergeFrom(parts);
+        full.MergeFrom(seed);
+        var baseBytes = BuildBase(a, weaponInfo);
+        var datas = MergeOrBase(baseBytes, full);
+        if (datas.Length <= maxBytes) return datas;
+
+        // Over budget: drop the optional contributions in order.
+        var trimmedBase = BuildBase(a, weaponInfo, ugcBudget: 0);
+        datas = MergeOrBase(trimmedBase, full);
+        Cnr.Core.Log.Warn("login", $"AvatarData {baseBytes.Length}B base + contributions over the {maxBytes} B login budget: UGC properties left out ({datas.Length} B now)");
+        if (datas.Length <= maxBytes) return datas;
+
+        datas = MergeOrBase(trimmedBase, parts);
+        Cnr.Core.Log.Warn("login", $"AvatarData still over {maxBytes} B: ownership seed left out ({datas.Length} B now)");
+        if (datas.Length <= maxBytes) return datas;
+
+        parts.WeaponExtra.Clear();
+        datas = MergeOrBase(trimmedBase, parts);
+        Cnr.Core.Log.Warn("login", $"AvatarData still over {maxBytes} B: per-weapon extras left out ({datas.Length} B now)");
+        if (datas.Length <= maxBytes) return datas;
+
+        Cnr.Core.Log.Warn("login", $"AvatarData still over {maxBytes} B: every online contribution left out ({trimmedBase.Length} B base)");
+        return trimmedBase;
     }
+
+    private static byte[] MergeOrBase(byte[] baseBytes, AvatarDataParts parts)
+        => FeatureGuard.Run("login AvatarData merge", () => AvatarDataMerge.Merge(baseBytes, parts), baseBytes);
 
     /// <summary>The AvatarData fields this builder owns (before the online contributions).</summary>
     public static byte[] BuildBase(LocalAccount a, Func<uint, (uint grade, uint level)> weaponInfo)
+        => BuildBase(a, weaponInfo, Online.Ugc.UgcCodec.LoginPropertyBudget);
+
+    /// <summary>As above; the UGC properties share <paramref name="ugcBudget"/> bytes (0 = none, only {limit, nextId}).</summary>
+    public static byte[] BuildBase(LocalAccount a, Func<uint, (uint grade, uint level)> weaponInfo, int ugcBudget)
     {
         var w = new ProtoWriter();
 
@@ -174,8 +237,8 @@ public static class AvatarDataBuilder
         // NewExtendUgcItemLimit reply never hits the client's KeyNotFound (see AvatarProfileCodec.WriteUgcItems).
         // The online wave adds nextId and the per-type property maps of the player's own UGC files (design §2.9).
         // The properties share a fixed login budget; types over it are logged (the client then fetches them itself).
-        var leftOut = AvatarProfileCodec.WriteUgcItems(w, a.UgcLimits, a.Online.Ugc);
-        if (leftOut.Count > 0)
+        var leftOut = AvatarProfileCodec.WriteUgcItems(w, a.UgcLimits, a.Online?.Ugc, ugcBudget);
+        if (leftOut.Count > 0 && ugcBudget > 0)
             Cnr.Core.Log.Warn("login", $"ugcItems: properties of type(s) {string.Join(",", leftOut)} left out (over the {Online.Ugc.UgcCodec.LoginPropertyBudget} B login budget)");
 
         // field 10: systemArmors map<uint32 armorId, SystemArmorExtraData{}> (empty value)

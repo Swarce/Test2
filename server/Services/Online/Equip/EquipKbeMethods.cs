@@ -4,11 +4,13 @@ using Cnr.Services.Online.Common;
 namespace Cnr.Services.Online.Equip;
 
 /// <summary>
-/// reqEquippedSkin (utype 48, avatar_table.txt:50 <c>UINT32 skinId, UINT8 isCustom</c>): the warehouse character-skin
+/// reqEquippedSkin (utype 48, avatar_table.txt:50 <c>UINT32 skinId, UINT8 isSystem</c>): the warehouse character-skin
 /// equip. Reply alias 30 onEquippedListChanged(INT32 5, BLOB EquippedList) with exactly ONE item: the client replaces
-/// equippeds.skins with the list and reads only [0]; isSystem = (isCustom == 0), because the client's IsEquipped test
-/// XORs isSystem with IsCustom (kbe_misc verifier corr. 1). The skin is persisted (EquippedData 3 at login). Without
-/// the reply the warehouse hangs on its spinner. Expected; to be confirmed on a device.
+/// equippeds.skins with the list and reads only [0]. The byte on the wire IS isSystem: WarehouseSkinListCtrl::OnEquip
+/// (0x3FDDB00-0x3FDDB20) passes !SkinItemInfo.IsCustom (<c>cmp w8,#0; cset w2,eq</c>) to CommonCtrl::ReqEquipSkin, which
+/// boxes it unchanged (skeleton: Avatar.reqEquippedSkin(uint skinId, byte isSystem)). The client's IsEquipped test is
+/// <c>isSystem XOR IsCustom</c>, so a system skin (wire 1) must come back with isSystem=1. The skin is persisted
+/// (EquippedData 3 at login). Without the reply the warehouse hangs on its spinner. Expected; to be confirmed on a device.
 /// </summary>
 public sealed class EquippedSkinMethod : IKbeMethodHandler
 {
@@ -20,7 +22,7 @@ public sealed class EquippedSkinMethod : IKbeMethodHandler
     public KbeMethodResult Handle(KbeMethodCtx ctx, KbeReader args)
     {
         uint skinId = args.U32();
-        bool isSystem = args.U8() == 0;
+        bool isSystem = args.U8() != 0;   // wire byte = !IsCustom (see above)
         ctx.Mutate(a =>
         {
             var e = a.Online.Equip;

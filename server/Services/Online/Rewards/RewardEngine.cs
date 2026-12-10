@@ -101,7 +101,7 @@ public static class RewardEngine
                 case WeaponCutCard:
                 {
                     var card = p.CutCards.GetValueOrDefault(id) ?? new CutCard();
-                    card.Cut = r.Cut;
+                    card.Cut = Reward.FiniteOrZero(r.Cut);   // PERSIST-1: never a non-finite float in the save
                     card.Expire = (card.Expire > t ? card.Expire : t) + n;
                     p.CutCards[id] = card;
                     break;

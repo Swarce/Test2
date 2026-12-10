@@ -314,7 +314,7 @@ public sealed class OnlineEndToEndTests
             Assert.Equal(AvatarDef.SuccessCode, (await g.Until(AvatarDef.Method_onLoadSingleGameResult)).I32());
             await g.SendMethod(AvatarDef.Req.NotifySingleModeAction, w => { w.I32(SingleModeRules.KillEnemy); w.I32(4); });
             Assert.Equal(AvatarDef.SuccessCode, (await g.Until(AvatarDef.Method_onSingleModeActionResult)).I32());
-            await g.SendMethod(AvatarDef.Req.EquippedSkin, w => { w.U32(7); w.U8(0); });
+            await g.SendMethod(AvatarDef.Req.EquippedSkin, w => { w.U32(7); w.U8(1); });   // system skin: the wire byte is isSystem (F1)
             Assert.Equal(5, (await g.Until(AvatarDef.Method_onEquippedListChanged)).I32());
 
             // §2.8 guild: create one (alias 29 then 35 then 24).

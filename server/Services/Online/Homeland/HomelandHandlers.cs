@@ -166,6 +166,7 @@ public sealed class HomelandHandlers : ICommonHandler
             {
                 float lo = Math.Min(row.MinWeight, row.MaxWeight), hi = Math.Max(row.MinWeight, row.MaxWeight);
                 weight = MathF.Round(lo + (hi - lo) * AccountRng.Below(a.Online, 10_001) / 10_000f, 2);
+                if (!float.IsFinite(weight)) weight = 0;   // PERSIST-1: a NaN/Inf config row never reaches the save
             }
             h.Fishes[fishId] = h.Fishes.GetValueOrDefault(fishId) + 1;
             rec = h.FishingRecords.GetValueOrDefault(fishId) ?? new HomelandFishRecord();

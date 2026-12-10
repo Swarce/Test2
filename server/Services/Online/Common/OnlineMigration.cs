@@ -54,7 +54,10 @@ public static class OnlineMigration
             o.SchemaVersion = 1;
             changed = true;
         }
-        foreach (var s in Seeders) changed |= s.Seed(a, now, settings);
+        // Each seeder is isolated (review LOGIN-1): one that throws is logged and skipped, so the world login and every
+        // online handler still go on (the seeder retries at the next call, by its own idempotency flag).
+        foreach (var s in Seeders)
+            changed |= FeatureGuard.Run($"online seeder {FeatureGuard.Name(s)}", () => s.Seed(a, now, settings), false);
         return changed;
     }
 
@@ -72,7 +75,7 @@ public static class OnlineMigration
             o.Props.Coupons = settings.StartingCoupons;
             changed = true;
         }
-        changed |= ServerSwitchesBuilder.RollEpoch(o, Periods.Unix(now));
+        changed |= FeatureGuard.Run("online epoch roll", () => ServerSwitchesBuilder.RollEpoch(o, Periods.Unix(now)), false);
         return changed;
     }
 }

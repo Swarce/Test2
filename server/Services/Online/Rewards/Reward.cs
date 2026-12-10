@@ -56,7 +56,7 @@ public sealed class Reward
                 case (3, 0): r.ItemId = (uint)pr.Varint(); break;
                 case (4, 0): r.Limit = (uint)pr.Varint(); break;
                 case (5, 0): r.Level = (uint)pr.Varint(); break;
-                case (6, 5): r.Cut = BitConverter.UInt32BitsToSingle(pr.Fixed32()); break;
+                case (6, 5): r.Cut = FiniteOrZero(BitConverter.UInt32BitsToSingle(pr.Fixed32())); break; // NaN/Inf never persisted (PERSIST-1)
                 case (7, 2): r.ExtraData = pr.Bytes(); break;
                 case (8, 0): r.FixedLimit = pr.Varint() != 0; break;
                 default: pr.Skip(wire); break;
@@ -64,6 +64,9 @@ public sealed class Reward
         }
         return r;
     }
+
+    /// <summary><paramref name="v"/>, or 0 when it is NaN or infinite (the account JSON must never hold one).</summary>
+    public static float FiniteOrZero(float v) => float.IsFinite(v) ? v : 0f;
 
     public override string ToString() => $"{{type {Type}, num {Num}{(ItemId != 0 ? $", item {ItemId}" : "")}{(Level != 0 ? $", lv {Level}" : "")}}}";
 }

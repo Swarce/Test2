@@ -54,11 +54,22 @@ public static class LoginExtraDataBuilder
 
     /// <summary>The clientRecord below plus every online feature's LoginExtraData fields
     /// (<see cref="OnlineContributors.LoginExtra"/>, ascending; nothing added for an untouched account).</summary>
-    public static byte[] Build(LocalAccount a, LoginContext ctx)
+    public static byte[] Build(LocalAccount a, LoginContext ctx) => Build(a, ctx, OnlineContributors.LoginExtra);
+
+    /// <summary>As above with explicit contributors. Each writes into its own chunks; one that throws is logged and skipped
+    /// (review LOGIN-1), and a failed merge falls back to the clientRecord alone, so the login reply never depends on a
+    /// feature.</summary>
+    public static byte[] Build(LocalAccount a, LoginContext ctx, IReadOnlyList<ILoginExtraContributor> contributors)
     {
         var extra = new FieldChunks();
-        foreach (var c in OnlineContributors.LoginExtra) c.Contribute(a, ctx, extra);
-        return AvatarDataMerge.MergeFields(BuildClientRecord(a, ctx.Now), extra);
+        foreach (var c in contributors)
+        {
+            var own = new FieldChunks();
+            if (FeatureGuard.Run($"login LoginExtraData contributor {FeatureGuard.Name(c)}", () => c.Contribute(a, ctx, own)))
+                foreach (var (f, r) in own.Items) extra.AddRaw(f, r);
+        }
+        var record = BuildClientRecord(a, ctx.Now);
+        return FeatureGuard.Run("login LoginExtraData merge", () => AvatarDataMerge.MergeFields(record, extra), record);
     }
 
     /// <summary>LoginExtraData{5 clientRecord} alone.</summary>

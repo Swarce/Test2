@@ -285,7 +285,10 @@ public sealed class AccountFile
     public List<LocalAccount> Accounts { get; set; } = [];
 }
 
-[JsonSourceGenerationOptions(WriteIndented = true)]
+// AllowNamedFloatingPointLiterals (PERSIST-1): a NaN / Infinity float that reaches the online state is written as "NaN" /
+// "Infinity" instead of throwing out of every Save and Snapshot (Online.Clone) for the rest of the process. Finite numbers
+// are written exactly as before.
+[JsonSourceGenerationOptions(WriteIndented = true, NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals)]
 [JsonSerializable(typeof(AccountFile))]
 [JsonSerializable(typeof(Dictionary<uint, uint>))]
 [JsonSerializable(typeof(List<UserFlag>))]
@@ -578,6 +581,12 @@ public sealed class AccountStore
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             Log.Warn("account", $"save failed: {e.Message}; the change is kept in memory and written with the next save");
+        }
+        // A serialization failure (PERSIST-1: a value the JSON writer refuses) must not throw out of every later Mutate
+        // either: log it and keep going; the file on disk stays the last good save.
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or InvalidOperationException or JsonException)
+        {
+            Log.Warn("account", $"save failed (serialization): {e.GetType().Name}: {e.Message}; the file keeps the last good save");
         }
     }
 }

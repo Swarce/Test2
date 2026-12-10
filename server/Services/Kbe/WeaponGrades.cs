@@ -31,9 +31,12 @@ public static partial class WeaponGrades
     /// <summary>The (grade, level) from the runtime game config (the player's own system_weapon: defaultGrade, lowest
     /// lvInfos level) when it has the weapon, else from the build-time table / fallback (<see cref="For(uint)"/>). With an
     /// empty config this is exactly <see cref="For(uint)"/>.</summary>
-    public static (uint grade, uint level) For(Online.Config.GameConfig cfg, uint weaponId)
+    public static (uint grade, uint level) For(Online.Config.GameConfig cfg, uint weaponId) => For(cfg.SystemWeapons, weaponId);
+
+    /// <summary>As above from an already-loaded system_weapon table.</summary>
+    public static (uint grade, uint level) For(IReadOnlyDictionary<uint, Online.Config.SystemWeaponRow> table, uint weaponId)
     {
-        if (cfg.SystemWeapons.TryGetValue(weaponId, out var row) && row.DefaultGrade != 0)
+        if (table.TryGetValue(weaponId, out var row) && row.DefaultGrade != 0)
             return (row.DefaultGrade, Math.Max(row.MinLv, 1));
         return For(weaponId);
     }

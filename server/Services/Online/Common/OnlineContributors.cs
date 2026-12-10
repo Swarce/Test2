@@ -172,6 +172,21 @@ public sealed class AvatarDataParts(LoginContext ctx)
         return fc;
     }
 
+    /// <summary>Append everything <paramref name="other"/> holds (used to merge one contributor's isolated parts).</summary>
+    public void MergeFrom(AvatarDataParts other)
+    {
+        foreach (var (f, r) in other.Top.Items) Top.AddRaw(f, r);
+        foreach (var (f, r) in other.Props.Items) Props.AddRaw(f, r);
+        foreach (var (f, r) in other.Equipped.Items) Equipped.AddRaw(f, r);
+        if (other.EquippedSkins != null) EquippedSkins = other.EquippedSkins;
+        foreach (var (id, fc) in other.WeaponExtra)
+        {
+            if (fc.Count == 0) continue;
+            var dst = Weapon(id);
+            foreach (var (f, r) in fc.Items) dst.AddRaw(f, r);
+        }
+    }
+
     public bool IsEmpty => Top.Count == 0 && Props.Count == 0 && Equipped.Count == 0 && EquippedSkins == null && WeaponExtra.Values.All(w => w.Count == 0);
 }
 

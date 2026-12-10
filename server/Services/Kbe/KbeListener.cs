@@ -196,6 +196,17 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
     /// <summary>The largest payload a variable-length KBE frame can carry (its length field is a uint16).</summary>
     internal const int MaxPayload = ushort.MaxValue;
 
+    /// <summary>The onConnectInitSuccessNew(avatarId, now, datas, extra) remote-call payload (alias 23).</summary>
+    internal static byte[] InitSuccessPayload(int eid, ulong avatarId, ulong now, byte[] datas, byte[] extra)
+    {
+        var a = new KbeWriter();
+        a.U64(avatarId);                 // avatarId -> MineAvatarId
+        a.U64(now);                      // now (server time, unix seconds) -> TimeFixer
+        a.Blob(datas);                   // datas:  AvatarData protobuf (persisted inventory)
+        a.Blob(extra);                   // extra:  LoginExtraData{clientRecord} (empty = defaults)
+        return KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, AvatarDef.Method_onConnectInitSuccessNew, a.ToArray());
+    }
+
     private static void RefuseOversize(ushort id, int length)
         => Log.Warn("kbe", $"-> msg {id}: payload {length} B exceeds the {MaxPayload}-byte frame limit; not sent (the stream stays in sync)");
 
@@ -588,17 +599,24 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
 
                 await Send(conn, s, KbeMsg.Client_onEntityEnterWorld, KbeMsg.EntityEnterWorld(eid, AvatarDef.ModuleId));
 
-                var loginCtx = _online.LoginContext(now);
-                var datas = AvatarDataBuilder.Build(player, loginCtx); // owned inventory + online features -> AvatarData protobuf
+                // Every online feature hook below is isolated (FeatureGuard; review LOGIN-1): a throwing contributor is
+                // logged and skipped, so onConnectInitSuccessNew always goes out with at least the base inventory bytes.
+                var loginCtx = FeatureGuard.Run("login context", () => _online.LoginContext(now), LoginContext.Default(now));
                 var extra = LoginExtraDataBuilder.Build(player, loginCtx); // user flags + online features -> LoginExtraData
+                // The whole reply is one KBE frame (65535-byte payload; a bigger one is dropped and the login hangs), so the
+                // AvatarData gets the room the frame has left and drops optional contributions to fit (review LOGIN-2).
+                int maxDatas = MaxPayload - InitSuccessPayload(eid, avatarId, now, [], extra).Length;
+                var datas = AvatarDataBuilder.Build(player, loginCtx, maxDatas); // owned inventory + online features -> AvatarData
+                if (datas.Length > maxDatas)
+                {
+                    // Last resort: the LoginExtraData contributions give way too (the clientRecord alone stays).
+                    extra = LoginExtraDataBuilder.BuildClientRecord(player, now);
+                    maxDatas = MaxPayload - InitSuccessPayload(eid, avatarId, now, [], extra).Length;
+                    datas = AvatarDataBuilder.Build(player, loginCtx, maxDatas);
+                    Log.Warn("kbe", $"login frame over the {MaxPayload}-byte limit: LoginExtraData contributions left out");
+                }
                 conn.DailyStamp = Periods.DayStart(now);         // the alias 26 of the login task carries today's limits
-                var a = new KbeWriter();
-                a.U64(avatarId);                 // avatarId -> MineAvatarId
-                a.U64(now);                      // now (server time, unix seconds) -> TimeFixer
-                a.Blob(datas);                   // datas:  AvatarData protobuf (persisted inventory)
-                a.Blob(extra);                   // extra:  LoginExtraData{clientRecord} (empty = defaults)
-                await Send(conn, s, KbeMsg.Client_onRemoteMethodCall,
-                    KbeMsg.RemoteMethodCall(eid, AvatarDef.UseMethodAlias, AvatarDef.Method_onConnectInitSuccessNew, a.ToArray()));
+                await Send(conn, s, KbeMsg.Client_onRemoteMethodCall, InitSuccessPayload(eid, avatarId, now, datas, extra));
 
                 Log.Info("kbe", $"<- baseapp loginBaseapp account={account} -> Avatar eid={eid} props={props.Count} " +
                                 $"onConnectInitSuccessNew(avatarId={avatarId},now={now}) inventory[w={player.SystemWeapons.Count} " +
@@ -619,16 +637,22 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                     {
                         await Task.Delay(GuildInitDelayMs);
 
-                        // Daily login state (R-4): normalized to the current UTC month first (a new month resets it, as
-                        // the client's own LocallyRefreshPlayerLogins does; persisted), so alias 87 carries the real four
-                        // values, never zeros for year/month.
-                        var loginsNow = _store.Clock.Now;
-                        _store.MutateIf(player.AccountId, a => PlayerLogins.Normalize(a, loginsNow));
-                        var current = _store.Get(player.AccountId) ?? player;
+                        // The task in the order of LoginPushPlan (design §1.8), in three separately built parts so the
+                        // device-confirmed pushes never wait on (or die with) a feature (review LOGIN-1 / F2 / RT-1):
+                        // 1. guild-init release FIRST, before any feature state push is computed, as before the online wave:
+                        //    onEnterGuildResult (alias 29; -105 "no guild" unless the guild feature supplies the player's
+                        //    guild, and -105 whenever that source fails). The client's handler sets CurGuildInitState=Inited.
+                        var ctx = FeatureGuard.Run("login context", () => _online.LoginContext(_store.Clock.UnixSeconds()),
+                            LoginContext.Default(_store.Clock.UnixSeconds()));
+                        List<KbePush> guild;
+                        try { guild = LoginPushPlan.GuildPushes(player, ctx, LoginPushPlan.Sources); }
+                        catch (Exception e)
+                        {
+                            Log.Warn("kbe", $"guild login push failed ({e.Message}); sending the default -105 release");
+                            guild = [LoginPushPlan.DefaultGuildPush(player)];
+                        }
+                        foreach (var push in guild) await SendMethod(conn, s, eid, push.Alias, push.Args);
 
-                        // The whole task in the order of LoginPushPlan (design §1.8):
-                        // 1. guild-init release: onEnterGuildResult (alias 29; -105 "no guild" unless the guild feature
-                        //    supplies the player's guild). The client's handler sets CurGuildInitState=Inited.
                         // 2. inventory refresh: onBuySystemWeaponResult(200, id, storedLevel) per owned weapon. The warehouse
                         //    reads owned weapons live from AvatarData.systemWeapons, but loading that map through
                         //    onConnectInitSuccessNew(datas) does not surface them (the list refreshes on the buy EVENT,
@@ -636,14 +660,26 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                         //    stores Math.Max(minLv, lv) (Avatar::onBuySystemWeaponResult 0x3D65EA8) and auto-equips when that
                         //    equals GetSystemWeaponMinLv (CommonCtrl 0x3F2E11C / bl AutoEquipWeapon 0x3F2E14C); sending the
                         //    stored level is never worse than 0, and the patched game NOPs that bl (boot.c WORD_PATCHES).
+                        var replay = LoginPushPlan.WeaponReplay(player);
+                        foreach (var push in replay) await SendMethod(conn, s, eid, push.Alias, push.Args);
+
+                        // Daily login state (R-4): normalized to the current UTC month first (a new month resets it, as
+                        // the client's own LocallyRefreshPlayerLogins does; persisted), so alias 87 carries the real four
+                        // values, never zeros for year/month.
+                        var loginsNow = _store.Clock.Now;
+                        FeatureGuard.Run("login player-logins normalize", () => { _store.MutateIf(player.AccountId, a => PlayerLogins.Normalize(a, loginsNow)); });
+                        var current = FeatureGuard.Run("login account snapshot", () => _store.Get(player.AccountId), null) ?? player;
+
                         // 3. onSyncPlayerLogins (alias 87). 4. onDailyContent (alias 26). 5. onSyncNewbieGiftPacks (alias 86).
                         // 6. onServerNotifyList (alias 79): ServerSwitches + feature state, then RemoveConfig "BattleSeason"
                         //    last (R-6, verifier corr. 5): it turns the client's null battleSeason into an empty one, which
                         //    opens the profile battle-statistic requests and stops CheckBattleScore's caught NRE.
-                        var plan = LoginPushPlan.Build(current, _online.LoginContext(_store.Clock.UnixSeconds()));
-                        foreach (var push in plan) await SendMethod(conn, s, eid, push.Alias, push.Args);
-                        Log.Info("kbe", $"-> login task eid={eid}: {plan.Count} push(es) [{string.Join(",", plan.Select(p => p.Alias))}] " +
-                                        $"(guild-init released, {current.SystemWeapons.Count} weapon(s) replayed, logins " +
+                        //    Every step and source is isolated inside StatePushes.
+                        var state = LoginPushPlan.StatePushes(current, ctx, LoginPushPlan.Sources);
+                        foreach (var push in state) await SendMethod(conn, s, eid, push.Alias, push.Args);
+                        Log.Info("kbe", $"-> login task eid={eid}: {guild.Count + replay.Count + state.Count} push(es) " +
+                                        $"[{string.Join(",", guild.Concat(replay).Concat(state).Select(p => p.Alias))}] " +
+                                        $"(guild-init released, {replay.Count} weapon(s) replayed, logins " +
                                         $"{current.LoginsYear}-{current.LoginsMonth} count={current.LoginsCount}, BattleSeason removed)");
                     }
                     catch (Exception e) when (e is IOException or ObjectDisposedException or OperationCanceledException or SocketException) { }

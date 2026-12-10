@@ -305,8 +305,11 @@ public static class AvatarProfileCodec
     /// Returns those types (empty when everything fit).
     /// </summary>
     public static List<uint> WriteUgcItems(ProtoWriter w, IReadOnlyDictionary<uint, uint> limits, Online.Ugc.UgcIndexRef? ugc)
+        => WriteUgcItems(w, limits, ugc, Online.Ugc.UgcCodec.LoginPropertyBudget);
+
+    /// <summary>As above with an explicit properties budget (0 = no property map at all).</summary>
+    public static List<uint> WriteUgcItems(ProtoWriter w, IReadOnlyDictionary<uint, uint> limits, Online.Ugc.UgcIndexRef? ugc, int budget)
     {
-        int budget = Online.Ugc.UgcCodec.LoginPropertyBudget;
         var skipped = new List<uint>();
         foreach (var type in Online.Ugc.UgcCodec.EmittedTypes(UgcSeededTypes, ugc))
         {

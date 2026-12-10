@@ -280,13 +280,16 @@ public sealed class EquipOnlineTests
     public void Skin_equip_answers_alias_30_with_one_item_and_comes_back_at_login()
     {
         var k = new OnlineKit();
-        var res = k.Method(AvatarDef.Req.EquippedSkin, w => { w.U32(7); w.U8(0); });   // isCustom 0 -> isSystem true
+        // F1: the wire byte is isSystem (the client sends !IsCustom): a system skin arrives as 1.
+        var res = k.Method(AvatarDef.Req.EquippedSkin, w => { w.U32(7); w.U8(1); });   // system skin -> isSystem true
         var p = Assert.Single(res.Pushes);
         Assert.Equal(AvatarDef.Method_onEquippedListChanged, p.Alias);
         Assert.Equal("05000000" + "06000000" + "0a0408071001", OnlineKit.Args(p));
+        Assert.True(k.Acc.Online.Equip.SkinIsSystem);
         Assert.StartsWith("080812001a060a0408071001", k.Equipped());                       // skins replaced
-        p = Assert.Single(k.Method(AvatarDef.Req.EquippedSkin, w => { w.U32(8); w.U8(1); }).Pushes);
-        Assert.Equal("05000000" + "04000000" + "0a020808", OnlineKit.Args(p));            // custom skin: isSystem false
+        p = Assert.Single(k.Method(AvatarDef.Req.EquippedSkin, w => { w.U32(8); w.U8(0); }).Pushes);
+        Assert.Equal("05000000" + "04000000" + "0a020808", OnlineKit.Args(p));            // custom skin (wire 0): isSystem false
+        Assert.False(k.Acc.Online.Equip.SkinIsSystem);
     }
 
     [Fact]
