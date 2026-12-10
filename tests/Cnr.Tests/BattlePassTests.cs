@@ -13,7 +13,7 @@ using Xunit;
 namespace Cnr.Tests;
 
 /// <summary>
-/// Step 4, design §2.4: the battle pass (battle-pass/* /api), the task collection and its CommonRequests, post-match
+/// Step 4, online-full.md §3.4: the battle pass (battle-pass/* /api), the task collection and its CommonRequests, post-match
 /// exp, the game battle counter, level speed-up, growth fund, handbook, the achievement tasks (task.client) and the
 /// match hooks, including the four vectors (a)-(d) of the design. Synthetic config rows only; the client behaviour is
 /// expected, to be confirmed on a device.

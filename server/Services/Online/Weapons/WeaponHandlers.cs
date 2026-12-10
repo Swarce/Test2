@@ -8,7 +8,7 @@ using Cnr.Services.Online.Rewards;
 namespace Cnr.Services.Online.Weapons;
 
 /// <summary>
-/// The weapon CommonRequests (design §2.2, onl_weapons with its verifier corrections): weapon-skin chests, weapon
+/// The weapon CommonRequests (online-full.md §3.2, onl_weapons with its verifier corrections): weapon-skin chests, weapon
 /// rebuild (use / apply / reset), inlay-card decomposition, weapon relations (result-screen totals and level rewards),
 /// promotion buys and the mutation-monster retrofit trio. State lives in <see cref="WeaponState"/> and the props
 /// counters; login emission is <see cref="WeaponContributor"/> and the reward-state contributor. Event-gated weapon tries

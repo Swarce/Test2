@@ -15,7 +15,7 @@ public interface IOnlineSeeder
 }
 
 /// <summary>
-/// Brings <c>LocalAccount.Online</c> to the current schema (design §1.1). Called under the store lock at the world login
+/// Brings <c>LocalAccount.Online</c> to the current schema (online-full.md §1.1). Called under the store lock at the world login
 /// (AccountStore.ForWorld) and before every online handler (CommonCtx.Mutate). Idempotent: a migrated account is left
 /// untouched (only the seeders' own checks run). <c>AccountFile.Version</c> stays 1: the file shape is additive.
 /// </summary>
@@ -63,7 +63,7 @@ public static class OnlineMigration
 
     /// <summary>
     /// Per-login upkeep (world login only, after <see cref="Run"/>): refill the coupon balance to the starting value when
-    /// it fell below the threshold (it never reaches 0, design §1.4), and roll the feature epoch forward once its
+    /// it fell below the threshold (it never reaches 0, online-full.md §0), and roll the feature epoch forward once its
     /// one-year window has passed. True when anything changed.
     /// </summary>
     public static bool Login(LocalAccount a, DateTimeOffset now, OnlineSettings settings)

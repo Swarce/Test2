@@ -1,10 +1,10 @@
 # The online/avatar system, offline (embONL1)
 
-Status: **implemented on the computer, reviews pending. Everything in this document is expected behaviour, to be
-confirmed on a device.** No device log has exercised any of it yet. Code: `server/Services/Online/` (module rules in
-[MODULES.md](../MODULES.md#online-features-serverservicesonline)); tests: `tests/Cnr.Tests/*Online*`, `RewardEngineTests`,
-`BattlePassTests`, `BenefitEventsTests`, `HomelandTests`, `GuildSocialMailTests`, `UgcTests`, `GameConfigReaderTests`
-and the end-to-end `OnlineEndToEndTests`.
+Status: **implemented on the computer. Except where a device result in [STATUS.md](../STATUS.md) (embONL1, embONL1b)
+already shows it, everything in this document is expected behaviour, to be confirmed on a device.** Code:
+`server/Services/Online/` (module rules in [MODULES.md](../MODULES.md#online-features-serverservicesonline)); tests:
+`tests/Cnr.Tests/*Online*`, `RewardEngineTests`, `BattlePassTests`, `BenefitEventsTests`, `HomelandTests`,
+`GuildSocialMailTests`, `UgcTests`, `GameConfigReaderTests` and the end-to-end `OnlineEndToEndTests`.
 
 Goal: every online/avatar feature the client can reach gets a correct, state-changing answer (a grant that persists,
 an echo, or a clean refusal where nothing meaningful is possible), the state survives a relogin, and no screen is
@@ -81,8 +81,8 @@ push it (mail, emote packs, timers).
 ### 1.4 Periods
 
 Days start at 00:00 UTC, weeks on Monday 00:00 UTC (the client's global-build rule). Daily caps are enforced by the
-server (guild sign-in and donations, single-mode points, free chests and gifts, post-match battle-pass exp 50, light
-event exchange 5, ...) and reach the client through `onDailyContent` at login and after a rollover.
+server (guild sign-in and donations, single-mode points, free chests and gifts, post-match battle-pass exp 50, ...)
+and reach the client through `onDailyContent` at login and after a rollover.
 
 ### 1.5 Login
 
@@ -93,7 +93,7 @@ event exchange 5, ...) and reach the client through `onDailyContent` at login an
   relations (38), weapon rebuild records (39), inlay cards and plate numbers inside each weapon, and records 14-37.
 * **LoginExtraData** gains special offers (8), rookie free gifts (11), the game battle counter (16), coupon limits
   (23), the recharge event (24) and level speed-up (26). The special boss (18) and light event (22) records are never
-  sent: those Halloween events are removed (§3.1).
+  sent: those Halloween events are removed (§3.6).
 * **Delayed login task** (about 1.5 s after the login burst), in this order: the guild (alias 29 + 35 in a guild, else
   the old -105 release), the weapon replay, the 30-day sign-in state (alias 87), `onDailyContent` (26), the newbie gift
   packs (86), then the alias 79 batches: ServerSwitches, the CommonNotify state (battle-pass task collection, event VIP,
@@ -103,7 +103,7 @@ event exchange 5, ...) and reach the client through `onDailyContent` at login an
   battle counter) as a rolling one-year window from the feature epoch, `isC2Open = true` (the client inverts it on
   arrival, so the stored value stays false as before). Never set: survival season, time-limited modes, theme-chest
   fields (unless `ThemeChests`), puzzle, check-ins, special boss 85-88 and light event 94-97 (removed Halloween events,
-  §3.1), gift packs. Behind `PushServerSwitches` and `EventsAlwaysOn`.
+  §3.6), gift packs. Behind `PushServerSwitches` and `EventsAlwaysOn`.
 * The login goes out as ONE KBE frame (65535-byte payload limit; a bigger one is dropped and the client stalls on
   loading), so the unbounded part, the UGC properties in AvatarData 8, is bounded twice: each stored property is capped
   at 4 KB (`UgcRules.MaxPropertyBytes`: AddUserFile and the copies refuse a bigger one, the KBE write-through keeps the
@@ -302,7 +302,7 @@ the typed-empty fallback (rank and battle-season boards, account screens, dun-16
 
 Skin and card chest grade weights, duplicate and card debris rates, the card exchange cost 50, component exchange
 rates, badge roll odds and the three-day chance-up window, the custom armor item count 3; the FestivalGacha
-stand-in pool and exchange, coupon catalog prices (a flat 100), the GemBoost days
+stand-in pool and exchange, the coupon price of special offers and rebuild cards (a flat 100), the GemBoost days
 (15) and the VIP days per product; battle-pass task progress mapping, the "Classic" mode set, extra-gift contents,
 growth-fund gems, the upgrade cost 0; homeland starter amounts, fish quality weights, the prayer pool, Colee pity and
 amounts; guild upgrade spending its funds, bot replies, NPC guild contents, the mail expiry of 365 days; the UGC week

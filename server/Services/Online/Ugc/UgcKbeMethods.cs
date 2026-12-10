@@ -5,7 +5,7 @@ using Cnr.Services.Online.Common;
 namespace Cnr.Services.Online.Ugc;
 
 /// <summary>
-/// The custom-item KBE methods with their UGC property write-through (design §2.9, onl_ugc B4). The reply is exactly
+/// The custom-item KBE methods with their UGC property write-through (online-full.md §3.9, onl_ugc B4). The reply is exactly
 /// the <see cref="AvatarStoreHandlers"/> row's (same echo, same persistence); on 200 the property blob the client now
 /// holds in <c>ugcItems[type].&lt;oneof&gt;.properties[id]</c> is mirrored into the file row, so the next login emits the
 /// state the client computed in-session. What each client handler writes (read in the disassembly):

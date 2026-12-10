@@ -10,7 +10,7 @@ using Cnr.Services.Online.Rewards;
 namespace Cnr.Services.Online.Homeland;
 
 /// <summary>
-/// The homeland, fishing and Colee shop CommonRequests (design §2.7, onl_homeland). Every kind has a client global handler
+/// The homeland, fishing and Colee shop CommonRequests (online-full.md §3.7, onl_homeland). Every kind has a client global handler
 /// that mirrors the reply into its HomelandSpace (rewards via AddRewardsToUserData; type 66 rods only through the
 /// AddFishingRodsNotice CommonNotify, pushed Before the reply), so the server applies the same change to its stored space
 /// and never re-pushes the whole space after a reply. Every currency total of a response is always filled (the client

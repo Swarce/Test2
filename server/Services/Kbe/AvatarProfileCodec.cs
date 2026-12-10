@@ -295,7 +295,7 @@ public static class AvatarProfileCodec
     public static void WriteUgcItems(ProtoWriter w, IReadOnlyDictionary<uint, uint> limits) => WriteUgcItems(w, limits, null);
 
     /// <summary>
-    /// AvatarData.ugcItems with the player's own UGC files (online wave, design §2.9; expected, to be confirmed on a
+    /// AvatarData.ugcItems with the player's own UGC files (online wave, online-full.md §3.9; expected, to be confirmed on a
     /// device): the seeded types as above, plus every type that holds files; per type UgcItemData{1 limit, 2 nextId,
     /// &lt;oneof by type&gt;{1 properties: index -&gt; XxxProperty}} (<see cref="Online.Ugc.UgcCodec.UgcItemValue"/>). The client's
     /// login reader builds its custom-item caches from these maps, so created items survive a relogin or a reinstall.

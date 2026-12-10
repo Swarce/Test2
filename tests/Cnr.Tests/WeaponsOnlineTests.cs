@@ -9,7 +9,7 @@ using Cnr.Services.Online.Weapons;
 namespace Cnr.Tests;
 
 /// <summary>
-/// Step 2, design §2.2: weapon-skin chests, rebuild, inlay cards (decompose, KBE 99/101, 103/104 bag moves), relations
+/// Step 2, online-full.md §3.2: weapon-skin chests, rebuild, inlay cards (decompose, KBE 99/101, 103/104 bag moves), relations
 /// (TryAddWeaponRelation totals, level rewards), promotion buys, monster retrofit, KBE 53 / 108 and the weapon login
 /// fields. Vectors from the design tables; synthetic config rows only. Expected; to be confirmed on a device.
 /// </summary>

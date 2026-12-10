@@ -1,6 +1,6 @@
 namespace Cnr.Services.Online.Social;
 
-/// <summary>Bot friends, friend requests and the private chat log (design §2.8). Bots come from <see cref="BotRoster"/>.
+/// <summary>Bot friends, friend requests and the private chat log (online-full.md §3.8). Bots come from <see cref="BotRoster"/>.
 /// Bounded: friends by the const table's cap (50), chat 100 lines per friend.</summary>
 public sealed class SocialState
 {

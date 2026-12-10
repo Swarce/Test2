@@ -7,7 +7,7 @@ using Cnr.Services.Online.Rewards;
 namespace Cnr.Services.Online.Events;
 
 /// <summary>
-/// The home special-offer shop (design §2.6, events verifier corr. 4): <c>SpecialOfferCollection{1 regularPacks,
+/// The home special-offer shop (online-full.md §3.6, events verifier corr. 4): <c>SpecialOfferCollection{1 regularPacks,
 /// 2 resupplyPacks, 3 limitedPacks: SpecialOfferPacks{1 expireTime, 2 packs: SpecialOfferPack{1 id, 2 rewardList,
 /// 3 hasPurchased, 4 iapProductName, 5 iapDeveloperInfo}}, 4 version}</c>. The client never requests a missing collection,
 /// so LoginExtraData 8 at login is the only way the shop fills. Packs are generated per UTC day from the three config

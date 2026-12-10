@@ -8,7 +8,7 @@ using Cnr.Services.Online.Rewards;
 namespace Cnr.Services.Online.BattlePass;
 
 /// <summary>
-/// Battle-pass levels and the progression side features of design §2.4: the game battle counter ("Complete {0}
+/// Battle-pass levels and the progression side features of online-full.md §3.4: the game battle counter ("Complete {0}
 /// Match-started games"), level speed-up ("elite training"), the growth fund and the handbook. The small numeric tables
 /// are transcribed from the client's code (constructors named per table); the handbook claim exp, its exp per level and
 /// the growth-fund gems are INFERRED. Expected; to be confirmed on a device.
@@ -144,7 +144,7 @@ public static class Progression
     public const uint GrowthFundMaxLevel = 100;
 
     /// <summary>The growth fund is owned when bought (records[32], coupon purchase) or, for a migrated account, while the
-    /// premium pass is on (design §2.4: the fund is granted so its screen is usable).</summary>
+    /// premium pass is on (online-full.md §3.4: the fund is granted so its screen is usable).</summary>
     public static bool OwnsGrowthFund(Account.LocalAccount a, OnlineSettings settings)
         => a.Records.GetValueOrDefault(RecordGrowthFund) != 0 || (settings.BattlePassPremium && a.Online.SchemaVersion >= 1);
 

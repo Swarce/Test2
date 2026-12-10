@@ -3,6 +3,7 @@ using Cnr.Services;
 using Cnr.Services.Account;
 using Cnr.Services.Frontend;
 using Cnr.Services.Kbe;
+using Cnr.Services.Online.BattlePass;
 using Cnr.Services.Online.Benefit;
 using Cnr.Services.Online.Common;
 using Cnr.Services.Online.Equip;
@@ -15,7 +16,7 @@ using Xunit;
 namespace Cnr.Tests;
 
 /// <summary>
-/// Step 3, design §2.5 / §2.6: the benefit (ads, free gifts, newbie, weekly retain, codes) and event (chests, coupons,
+/// Step 3, online-full.md §3.5 / §3.6: the benefit (ads, free gifts, newbie, weekly retain, codes) and event (chests, coupons,
 /// special offers, EventVIP, recharge; the removed Halloween light / special-boss events refused) handlers, the benefit / recall /api services and the
 /// events' login state. Synthetic config rows only. The tests hold with or without the generated baked tables (they
 /// compare against the same table accessors the handlers use, or check invariants). The client behaviour is expected,
@@ -323,7 +324,7 @@ public sealed class BenefitEventsTests
 
         // the client's own (productName, developerInfo) pairs (GemBoostWindow, SocialVipWindow, CraftVipWindow)
         Assert.EndsWith("1a00", Hex(k.Common("PurchaseWithCouponRequest", Product("specialoffer10dollar", "GrowthFund")).Value)); // empty rewards
-        Assert.Equal(1u, k.Acc.Records[CouponHandlers.RecordGrowthFund]);
+        Assert.Equal(1u, k.Acc.Records[Progression.RecordGrowthFund]);
         k.Common("PurchaseWithCouponRequest", Product("socialpack"));
         Assert.Equal((uint)(OnlineKit.T0 + 30 * 86400), k.Acc.Online.Benefit.Vips[RewardEngine.VipSocial]);
         k.Common("PurchaseWithCouponRequest", Product("craftingvip7days"));

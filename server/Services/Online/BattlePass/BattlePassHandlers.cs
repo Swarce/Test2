@@ -10,7 +10,7 @@ using Cnr.Services.Online.Rewards;
 namespace Cnr.Services.Online.BattlePass;
 
 /// <summary>
-/// The battle-pass and progression CommonRequests of design §2.4 (kbe.client): the task collection (TryRefresh, claim,
+/// The battle-pass and progression CommonRequests of online-full.md §3.4 (kbe.client): the task collection (TryRefresh, claim,
 /// the one-minute timer, the after-ad finish / reroll), post-match battle-pass exp (moved here from KbeListener),
 /// BanBattleSeasonWeapon (echo + stored vote), CompetitionExtraReward, the game battle counter, level speed-up, the
 /// growth fund and the handbook (refused unless <see cref="OnlineSettings.Handbook"/>). Every kind answers: a refusal

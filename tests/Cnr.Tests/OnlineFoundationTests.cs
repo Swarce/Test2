@@ -14,7 +14,7 @@ using Cnr.Services.Online.Weapons;
 namespace Cnr.Tests;
 
 /// <summary>
-/// The online wave's shared infrastructure (design §1): periods and counters with a fake clock across a UTC midnight and
+/// The online wave's shared infrastructure (online-full.md §1): periods and counters with a fake clock across a UTC midnight and
 /// a Monday, the account RNG, the state migration and its idempotence, the login bytes of an untouched account, the
 /// login frame budget, the refusal-table shape, the login push order, the ServerSwitches field set, the alias 79
 /// splitting, the codec helpers and the listener wiring (registries, rollover push, match hooks). Synthetic data only;
@@ -244,7 +244,7 @@ public sealed class OnlineFoundationTests
     [Fact]
     public void Login_frame_stays_under_the_KBE_limit_with_large_UGC_properties_and_a_config_backed_seed()
     {
-        // The same populated account plus: every UGC slot used with properties at the per-file cap (design §1.8), and a
+        // The same populated account plus: every UGC slot used with properties at the per-file cap (online-full.md §1.5), and a
         // runtime config whose cosmetic tables make the ownership seed emit hundreds of ids per family (synthetic ids).
         var a = new LocalAccount { AvatarId = 10_000_001 };
         OnlineMigration.Run(a, DateTimeOffset.FromUnixTimeSeconds(T0), new OnlineSettings());

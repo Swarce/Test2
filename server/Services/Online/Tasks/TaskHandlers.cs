@@ -10,7 +10,7 @@ using Cnr.Services.Online.Rewards;
 namespace Cnr.Services.Online.Tasks;
 
 /// <summary>
-/// The task / achievement system (design §2.4, onl_battlepass §5): the client's <c>task</c> table (read at runtime) holds
+/// The task / achievement system (online-full.md §3.4, onl_battlepass §5): the client's <c>task</c> table (read at runtime) holds
 /// every daily task and achievement with its processName; the state reaches the client only through TaskNotify (alias 79
 /// ServerNotify case 7): the full list at login, one task after each change. Progress is stored per task (daily tasks
 /// reset at 00:00 UTC) and moved by finished matches (<see cref="Progress"/>, mapping INFERRED from the processNames);

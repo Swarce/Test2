@@ -4,7 +4,7 @@ using Cnr.Services.Online.Notify;
 
 namespace Cnr.Services.Online.Common;
 
-/// <summary>The places in the login push order a feature can fill (design §1.8).</summary>
+/// <summary>The places in the login push order a feature can fill (online-full.md §1.5).</summary>
 public enum LoginPushSlot
 {
     /// <summary>Step 1: alias 29 onEnterGuildResult (+ alias 35 member list). Empty = today's -105 "no guild".</summary>
@@ -29,7 +29,7 @@ public interface ILoginPushSource
 }
 
 /// <summary>
-/// The delayed login task's pushes, in the exact order of design §1.8 (unit-testable; KbeListener only sends them):
+/// The delayed login task's pushes, in the exact order of online-full.md §1.5 (unit-testable; KbeListener only sends them):
 /// 1. guild (alias 29 [+ 35]); 2. weapon replay (alias 17 per owned weapon); 3. alias 87 onSyncPlayerLogins;
 /// 4. alias 26 onDailyContent; 5. alias 86 onSyncNewbieGiftPacks; 6. alias 79: one state batch (ServerSwitches,
 /// CommonNotify state, TaskNotify, recharge config; split by size), then RemoveConfig "BattleSeason" last, in its own push

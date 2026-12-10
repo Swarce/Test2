@@ -6,7 +6,7 @@ using Cnr.Services.Online.Guild;
 namespace Cnr.Services.Online.Ugc;
 
 /// <summary>
-/// The GET side of UGC and bytes-storage (design §2.9; onl_ugc §1.2, §1.3, §3.2 and verifier corr. 5). The client
+/// The GET side of UGC and bytes-storage (online-full.md §3.9; onl_ugc §1.2, §1.3, §3.2 and verifier corr. 5). The client
 /// downloads from the S3 and STORAGE hosts, which the router points at this server; the query (<c>?timestamp=</c>) is
 /// already stripped by the HTTP layer. Routes:
 /// <list type="bullet">

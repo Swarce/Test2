@@ -8,7 +8,7 @@ using Cnr.Services.Online.Rewards;
 namespace Cnr.Services.Online.Mail;
 
 /// <summary>
-/// The <c>/api message/*</c> mailbox (design §2.8, onl_guild_social §5; package riovox.protocol.message.client). The mail
+/// The <c>/api message/*</c> mailbox (online-full.md §3.8, onl_guild_social §5; package riovox.protocol.message.client). The mail
 /// UI never applies attachments itself: the first ReadMessage of a mail with attachments (sent only by the Collect button)
 /// is the claim, applied by the reward engine and pushed once as alias 1 notifyReceiveReward on the live connection
 /// (the only in-session apply path); TakeAllRewards claims every uncollected mail with one merged alias 1. A collected

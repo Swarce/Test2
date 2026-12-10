@@ -187,7 +187,7 @@ public static class GuildCodec
     }
 }
 
-/// <summary>Login (design §1.8 step 1): in a guild, alias 29 (200, GUILD_INFOS, lastLeft) then alias 35; otherwise the
+/// <summary>Login (online-full.md §1.5 step 1): in a guild, alias 29 (200, GUILD_INFOS, lastLeft) then alias 35; otherwise the
 /// plan's default -105 "no guild".</summary>
 public sealed class GuildLoginSource : ILoginPushSource
 {

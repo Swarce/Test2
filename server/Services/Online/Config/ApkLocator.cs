@@ -3,7 +3,7 @@ using Cnr.Core;
 namespace Cnr.Services.Online.Config;
 
 /// <summary>
-/// Finds the game config for this process (design §1.6), in this order:
+/// Finds the game config for this process (online-full.md §2), in this order:
 /// <list type="number">
 /// <item><see cref="ServerSettings.GameConfigDir"/>: a folder of raw TextAssets (tests and dev runs);</item>
 /// <item><see cref="ServerSettings.GameApk"/>: the player's own .apk or .xapk (the standalone host fills it from

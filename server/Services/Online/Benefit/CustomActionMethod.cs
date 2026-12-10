@@ -7,7 +7,7 @@ namespace Cnr.Services.Online.Benefit;
 /// <summary>
 /// KBE base method 54 <c>notifyCustomAction(INT32 action, UNICODE text, INT32 extra, INT32, INT32)</c>
 /// (avatar_table.txt:56) -> alias 25 <c>onCustomActionResultNew(INT32 result, INT32 action, INT32 extra, BLOB
-/// RewardList)</c>. Taken over from AvatarProfileHandlers (design §2.5 "profile cross-group"): with the coupon skip-ad
+/// RewardList)</c>. Taken over from AvatarProfileHandlers (online-full.md §3.5): with the coupon skip-ad
 /// path every ad completes, so action 1 WatchAdsForGem becomes a grant: 200 with a non-empty RewardList (the client's
 /// CommonCtrl::OnCustomActionResult dereferences the list on 200, an empty blob would be a null list), gems x50 (a
 /// pinned currency: echoed only; INFERRED amount), at most <see cref="WatchAdsForGemDailyCap"/> a day (beyond it the

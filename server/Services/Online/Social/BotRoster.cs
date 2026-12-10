@@ -1,7 +1,7 @@
 namespace Cnr.Services.Online.Social;
 
 /// <summary>
-/// The local "other players" (design §1.9): 16 bots shared by friends, guild members / applicants, NPC guilds and the
+/// The local "other players" (online-full.md §3.8): 16 bots shared by friends, guild members / applicants, NPC guilds and the
 /// avatar share-data / state answers. Handles are invented and neutral (never a real player's name). Deterministic: the
 /// same id always reads the same bot.
 /// </summary>

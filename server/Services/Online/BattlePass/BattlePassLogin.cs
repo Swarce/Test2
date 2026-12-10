@@ -7,7 +7,7 @@ using Cnr.Services.Online.Notify;
 namespace Cnr.Services.Online.BattlePass;
 
 /// <summary>
-/// Login alias 79 state of the battle pass (design §1.7 / §2.4): CommonNotify <c>BattlePassTaskCollection</c> (the setter
+/// Login alias 79 state of the battle pass (online-full.md §1.5 / §3.4): CommonNotify <c>BattlePassTaskCollection</c> (the setter
 /// path starts the client's one-minute online timer; the collection has no login field) while the ServerSwitches push
 /// is on, and CommonNotify <c>Handbook</c> while <see cref="OnlineSettings.Handbook"/> is on. The collection is brought to
 /// today on the login snapshot; generation is deterministic, so the first request that persists it stores the same set.
@@ -112,7 +112,7 @@ public sealed class BattlePassSeeder : IOnlineSeeder
 }
 
 /// <summary>
-/// The battle-pass match hook (design §2.4 "Match hook"): a newly recorded match moves today's and this week's tasks it
+/// The battle-pass match hook (online-full.md §3.4): a newly recorded match moves today's and this week's tasks it
 /// maps to (the fixed season tasks 78 / 79 have no offline source) (<see cref="BattlePassTasks.Progress"/>; one BattlePassTaskValueChanged each, absolute counts;
 /// only while the ServerSwitches push is on, since the client needs the collection), the game battle counter of its
 /// mode and level speed-up key 4 (while the events are on), and handbook daily task 2 (while the handbook is on).

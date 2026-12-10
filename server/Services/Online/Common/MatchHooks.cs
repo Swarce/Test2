@@ -6,7 +6,7 @@ using Cnr.Services.Online.Config;
 namespace Cnr.Services.Online.Common;
 
 /// <summary>
-/// Extension point in the CompetitionResult case (design §2.4 "match hook"): called once per NEWLY recorded match
+/// Extension point in the CompetitionResult case (online-full.md §3.4): called once per NEWLY recorded match
 /// (resends excluded), after the CommonResponse and the alias 42 onModeAchievementUpdate push. A hook updates its
 /// counters under the store lock (<see cref="MatchCtx.Mutate"/>) and returns the pushes to send (CommonNotify /
 /// TaskNotify / props notifies), in order. Battle-pass tasks, game battle counter, elite key 4, achievement tasks and

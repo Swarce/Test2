@@ -1,5 +1,6 @@
 using Cnr.Services.Account;
 using Cnr.Services.Kbe;
+using Cnr.Services.Online.Benefit;
 using Cnr.Services.Online.Common;
 using Cnr.Services.Online.Config;
 using Cnr.Services.Online.Rewards;
@@ -8,7 +9,7 @@ using Cnr.Services.Online.Weapons;
 namespace Cnr.Services.Online.Equip;
 
 /// <summary>
-/// The equip and cosmetics CommonRequests (design §2.1, onl_equip): the avatar personalisation window (spray, background
+/// The equip and cosmetics CommonRequests (online-full.md §3.1, onl_equip): the avatar personalisation window (spray, background
 /// frame, entrance effect, kill icon, honor medals), the warehouse equips (armor plans, hidden armor types, defense
 /// modules, armor cards, survival props, hunter item, monster skin, badges, the match loadout, weapon nameplates),
 /// system moulds and emote packs. Each persists what the client's global handler writes in-session, so the login
@@ -47,7 +48,7 @@ public sealed class EquipHandlers : ICommonHandler
     public CommonReply? Handle(CommonCtx ctx, string kind, byte[] body)
     {
         var f = RequestFields.Parse(body);
-        if (f == null) return Refuse(kind, "malformed body");
+        if (f == null) return Grants.Refuse(kind, "malformed body");
         return kind switch
         {
             "EquipSprayRequest" => SetCosmetic(ctx, kind, f.U32(1), e => e.SprayId, (e, v) => e.SprayId = v, o => o.Cosmetics.Sprays, codeEnum: true),
@@ -81,13 +82,6 @@ public sealed class EquipHandlers : ICommonHandler
     private static CommonReply Ok(string kind, string log, byte[]? value = null)
         => new(CommonCodec.ResponseFor(kind), value ?? CommonCodec.OkBytes(), log);
 
-    /// <summary>ErrorCode=1 + the response with an empty value (isSuccess=false / code=0): the callback closes its
-    /// spinner and changes nothing.</summary>
-    private static CommonReply Refuse(string kind, string why) => new(CommonCodec.ResponseFor(kind), [], $"refused ({why})");
-
-    private static CommonReply RefuseCode(string kind, int code, string why)
-        => new(CommonCodec.ResponseFor(kind), CommonCodec.Code(code).ToArray(), $"refused code={code} ({why})");
-
     // ---- personalisation window --------------------------------------------------------------------------------
 
     /// <summary>One equipped-id field (spray 16, background frame 21, entrance effect 25, kill icon 26, hunter item 20).
@@ -104,7 +98,7 @@ public sealed class EquipHandlers : ICommonHandler
             set(a.Online.Equip, id);
             return true;
         });
-        if (!ok) return codeEnum ? RefuseCode(kind, CodeNotOwned, $"id {id} not owned") : Refuse(kind, $"id {id} not owned");
+        if (!ok) return codeEnum ? Grants.RefuseCode(kind, CodeNotOwned, $"id {id} not owned") : Grants.Refuse(kind, $"id {id} not owned");
         return Ok(kind, $"equipped {id}");
     }
 
@@ -112,7 +106,7 @@ public sealed class EquipHandlers : ICommonHandler
     private static CommonReply HonorMedals(CommonCtx ctx, string kind, RequestFields f)
     {
         var ids = f.TryU32s(1);
-        if (ids == null) return Refuse(kind, "malformed medal list");
+        if (ids == null) return Grants.Refuse(kind, "malformed medal list");
         if (ids.Count > 64) ids = ids.Take(64).ToList();
         ctx.Mutate(a => { a.Online.Equip.HonorMedals = [.. ids]; return true; });
         var w = CommonCodec.Ok();
@@ -154,7 +148,7 @@ public sealed class EquipHandlers : ICommonHandler
     {
         uint index = f.U32(1), armorId = f.U32(2);
         bool equip = f.Bool(3), isSystem = f.Bool(4);
-        if (index < 1 || index > ArmorPlans) return Refuse(kind, $"plan index {index}");
+        if (index < 1 || index > ArmorPlans) return Grants.Refuse(kind, $"plan index {index}");
         uint type = 0;
         byte[]? map = null;
         ctx.Mutate(a =>
@@ -169,7 +163,7 @@ public sealed class EquipHandlers : ICommonHandler
             map = PlanMap(plan);
             return true;
         });
-        if (map == null) return Refuse(kind, $"armor {armorId} (system={isSystem}) has no known armor type");
+        if (map == null) return Grants.Refuse(kind, $"armor {armorId} (system={isSystem}) has no known armor type");
         var w = CommonCodec.Ok();
         w.LenField(2, map);
         return Ok(kind, $"plan {index} {(equip ? "equip" : "unequip")} armor {armorId} type {type}", w.ToArray());
@@ -177,7 +171,7 @@ public sealed class EquipHandlers : ICommonHandler
 
     private static CommonReply UseArmorPlan(CommonCtx ctx, string kind, uint index)
     {
-        if (index < 1 || index > ArmorPlans) return Refuse(kind, $"plan index {index}");
+        if (index < 1 || index > ArmorPlans) return Grants.Refuse(kind, $"plan index {index}");
         ctx.Mutate(a => { a.Online.Equip.ArmorPlanInUse = index; return true; });
         return Ok(kind, $"plan {index} in use");
     }
@@ -204,7 +198,7 @@ public sealed class EquipHandlers : ICommonHandler
             slots[armorType] = new EquippedRef { Id = id, IsSystem = false };   // the handler writes EquippedItem{id} only
             return true;
         });
-        return ok ? Ok(kind, $"defense module {id} on armor type {armorType}") : Refuse(kind, $"defense module {id} not activated");
+        return ok ? Ok(kind, $"defense module {id} on armor type {armorType}") : Grants.Refuse(kind, $"defense module {id} not activated");
     }
 
     /// <summary>UpgradeDefenseModuleRequest{1 id} -> isSuccess + upgradedLevel = stored + 1 (0 -> 1 is the activation),
@@ -224,7 +218,7 @@ public sealed class EquipHandlers : ICommonHandler
             spent = SpendDefenseModuleMaterials(a, next, gap);
             return true;
         });
-        if (level == 0) return Refuse(kind, $"module {id} already at the top level {max}");
+        if (level == 0) return Grants.Refuse(kind, $"module {id} already at the top level {max}");
         var w = CommonCodec.Ok();
         w.VarintField(2, level);
         return Ok(kind, $"module {id} -> level {level}{spent}", w.ToArray());
@@ -263,7 +257,7 @@ public sealed class EquipHandlers : ICommonHandler
             slots[armorType] = new EquippedRef { Id = cardId, IsSystem = true };
             return true;
         });
-        return ok ? Ok(kind, $"armor card {cardId} on armor type {armorType}") : Refuse(kind, $"armor card {cardId} not owned");
+        return ok ? Ok(kind, $"armor card {cardId} on armor type {armorType}") : Grants.Refuse(kind, $"armor card {cardId} not owned");
     }
 
     /// <summary>ReforgeArmorRequest{1 armorId, 2 isSystem, 3 isFree, 4 lockedItems (repeated int32, lock button indices),
@@ -280,9 +274,9 @@ public sealed class EquipHandlers : ICommonHandler
         uint armorId = f.U32(1);
         bool isSystem = f.Bool(2), isFree = f.Bool(3);
         var locked = f.TryU32s(4);
-        if (locked == null) return Refuse(kind, "malformed lockedItems");
-        if (!isSystem) return Refuse(kind, $"custom armor {armorId}: attributes live in the UGC file");
-        if (armorId == 0) return Refuse(kind, "armor id 0");
+        if (locked == null) return Grants.Refuse(kind, "malformed lockedItems");
+        if (!isSystem) return Grants.Refuse(kind, $"custom armor {armorId}: attributes live in the UGC file");
+        if (armorId == 0) return Grants.Refuse(kind, "armor id 0");
         byte[]? data = null;
         string note = "";
         ctx.Mutate(a =>
@@ -294,7 +288,7 @@ public sealed class EquipHandlers : ICommonHandler
             note = $"{ArmorReforge.Describe(e.Properties)} -> {ArmorReforge.Describe(e.Temp)}";
             return true;
         });
-        if (data == null) return Refuse(kind, "armor attribute store full");
+        if (data == null) return Grants.Refuse(kind, "armor attribute store full");
         var w = CommonCodec.Ok();
         w.LenField(2, data);
         return Ok(kind, $"armor {armorId} locked [{string.Join(",", locked)}]{(isFree ? " free" : "")}: {note}", w.ToArray());
@@ -337,7 +331,7 @@ public sealed class EquipHandlers : ICommonHandler
                     owned = false; return false;
             }
         });
-        if (!owned) return equip ? RefuseCode(kind, CodeNotOwned, $"propsType {type} id {id} not owned") : Refuse(kind, $"propsType {type}");
+        if (!owned) return equip ? Grants.RefuseCode(kind, CodeNotOwned, $"propsType {type} id {id} not owned") : Grants.Refuse(kind, $"propsType {type}");
         return Ok(kind, $"{(equip ? "equipped" : "unequipped")} propsType {type} id {id}");
     }
 
@@ -367,14 +361,14 @@ public sealed class EquipHandlers : ICommonHandler
             if (player) a.Online.Equip.PlayerBadgeId = itemId; else a.Online.Equip.MonsterBadgeId = itemId;
             return true;
         });
-        return ok ? Ok(kind, $"{(player ? "player" : "monster")} badge {itemId}") : RefuseCode(kind, CodeNotOwned, $"badge {itemId} not owned");
+        return ok ? Ok(kind, $"{(player ? "player" : "monster")} badge {itemId}") : Grants.RefuseCode(kind, CodeNotOwned, $"badge {itemId} not owned");
     }
 
     /// <summary>The match-battle loadout (EquippedData 17): the handler copies the REQUEST list.</summary>
     private static CommonReply Weapons2(CommonCtx ctx, string kind, RequestFields f)
     {
         var items = f.EquippedItems(1);
-        if (items == null || items.Count > 16) return Refuse(kind, "malformed or oversized loadout");
+        if (items == null || items.Count > 16) return Grants.Refuse(kind, "malformed or oversized loadout");
         ctx.Mutate(a =>
         {
             a.Online.Equip.Weapons2 = items.Select(x => new EquippedRef { Id = x.Id, IsSystem = x.IsSystem }).ToList();
@@ -397,7 +391,7 @@ public sealed class EquipHandlers : ICommonHandler
             w.EquippedPlate[weaponId] = number;
             return true;
         });
-        return ok ? Ok(kind, $"weapon {weaponId} plate {number}") : Refuse(kind, $"plate {number} of weapon {weaponId} not owned");
+        return ok ? Ok(kind, $"weapon {weaponId} plate {number}") : Grants.Refuse(kind, $"plate {number} of weapon {weaponId} not owned");
     }
 
     /// <summary>ActiveSystemMouldRequest{1 mouldId, 2 isFree}: code=1 adds the mould (AvatarData 11); always granted
@@ -421,11 +415,11 @@ public sealed class EquipHandlers : ICommonHandler
     {
         var ids = package.Length == 0 ? [] : ctx.Config.ChatPhizs.Values
             .Where(r => string.Equals(r.PackageName, package, StringComparison.Ordinal)).Select(r => r.Id).OrderBy(x => x).ToList();
-        if (ids.Count == 0) return Refuse(kind, $"no emotes in package '{KbeMsg.ClampUtf8(package, 64)}'");
+        if (ids.Count == 0) return Grants.Refuse(kind, $"no emotes in package '{KbeMsg.ClampUtf8(package, 64)}'");
         AppliedRewards? res = null;
         var rewards = ids.Select(id => new Reward(RewardEngine.ChatPhiz, 1, id)).ToList();
         ctx.Mutate(a => { res = RewardEngine.Apply(a, rewards, RewardSource.ServerPush, ctx.Now, ctx.Config); return true; });
-        if (res == null) return Refuse(kind, "unknown account");
+        if (res == null) return Grants.Refuse(kind, "unknown account");
         var w = CommonCodec.Ok();
         CommonCodec.WriteRewards(w, 2, res.Granted);
         return new CommonReply(CommonCodec.ResponseFor(kind), w.ToArray(), $"package unlocked, {ids.Count} emote(s)")

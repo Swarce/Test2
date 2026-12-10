@@ -4,7 +4,7 @@ using Cnr.Core;
 namespace Cnr.Services.Online.Ugc;
 
 /// <summary>
-/// The UGC blob store on disk (design §2.9), never inside the account JSON:
+/// The UGC blob store on disk (online-full.md §3.9), never inside the account JSON:
 /// <code>
 /// &lt;SaveDir&gt;/ugc/&lt;avatarId&gt;/files/&lt;type&gt;/&lt;index&gt;.gz    content exactly as uploaded (gzip of the UGCxxxFile)
 /// &lt;SaveDir&gt;/ugc/&lt;avatarId&gt;/share/&lt;shareId&gt;.gz           share snapshot (Share/Data)

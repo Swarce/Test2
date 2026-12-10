@@ -9,7 +9,7 @@ namespace Cnr.Services.Online.Rewards;
 /// the AvatarPropsData counters of <see cref="PropsState"/> plus badges (19), cosmetic id lists (28/30/33/36) and weapon
 /// modifiers (35); and the top-level vips (17), chat emotes (19), system moulds (11), weapon plates (31), hunter items
 /// (33), background frames (34), monster skins (37) and weapon relations (38). Each field only when non-default, so an
-/// account that never earned one keeps today's bytes. The ownership seed of the config tables (design §2.1) and the
+/// account that never earned one keeps today's bytes. The ownership seed of the config tables (online-full.md §3.1) and the
 /// equip / weapon / single-mode fields belong to their feature contributors.
 /// </summary>
 public sealed class RewardStateContributor : IAvatarDataContributor

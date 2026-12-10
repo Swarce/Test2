@@ -1,6 +1,6 @@
 namespace Cnr.Services.Online.BattlePass;
 
-/// <summary>Battle pass, its task collection and the progression side features (design §2.4).</summary>
+/// <summary>Battle pass, its task collection and the progression side features (online-full.md §3.4).</summary>
 public sealed class BattlePassState
 {
     public uint SeasonId { get; set; } = 32;

@@ -2,7 +2,7 @@ using Cnr.Services.Online.Rewards;
 
 namespace Cnr.Services.Online.Config;
 
-// Client-baked tables (in the game's code, not in a TextAsset; design §1.6 "Generated partials"). They are GAME DATA,
+// Client-baked tables (in the game's code, not in a TextAsset; online-full.md §2). They are GAME DATA,
 // so they are never committed: tools/gen_baked_tables.py writes git-ignored *.g.cs partials next to this file from the
 // research extractors' output of the player's own copy (scripts/build.sh runs it when CNR_BAKED is set). Each generated
 // partial implements its class's Load; without it the table is empty and every consumer uses its documented fallback.

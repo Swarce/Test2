@@ -5,7 +5,7 @@ using Cnr.Services.Online.Common;
 namespace Cnr.Services.Online.Weapons;
 
 /// <summary>
-/// The login fields of the weapon feature (design §1.8 / §2.2): AvatarData 25 mutationMonsterInfos (retrofit points and
+/// The login fields of the weapon feature (online-full.md §1.5 / §3.2): AvatarData 25 mutationMonsterInfos (retrofit points and
 /// monster skin), 39 systemWeaponModifiedRecords (rebuild records), and inside each owned weapon's WeaponExtraData 3
 /// inlayCards (the slots reqEquippedWeaponInlayCard stored, padded with 0 to the weapon's slot count), 4 skinId (the
 /// weapon skin reqEquippedSystemWeaponSkin stored, mapped to its weapon by system_weapon_skin) and 5 plateNumber. Each

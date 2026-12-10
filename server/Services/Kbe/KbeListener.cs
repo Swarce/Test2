@@ -144,7 +144,7 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
         public Session? Live;
 
         /// <summary>The UTC day (DayStart) whose daily limits the client last received (alias 26 at login). A request in a
-        /// later day pushes a fresh onDailyContent before its reply (design §1.5).</summary>
+        /// later day pushes a fresh onDailyContent before its reply (online-full.md §1.2).</summary>
         public ulong DailyStamp;
 
         /// <summary>
@@ -644,7 +644,7 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                     {
                         await Task.Delay(GuildInitDelayMs);
 
-                        // The task in the order of LoginPushPlan (design §1.8), in three separately built parts so the
+                        // The task in the order of LoginPushPlan (online-full.md §1.5), in three separately built parts so the
                         // device-confirmed pushes never wait on (or die with) a feature (review LOGIN-1 / F2 / RT-1):
                         // 1. guild-init release FIRST, before any feature state push is computed, as before the online wave:
                         //    onEnterGuildResult (alias 29; -105 "no guild" unless the guild feature supplies the player's

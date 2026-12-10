@@ -75,7 +75,7 @@ public static class WeaponTables
 }
 
 /// <summary>
-/// Weapon-rebuild modifier top-up (design §1.4, setting <c>RebuildModifierTopUp</c>, default 99): once per UTC day each
+/// Weapon-rebuild modifier top-up (online-full.md §1.6, setting <c>RebuildModifierTopUp</c>, default 99): once per UTC day each
 /// WeaponType's count is raised to the setting (never lowered), so the rebuild tab is usable in single player (the only
 /// other source is a coupon pack). Runs with every migration call; idempotent by <see cref="WeaponState.ModifierTopUpDay"/>.
 /// </summary>

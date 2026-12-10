@@ -9,7 +9,7 @@ using Cnr.Services.Online.Rewards;
 namespace Cnr.Services.Online.Ugc;
 
 /// <summary>
-/// The <c>/api ugc/*</c> service (package riovox.protocol.ugc.client; design §2.9, onl_ugc with its verifier
+/// The <c>/api ugc/*</c> service (package riovox.protocol.ugc.client; online-full.md §3.9, onl_ugc with its verifier
 /// corrections). Every UGC wrapper in the client tests APIResponse Success and then the response's own field: an
 /// ErrorCode enum whose 0 = SUCCESS, or an isSuccess bool. So the all-defaults fallback reads as success with null
 /// sub-messages, which is a NullReferenceException for AddUserFile / CopyShareFile / CopyShadowFile; here they always

@@ -12,7 +12,7 @@ public static class EventTables
 {
     // ---- EventVIP (FestivalGacha "Xmas26Limited") ------------------------------------------------------------------
 
-    /// <summary>Starting event items (the exchange currency) and the daily top-up (design §1.4).</summary>
+    /// <summary>Starting event items (the exchange currency) and the daily top-up (online-full.md §3.6).</summary>
     public const uint StartingEventItems = 1000, DailyEventItems = 500;
     /// <summary>FestivalGacha exchange (INFERRED): event items per index and buys per index.</summary>
     public const uint CollectionPrice = 100, CollectionLimit = 5;

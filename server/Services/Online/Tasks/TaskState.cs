@@ -1,6 +1,6 @@
 namespace Cnr.Services.Online.Tasks;
 
-/// <summary>Achievements and daily tasks (the `task` table; TaskNotify at login, design §2.4).</summary>
+/// <summary>Achievements and daily tasks (the `task` table; TaskNotify at login, online-full.md §3.4).</summary>
 public sealed class TaskState
 {
     public int AchievementPoint { get; set; }

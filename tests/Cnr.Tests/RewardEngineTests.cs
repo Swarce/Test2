@@ -8,7 +8,7 @@ using Cnr.Services.Online.Rewards;
 namespace Cnr.Tests;
 
 /// <summary>
-/// The reward engine (design §1.3): one vector per PropsType row — apply, check the persisted state, and check that the
+/// The reward engine (online-full.md §1.3): one vector per PropsType row — apply, check the persisted state, and check that the
 /// login AvatarData carries the field (or, for state that is not in AvatarData, the push that refreshes it). The rows
 /// mirror the client's AddRewardsToUserData switch as the research verifiers decoded it. Synthetic data only.
 /// </summary>

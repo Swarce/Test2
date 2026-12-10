@@ -5,7 +5,7 @@ namespace Cnr.Services.Online.Config;
 
 /// <summary>
 /// Raw config TextAssets by name (e.g. "system_weapon"). The game-config reader (APK -> ZIP -> UnityFS ->
-/// SerializedFile, design §1.6: <see cref="BundleConfigSource"/>, found by <see cref="ApkLocator"/>) implements it from
+/// SerializedFile, online-full.md §2: <see cref="BundleConfigSource"/>, found by <see cref="ApkLocator"/>) implements it from
 /// the player's own APK; tests use <see cref="DirectoryConfigSource"/> over synthetic files. Returns null for a missing
 /// asset. Never copies game data out of the process.
 /// </summary>
@@ -107,7 +107,7 @@ public sealed class GameConfig
     /// <summary>Cache key of the combined special-offer list (not a TextAsset).</summary>
     public const string AllSpecialOffersKey = "AllSpecialOfferPacks";
 
-    /// <summary>Every TextAsset name this facade reads (design §1.6 table).</summary>
+    /// <summary>Every TextAsset name this facade reads (online-full.md §2 table).</summary>
     public static IReadOnlyList<string> TableNames { get; } =
     [
         "system_weapon", "system_weapon_skin", "weapon_inlay", "system_armor", "armor_inlay", "AllDefenseModules", "badge",
@@ -128,7 +128,7 @@ public sealed class GameConfig
     /// <summary>Ids (+ isDefault) of one cosmetic family's table (sprays, kill icons, frames, ...); empty when absent.</summary>
     public IReadOnlyList<IdRow> Ids(CosmeticTable table) => Get(CosmeticTableName(table), b => ConfigTables.Ids(table, b), (IReadOnlyList<IdRow>)[]);
 
-    /// <summary>The TextAsset each cosmetic family is read from (names from the 18.6.0 bundle, design §1.6).</summary>
+    /// <summary>The TextAsset each cosmetic family is read from (names from the 18.6.0 bundle, online-full.md §2).</summary>
     public static string CosmeticTableName(CosmeticTable t) => t switch
     {
         CosmeticTable.Sprays => "AllSprayProps",
@@ -172,13 +172,13 @@ public sealed class GameConfig
     }
 }
 
-/// <summary>The cosmetic families of the ownership seed (design §2.1).</summary>
+/// <summary>The cosmetic families of the ownership seed (online-full.md §3.1).</summary>
 public enum CosmeticTable { Sprays, KillIcons, EntranceEffects, HonorMedals, BackgroundFrames, UserIconFrames, ChatBubbles, HunterItems, MonsterSkins, SystemMoulds }
 
 /// <summary>The three special-offer pack tables (LoginExtraData SpecialOfferCollection regular/resupply/limited).</summary>
 public enum SpecialOfferKind { Regular = 1, Resupply = 2, Limited = 3 }
 
-// ---- rows: only the fields the server needs (design §1.6 table). Field numbers are in the decoders (Config/Tables).
+// ---- rows: only the fields the server needs (online-full.md §2 table). Field numbers are in the decoders (Config/Tables).
 // Trailing parameters with defaults were added by the config reader; positional construction in tests stays valid.
 
 /// <summary>system_weapon: weaponType, minLv (lowest lvInfos key), defaultGrade and the relation levels; exchangeType (a

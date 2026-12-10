@@ -8,7 +8,7 @@ using Cnr.Services.Online.Equip;
 namespace Cnr.Services.Online.Ugc;
 
 /// <summary>
-/// The <c>/api bytes-storage/*</c> service (package riovox.protocol.bytes_storage.client; design §2.9, onl_ugc §6). Two
+/// The <c>/api bytes-storage/*</c> service (package riovox.protocol.bytes_storage.client; online-full.md §3.9, onl_ugc §6). Two
 /// uses: the skin editor's colour palette (keyed content, key "palette": CreateContent / ModifyContent / DeleteContent;
 /// the client saves a swatch locally only after APIResponse 1 AND error_code Success 1, and dereferences the detail, so
 /// a success always carries a ContentDetail, verifier corr. 9) and the homeland layout files (path content: PutContent /

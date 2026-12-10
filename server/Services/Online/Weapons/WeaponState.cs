@@ -1,6 +1,6 @@
 namespace Cnr.Services.Online.Weapons;
 
-/// <summary>Weapon progression the reward engine and the weapon feature persist (design §2.2).</summary>
+/// <summary>Weapon progression the reward engine and the weapon feature persist (online-full.md §3.2).</summary>
 public sealed class WeaponState
 {
     /// <summary>weaponId -> owned nameplate serial numbers (AvatarData 31 SystemWeaponPlates{1 numbers}).</summary>

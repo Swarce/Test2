@@ -5,7 +5,7 @@ using Cnr.Services.Online.Common;
 namespace Cnr.Services.Online.Guild;
 
 /// <summary>
-/// The guild CommonRequests (design §2.8): GuildDonate (the client's global handler adds the daily counters 2 / 3 and the
+/// The guild CommonRequests (online-full.md §3.8): GuildDonate (the client's global handler adds the daily counters 2 / 3 and the
 /// member activity), GuildRename, and the guild-battle team kinds, answered so no await hangs while the guild-war tab
 /// stays idle (SetGuildBattleTeamMatch stays refused by the RefusalTable: no guild-war match offline). Field numbers from
 /// the client's request / response classes. Expected; to be confirmed on a device.

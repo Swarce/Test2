@@ -1,6 +1,6 @@
 namespace Cnr.Services.Online.Badges;
 
-/// <summary>Owned badges (AvatarPropsData 19 map badgeId -> BadgeInfo{1 grade, 2 durability, 3 debris}, design §2.3).</summary>
+/// <summary>Owned badges (AvatarPropsData 19 map badgeId -> BadgeInfo{1 grade, 2 durability, 3 debris}, online-full.md §3.3).</summary>
 public sealed class BadgeState
 {
     public Dictionary<uint, BadgeEntry> Owned { get; set; } = new();

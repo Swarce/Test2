@@ -8,7 +8,7 @@ using Cnr.Services.Online.Rewards;
 namespace Cnr.Tests;
 
 /// <summary>
-/// Step 5, design §2.7: the homeland space seeded at migration and pushed at every login, fishing (try / commit), the
+/// Step 5, online-full.md §3.7: the homeland space seeded at migration and pushed at every login, fishing (try / commit), the
 /// rod / bait / prop shops, sell, the crystal exchange, prayers, gifts, the guide, the weapon rack and the Colee shop.
 /// Synthetic config rows only (no game data). The client behaviour is expected, to be confirmed on a device.
 /// </summary>

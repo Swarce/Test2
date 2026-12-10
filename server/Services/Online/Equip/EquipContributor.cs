@@ -6,7 +6,7 @@ using Cnr.Services.Online.Config;
 namespace Cnr.Services.Online.Equip;
 
 /// <summary>
-/// The login EquippedData fields of the equip feature (design §2.1): 3 skins (the equipped character skin replaces the
+/// The login EquippedData fields of the equip feature (online-full.md §3.1): 3 skins (the equipped character skin replaces the
 /// always-empty list), 4 texturePkgId, 10/11 badges, 12-15 survival props, 16 sprayId, 17 weapons_2, 18 armorPlanInUse,
 /// 19 armors, 20 hunterItemId, 21 backgroundFrameId, 22 honorMedals, 23 armorInlayCards, 24 defenseModules,
 /// 25 entranceEffectId, 26 killIconId, 27 hiddenArmorTypes. Every field only when set, except the two the client needs
@@ -52,7 +52,7 @@ public sealed class EquipContributor : IAvatarDataContributor
 }
 
 /// <summary>
-/// The ownership seed (design §2.1, setting <c>OwnAllCosmetics</c>, default on): at login every id of the cosmetic config
+/// The ownership seed (online-full.md §3.1, setting <c>OwnAllCosmetics</c>, default on): at login every id of the cosmetic config
 /// tables of the player's own APK is emitted as owned, unioned with the persisted grants (only the ids not already in a
 /// persisted list are added, as a second occurrence of the packed field / extra map entries; protobuf parsers append
 /// repeated fields). Families: sprays (props 28), honor medals (30), entrance effects (33), kill icons (36), armor cards

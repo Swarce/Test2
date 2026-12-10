@@ -1,7 +1,7 @@
 namespace Cnr.Services.Online.Equip;
 
 /// <summary>
-/// Equipped cosmetics and armor plans (EquippedData fields 3, 4 and 10-27, design §2.1). 0 / empty = nothing
+/// Equipped cosmetics and armor plans (EquippedData fields 3, 4 and 10-27, online-full.md §3.1). 0 / empty = nothing
 /// equipped (omitted at login). Filled by the equip feature.
 /// </summary>
 public sealed class EquipState

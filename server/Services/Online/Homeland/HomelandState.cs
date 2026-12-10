@@ -1,6 +1,6 @@
 namespace Cnr.Services.Online.Homeland;
 
-/// <summary>The HomelandSpace message state (homeland.client, design §2.7) plus the server's bookkeeping.</summary>
+/// <summary>The HomelandSpace message state (homeland.client, online-full.md §3.7) plus the server's bookkeeping.</summary>
 public sealed class HomelandState
 {
     public bool HasGenerated { get; set; }

@@ -5,7 +5,7 @@ using Cnr.Services.Online.Common;
 namespace Cnr.Services.Online.Benefit;
 
 /// <summary>
-/// The <c>/api recall/*</c> service (package riovox.protocol.recall.client; design §2.5): "invite inactive friends
+/// The <c>/api recall/*</c> service (package riovox.protocol.recall.client; online-full.md §3.5): "invite inactive friends
 /// back", a feature about other players. Its screens stay hidden offline (no ConfigNotify 21 recallConfig is sent), so
 /// every call is a typed refusal: the all-defaults message (is_success=false, result_code 0, no rewards, no avatars),
 /// except ReceiveRecalledGift which names NotInEvent. Every call logs one line. Expected; to be confirmed on a device.

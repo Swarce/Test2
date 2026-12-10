@@ -502,7 +502,7 @@ public sealed class AvatarStoreHandlers(AccountStore store, Func<uint, (uint gra
     /// <summary>70: on 200 the client writes the ArmorProperty blob into its custom-armor cache. The reply is a fresh
     /// ArmorProperty{1 level=1, 2 type=request type, 5 maxItemNum=3} (empty properties are valid); the armor type is
     /// persisted so EquipPlannedArmorRequest can place the custom armor (Online/Equip). The UGC file itself is the UGC
-    /// feature's (design §2.9).</summary>
+    /// feature's (online-full.md §3.9).</summary>
     private static (KbeVal[], string) ActiveCustomArmor(StoreCtx c, KbeVal[] a)
     {
         uint id = a[0].U32; int type = a[1].I32;

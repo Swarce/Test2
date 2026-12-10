@@ -13,7 +13,7 @@ using Cnr.Services.Profile;
 namespace Cnr.Tests;
 
 /// <summary>
-/// Step 5, design §2.8: the KBE guild methods (create, quit, kick, appoint, disband, declaration / bulletin, upgrade,
+/// Step 5, online-full.md §3.8: the KBE guild methods (create, quit, kick, appoint, disband, declaration / bulletin, upgrade,
 /// funds, sign-in, store), the guild CommonRequests (donate, rename, guild-battle teams), the guild login state, the
 /// social /api (bot friends, NPC guilds, applicants, logs), chat (KBE 8 types 3 / 4), the mailbox (welcome mail, claims
 /// with alias 1) and the profile answers for bots. Synthetic config rows and invented bot names only. The client

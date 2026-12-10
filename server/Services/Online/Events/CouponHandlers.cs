@@ -1,5 +1,6 @@
 using Cnr.Services.Account;
 using Cnr.Services.Kbe;
+using Cnr.Services.Online.BattlePass;
 using Cnr.Services.Online.Benefit;
 using Cnr.Services.Online.Common;
 using Cnr.Services.Online.Config;
@@ -10,7 +11,7 @@ using Cnr.Services.Online.Rewards;
 namespace Cnr.Services.Online.Events;
 
 /// <summary>
-/// Coupons, the client's offline payment rail (design §2.6, onl_events §0.7). Both storefront paths check the local
+/// Coupons, the client's offline payment rail (online-full.md §3.6, onl_events §0.7). Both storefront paths check the local
 /// coupon balance (AvatarPropsData 34, granted at migration and refilled at login) and send:
 /// <list type="bullet">
 /// <item>BuyItemWithCouponRequest{1 group, 2 name, ..., 6 giftTarget} -> {1 code, 2 coupons, 3 rewards}: priced and
@@ -29,15 +30,14 @@ namespace Cnr.Services.Online.Events;
 /// </summary>
 public sealed class CouponHandlers : ICommonHandler
 {
-    /// <summary>Coupon price of one PurchaseWithCoupon product (INFERRED: the client reads its prices from an asset the
-    /// server does not have; the reply's absolute balance means a mismatch only shows as a balance jump).</summary>
+    /// <summary>Coupon price of a special offer or a weapon rebuild card (INFERRED: not in the client's CRCouponUtil price
+    /// table; the reply's absolute balance means a mismatch only shows as a balance jump); fixed-name products use
+    /// <see cref="Product.Price"/>.</summary>
     public const int PurchasePrice = 100;
     /// <summary>Weapon rebuild modifiers per "WeaponRebuildCard:{type}" purchase (INFERRED).</summary>
     public const uint RebuildCardModifiers = 10;
     /// <summary>Social VIP days per VIP product (INFERRED).</summary>
     public const uint VipProductDays = 30;
-    /// <summary>AvatarData.records key of the growth fund VIP flag.</summary>
-    public const uint RecordGrowthFund = 32;
     public const string RebuildCardPrefix = "WeaponRebuildCard:";
 
     // BuyItemWithCouponResponse.Code
@@ -256,7 +256,7 @@ public sealed class CouponHandlers : ICommonHandler
             }
             else if (fixedProduct!.Kind == ProductKind.GrowthFund)
             {
-                a.Records[RecordGrowthFund] = 1;
+                a.Records[Progression.RecordGrowthFund] = 1;
                 what = "growth fund";
             }
             else if (fixedProduct.Kind == ProductKind.Currency)

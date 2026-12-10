@@ -1,6 +1,6 @@
 namespace Cnr.Services.Online.Single;
 
-/// <summary>Single (story) mode progress (AvatarData 12 SingleModeData, design §2.10).</summary>
+/// <summary>Single (story) mode progress (AvatarData 12 SingleModeData, online-full.md §3.10).</summary>
 public sealed class SingleModeState
 {
     public int HighestScore { get; set; }

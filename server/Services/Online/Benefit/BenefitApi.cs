@@ -10,7 +10,7 @@ using Cnr.Services.Online.Rewards;
 namespace Cnr.Services.Online.Benefit;
 
 /// <summary>
-/// The <c>/api benefit/*</c> service (package riovox.protocol.benefit.client; design §2.5). The client's BenefitService
+/// The <c>/api benefit/*</c> service (package riovox.protocol.benefit.client; online-full.md §3.5). The client's BenefitService
 /// polls GetWeeklyRetain, GetOfflineRewards and GetDailyTimeRangeRewards at every login (AutoRefreshers), so those three
 /// always answer typed. The weekly retain (the new-player 7-day button) runs from the account's RetainStart (DayStart of
 /// its migration day) with the client-baked WeeklyRetainConfig table (generated partial; authored fallback). Redemption
@@ -97,13 +97,10 @@ public sealed class BenefitApi
         var a = _store.ForApi(c.Token);
         ulong now = Now;
         var w = new ProtoWriter();
-        if (a != null)
-        {
-            var b = Migrated(a).Online.Benefit;
-            WriteRetain(w, b, now);
-        }
-        else WriteRetain(w, new BenefitState { RetainStart = Periods.DayStart(now) }, now);
-        Log.Info("api", $"<- benefit/GetWeeklyRetain -> {Hex(w.ToArray())}");
+        var b = a != null ? Migrated(a).Online.Benefit : new BenefitState { RetainStart = Periods.DayStart(now) };
+        WriteRetain(w, b, now);
+        var (week, start) = RetainWeek(b, now);
+        Log.Info("api", $"<- benefit/GetWeeklyRetain week={week} start={start} received=0x{b.RetainReceived.GetValueOrDefault(week):x}");
         return ApiResult.Ok(Pkg + "GetWeeklyRetainResponse", w.ToArray());
     }
 
@@ -257,15 +254,9 @@ public sealed class BenefitApi
 
     private ulong Now => Periods.Unix(_store.Clock.Now);
 
-    private CommonCtx Ctx(ulong accountId) => new(accountId, _store, _store.Clock, _online.Config, _online.Settings);
+    private CommonCtx Ctx(ulong accountId) => OnlineApi.Ctx(_store, _online, accountId);
 
-    /// <summary>The account after its migration (an /api call can come before the world login of a fresh save).</summary>
-    private LocalAccount Migrated(LocalAccount a)
-    {
-        if (a.Online.SchemaVersion >= OnlineMigration.Current) return a;
-        Ctx(a.AccountId).Mutate(_ => false);
-        return _store.Get(a.AccountId) ?? a;
-    }
+    private LocalAccount Migrated(LocalAccount a) => OnlineApi.Migrated(_store, _online, a);
 
     private void Send(ulong accountId, List<KbePush> pushes)
     {
@@ -277,6 +268,4 @@ public sealed class BenefitApi
             catch (Exception e) { Log.Warn("api", $"benefit push failed: {e.Message}"); }
         });
     }
-
-    private static string Hex(byte[] b) => Convert.ToHexString(b).ToLowerInvariant();
 }

@@ -8,7 +8,7 @@ namespace Cnr.Services.Online.Notify;
 /// <summary>
 /// The single owner of the <c>ServerSwitches</c> config (ConfigNotify case 12, pushed by alias 79 at login). The push
 /// REPLACES the client's whole object, so every switch the offline server wants is set here and nowhere else. Field
-/// numbers from the client's descriptor (design §1.7, onl_kbe_misc §4.2); the exact field set is pinned by a unit test.
+/// numbers from the client's descriptor (online-full.md §1.5, onl_kbe_misc §4.2); the exact field set is pinned by a unit test.
 /// <para>Windows: S = the account's FeatureEpoch (Monday 00:00 UTC of the first login after this wave), E = S + 364 days;
 /// when E has passed the window rolls forward to S = WeekStart(now) (<see cref="RollEpoch"/>, persisted at login).</para>
 /// <para>Never set: 7 battle season, 16 survival, 61 time-limited modes, 64/65 unless theme chests are on, 71 puzzle

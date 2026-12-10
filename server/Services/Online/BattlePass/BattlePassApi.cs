@@ -12,7 +12,7 @@ using Cnr.Services.Online.Rewards;
 namespace Cnr.Services.Online.BattlePass;
 
 /// <summary>
-/// The <c>/api battle-pass/*</c> service (package riovox.protocol.battle_pass.client; design §2.4). GetCurrentSeason is
+/// The <c>/api battle-pass/*</c> service (package riovox.protocol.battle_pass.client; online-full.md §3.4). GetCurrentSeason is
 /// polled at every login and after every props(41)/props(37) notify: it answers season 32 (the ServerSwitches season)
 /// from the persisted state, with dense 90-entry received flags per track. Tier rewards come from the generated
 /// <see cref="BattlePassTiers"/> table (fallback: weapon grade stones x100 per tier). The enums differ per response:
@@ -264,15 +264,9 @@ public sealed class BattlePassApi
 
     // ---- helpers ----------------------------------------------------------------------------------------------------
 
-    private CommonCtx Ctx(ulong accountId) => new(accountId, _store, _store.Clock, _online.Config, _online.Settings);
+    private CommonCtx Ctx(ulong accountId) => OnlineApi.Ctx(_store, _online, accountId);
 
-    /// <summary>The account after its migration (an /api call can come before the world login of a fresh save).</summary>
-    private LocalAccount Migrated(LocalAccount a)
-    {
-        if (a.Online.SchemaVersion >= OnlineMigration.Current) return a;
-        Ctx(a.AccountId).Mutate(_ => false);
-        return _store.Get(a.AccountId) ?? a;
-    }
+    private LocalAccount Migrated(LocalAccount a) => OnlineApi.Migrated(_store, _online, a);
 
     private void Send(ulong accountId, List<KbePush> pushes)
     {

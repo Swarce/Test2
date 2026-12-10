@@ -8,7 +8,7 @@ using Cnr.Services.Online.Config;
 namespace Cnr.Tests;
 
 /// <summary>
-/// The game-config reader (design §1.6): LZ4, ZIP, UnityFS, SerializedFile and the table decoders, all on SYNTHETIC
+/// The game-config reader (online-full.md §2): LZ4, ZIP, UnityFS, SerializedFile and the table decoders, all on SYNTHETIC
 /// bytes built here; plus one real-game test that reads <c>CNR_XAPK</c> and prints table sizes only (skips without it).
 /// </summary>
 public class GameConfigReaderTests(ITestOutputHelper output)

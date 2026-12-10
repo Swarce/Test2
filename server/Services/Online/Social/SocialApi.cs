@@ -10,7 +10,7 @@ using Cnr.Services.Profile;
 namespace Cnr.Services.Online.Social;
 
 /// <summary>
-/// The <c>/api social/*</c> friend and guild endpoints and <c>push/UploadDeviceToken</c> (design §2.8, onl_guild_social
+/// The <c>/api social/*</c> friend and guild endpoints and <c>push/UploadDeviceToken</c> (online-full.md §3.8, onl_guild_social
 /// §4). Friends are roster bots (none by default; the recommend page lists bots, AddFriendReq auto-accepts and pushes
 /// friendAdded); guilds are the player's own guild or a joined copy of one of three NPC guilds. Every XxxResponse.code
 /// has Success = 1. GetAvatarsShareData / GetAvatarsAllData stay in <see cref="ProfileApiHandlers"/> (extended to bots and
@@ -95,15 +95,13 @@ public sealed class SocialApi
 
     private ulong Now => Periods.Unix(_store.Clock.Now);
 
-    private CommonCtx Ctx(ulong accountId) => new(accountId, _store, _store.Clock, _online.Config, _online.Settings);
+    private CommonCtx Ctx(ulong accountId) => OnlineApi.Ctx(_store, _online, accountId);
 
-    /// <summary>The account after its migration (an /api call can come before the world login of a fresh save).</summary>
+    /// <summary>The token's account after its migration (<see cref="OnlineApi.Migrated"/>), or null.</summary>
     private LocalAccount? Account(ApiCall c)
     {
         var a = _store.ForApi(c.Token);
-        if (a == null || a.Online.SchemaVersion >= OnlineMigration.Current) return a;
-        Ctx(a.AccountId).Mutate(_ => false);
-        return _store.Get(a.AccountId) ?? a;
+        return a == null ? null : OnlineApi.Migrated(_store, _online, a);
     }
 
     private static ApiResult Ok(string response, byte[] value) => ApiResult.Ok(Pkg + response, value);

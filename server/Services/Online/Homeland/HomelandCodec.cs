@@ -122,7 +122,7 @@ public static class HomelandCodec
 }
 
 /// <summary>
-/// The homeland space a migration creates (design §2.7; INFERRED starter amounts in <see cref="HomelandTables"/>):
+/// The homeland space a migration creates (online-full.md §3.7; INFERRED starter amounts in <see cref="HomelandTables"/>):
 /// hasGenerated, 2000 coins, one Primary rod (seq 1, durability 20) in use, 20 Primary bait in use, and the Colee shop
 /// opened with its name and both pack unlocks (hire fishing, auto fishing from the feature epoch's day), which the client
 /// shows as Pack3 / Pack4 owned. Idempotent by <see cref="HomelandState.HasGenerated"/>.

@@ -8,7 +8,7 @@ using Cnr.Services.Online.Rewards;
 namespace Cnr.Services.Online.Mail;
 
 /// <summary>
-/// The system mailbox store (design §2.8): adding mails (bounded to <see cref="MaxMails"/>, the oldest read mails dropped
+/// The system mailbox store (online-full.md §3.8): adding mails (bounded to <see cref="MaxMails"/>, the oldest read mails dropped
 /// first, then the oldest), the MailNotify push for a mail added in-session, and the welcome-mail seed. Expected; to be
 /// confirmed on a device.
 /// </summary>

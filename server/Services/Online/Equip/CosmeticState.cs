@@ -2,7 +2,7 @@ namespace Cnr.Services.Online.Equip;
 
 /// <summary>
 /// Cosmetic families granted through rewards (persisted grants; the ownership seed derived from the config tables at
-/// login is NOT stored, design §2.1). User icon frames (36) and chat bubbles (39) are kept in the existing
+/// login is NOT stored, online-full.md §3.1). User icon frames (36) and chat bubbles (39) are kept in the existing
 /// LocalAccount.UserIconFrames / ChatBubbles lists instead, so AvatarData fields 16 / 18 stay one canonical list.
 /// </summary>
 public sealed class CosmeticState

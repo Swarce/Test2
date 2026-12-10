@@ -8,7 +8,7 @@ using Cnr.Services.Online.Rewards;
 namespace Cnr.Services.Online.Badges;
 
 /// <summary>
-/// The mutation-mode badge CommonRequests (design §2.3, onl_equip 1c): the badge chest (BadgeSlot), compose (grade up),
+/// The mutation-mode badge CommonRequests (online-full.md §3.3, onl_equip 1c): the badge chest (BadgeSlot), compose (grade up),
 /// durability recovery and consumption, and the chance-up pick. Badges live in <see cref="BadgeState"/> (AvatarPropsData
 /// 19, emitted by the reward-state contributor); the chance-up pick in AvatarData records 14/15. The chest's real odds are
 /// server-side and not in the client, so the roll below is INFERRED (documented constants). Expected; to be confirmed on a

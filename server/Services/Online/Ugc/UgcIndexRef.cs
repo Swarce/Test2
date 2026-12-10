@@ -1,7 +1,7 @@
 namespace Cnr.Services.Online.Ugc;
 
 /// <summary>
-/// The UGC index kept in the account JSON (design §2.9): counters plus the small per-item metadata the login and the
+/// The UGC index kept in the account JSON (online-full.md §3.9): counters plus the small per-item metadata the login and the
 /// /api answers need (file rows with their property blobs, shares, shadows, follows, votes, bytes-storage details). The
 /// content bytes themselves (uploaded files, share and shadow snapshots, previews, bytes-storage contents) never live
 /// here: they are blobs on disk in <see cref="UgcStore"/>. Keeping the index in the account JSON makes every change

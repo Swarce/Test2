@@ -8,7 +8,7 @@ using Cnr.Services.Online.Notify;
 namespace Cnr.Services.Online.Events;
 
 /// <summary>
-/// The events group's LoginExtraData fields (design §2.6): 23 couponLimitCounter when an item was bought, 24
+/// The events group's LoginExtraData fields (online-full.md §3.6): 23 couponLimitCounter when an item was bought, 24
 /// rechargeEventRecord while the events are on. An account that was never migrated (SchemaVersion 0: no world login
 /// since this wave) emits nothing, like every other untouched feature. 18 specialBossStorage and 22 lightEventRecord
 /// are never written: the Halloween special-boss (DailyBattle) and light (COCGacha) events are removed, and the
@@ -163,7 +163,7 @@ public sealed class RechargeConfigSource : ILoginPushSource
 }
 
 /// <summary>
-/// Event currency (design §1.4): the Xmas event items (EventVIP.itemCount) start at 1000 and get +500 at the first
+/// Event currency (online-full.md §3.6): the Xmas event items (EventVIP.itemCount) start at 1000 and get +500 at the first
 /// migration call of each UTC day, while the events are on. Idempotent by the stored grant day.
 /// </summary>
 public sealed class EventDailySeeder : IOnlineSeeder

@@ -1,7 +1,7 @@
 namespace Cnr.Services.Online.Guild;
 
 /// <summary>
-/// The one guild record an account holds (design §2.8): its own guild, or a copy of an NPC guild it joined (the copy is
+/// The one guild record an account holds (online-full.md §3.8): its own guild, or a copy of an NPC guild it joined (the copy is
 /// the player's from then on; nothing else simulates it). Members other than the player are bots
 /// (<see cref="Social.BotRoster"/>). Bounded: log 50 entries, applicants 20.
 /// </summary>

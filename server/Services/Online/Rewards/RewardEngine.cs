@@ -35,7 +35,7 @@ public sealed class AppliedRewards
 /// <summary>
 /// The one reward engine every feature uses. It mirrors the client's <c>NewUserDataPrefs::AddRewardsToUserData</c>
 /// (switch on <c>type - 4</c>, jump table verified by three research verifiers) so the persisted state equals what the
-/// client computed in-session, and the next login hands back the same inventory (design §1.3). Types the client skips
+/// client computed in-session, and the next login hands back the same inventory (online-full.md §1.3). Types the client skips
 /// are still persisted where they have a login field (debris 17/18/19, battle-pass exp 41, energy 37, fishing rods 66),
 /// with the push that refreshes them in-session. Pinned currencies (coins, gems, gift boxes, guild coin, exp: KBE
 /// properties at 2e9 / level 100) are echoed only. Call inside the store lock (it mutates the account and draws no
@@ -277,7 +277,7 @@ public static class RewardEngine
     };
 
     /// <summary>ActiveBadge(itemId, level = grade): a new badge gets the grade and the config durability; an owned one
-    /// is raised when the grade is higher, else the roll counts as debris (design §2.3).</summary>
+    /// is raised when the grade is higher, else the roll counts as debris (online-full.md §3.3).</summary>
     private static void ActiveBadge(BadgeState badges, uint id, uint grade, uint num, GameConfig cfg)
     {
         var b = badges.Owned.GetValueOrDefault(id) ?? new BadgeEntry();

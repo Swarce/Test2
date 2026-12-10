@@ -8,7 +8,7 @@ using Cnr.Services.Online.Rewards;
 namespace Cnr.Services.Online.Events;
 
 /// <summary>
-/// The live event tabs of this build (design §2.6, onl_events §0.3 with its verifier corrections):
+/// The live event tabs of this build (online-full.md §3.6, onl_events §0.3 with its verifier corrections):
 /// <list type="bullet">
 /// <item>FestivalGacha / FesSpecialGiftBoxDaily ("Xmas26Limited"): SlotEventVip, BuyEventVipCollection,
 /// ReceiveEventGiftRecords, AddEventVipTaskCounter. State: CommonNotify EventVIPNotice.</item>

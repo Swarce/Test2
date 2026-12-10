@@ -8,7 +8,7 @@ using Cnr.Services.Online.Rewards;
 namespace Cnr.Services.Online.Benefit;
 
 /// <summary>
-/// The daily / free reward and ad CommonRequests (design §2.5, onl_rewards with its verifier V1). On the global build
+/// The daily / free reward and ad CommonRequests (online-full.md §3.5, onl_rewards with its verifier V1). On the global build
 /// every ad button ends in "ad not ready, skip with 1 coupon" -> <c>SkipAdsRequest{kind=Coupon}</c>, so answering SkipAds
 /// with the stored coupon balance completes every ad with one extra tap; the screen then sends its own reward request,
 /// answered here with a grant. Rewards are applied by the client's global handlers, so the server mirrors them through
@@ -20,8 +20,8 @@ public sealed class BenefitHandlers : ICommonHandler
 {
     /// <summary>Newbie (growth bonus) levels the client can claim: the player is pinned at level 100.</summary>
     public const uint MaxNewbieLevel = 100;
-    /// <summary>The AdsRewards key the match-result "video slot" sends (client constant) and its daily cap (INFERRED).</summary>
-    public const uint VideoSlotKey = DailyKeys.VideoSlot;
+    /// <summary>The AdsRewards daily cap (INFERRED); the client's only caller is the match-result "video slot" (key
+    /// <see cref="DailyKeys.VideoSlot"/>).</summary>
     public const int VideoSlotDailyCap = 5;
     /// <summary>ReceiveAdsRewards claims per day for each of the two keys 53 / 54 (INFERRED: the client shows no cap).</summary>
     public const int SlotFreeAdsDailyCap = 5;
@@ -86,7 +86,6 @@ public sealed class BenefitHandlers : ICommonHandler
             var p = a.Online.Props;
             if (p.Coupons < 2) p.Coupons = Math.Max(ctx.Settings.StartingCoupons, 2);
             if (skipKind == 1) p.Coupons -= 1;
-            a.Online.Benefit.SkipAdsCount++;
             coupons = p.Coupons;
             return true;
         });

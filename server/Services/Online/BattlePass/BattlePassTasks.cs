@@ -6,7 +6,7 @@ using Cnr.Services.Online.Notify;
 namespace Cnr.Services.Online.BattlePass;
 
 /// <summary>
-/// The battle-pass task collection (design §2.4 "Task generation", onl_battlepass §3.2): which tasks a day / week holds,
+/// The battle-pass task collection (online-full.md §3.4, onl_battlepass §3.2): which tasks a day / week holds,
 /// how a finished match moves them, and the <c>BattlePassTaskCollection</c> message. Task ids, grades and targets come
 /// from the player's <c>AllBattlePassTaskConfigs</c> at runtime; without that table the collection stays valid but
 /// empty. The ids named here are identifiers (the client's task numbering), the progress mapping is INFERRED from the

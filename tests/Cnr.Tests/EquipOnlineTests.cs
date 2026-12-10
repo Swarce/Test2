@@ -74,7 +74,7 @@ internal sealed class OnlineKit
 }
 
 /// <summary>
-/// Step 2, design §2.1 / §2.3 / §2.10: the equip and cosmetics CommonRequests, the badge kinds, KBE 48 / 50, the
+/// Step 2, online-full.md §3.1 / §3.3 / §3.10: the equip and cosmetics CommonRequests, the badge kinds, KBE 48 / 50, the
 /// ownership seed and the EquippedData login fields, and single mode (KBE 80/81/82). Vectors from the design tables;
 /// synthetic config rows only. The client behaviour is expected, to be confirmed on a device.
 /// </summary>

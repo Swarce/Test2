@@ -20,7 +20,7 @@ using System.IO.Compression;
 namespace Cnr.Tests;
 
 /// <summary>
-/// Step 7 of the online wave (design §4): end-to-end over the real entry points. A fresh account logs in through the
+/// Step 7 of the online wave (online-full.md §4): end-to-end over the real entry points. A fresh account logs in through the
 /// KbeListener, every feature group runs one happy path (CommonRequests and KBE base methods on the game connection,
 /// /api calls through FrontendService), the player logs in again and the login blobs carry the state. A second test
 /// sends every CommonRequest kind the registry answers (feature handlers and the refusal table), with an empty and with
@@ -256,7 +256,7 @@ public sealed class OnlineEndToEndTests
 
     /// <summary>
     /// A fresh account logs in (migration: coupons, homeland, welcome mail), then one happy path per feature group goes
-    /// through the real entry points (design §2.1-2.10): equip, weapons, badges, benefit, events, battle pass, homeland,
+    /// through the real entry points (online-full.md §3.1-3.10): equip, weapons, badges, benefit, events, battle pass, homeland,
     /// single mode and skin equip (KBE methods), guild (KBE 10), friends, mail and UGC (/api). After a relogin the
     /// AvatarData / LoginExtraData blobs, the delayed login pushes and the polled /api answers show every change.
     /// </summary>

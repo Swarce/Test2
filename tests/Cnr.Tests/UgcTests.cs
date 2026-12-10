@@ -14,7 +14,7 @@ using Cnr.Services.Profile;
 namespace Cnr.Tests;
 
 /// <summary>
-/// Step 6, design §2.9: the ugc/* and bytes-storage/* services, the blob store and its GET routes, the AvatarData 8
+/// Step 6, online-full.md §3.9: the ugc/* and bytes-storage/* services, the blob store and its GET routes, the AvatarData 8
 /// ugcItems emission, custom icons and the KBE 66/67/68/70 property write-through. Synthetic bytes only (the "UGC
 /// files" here are invented byte strings, gzipped where the client would gzip). The client behaviour is expected, to be
 /// confirmed on a device.

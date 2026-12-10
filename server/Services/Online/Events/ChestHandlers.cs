@@ -7,7 +7,7 @@ using Cnr.Services.Online.Rewards;
 namespace Cnr.Services.Online.Events;
 
 /// <summary>
-/// The two event-group kinds reachable without any state push (design §2.6; both hung the spinner ~31 s before this
+/// The two event-group kinds reachable without any state push (online-full.md §3.6; both hung the spinner ~31 s before this
 /// wave) and two acknowledgements:
 /// <list type="bullet">
 /// <item>CommonSlots: the home "Treasure" chest, single or ten draws from the basic chest pool.</item>

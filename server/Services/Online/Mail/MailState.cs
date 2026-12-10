@@ -1,6 +1,6 @@
 namespace Cnr.Services.Online.Mail;
 
-/// <summary>The system mailbox (design §2.8): bounded to 200 mails, oldest read ones dropped first.</summary>
+/// <summary>The system mailbox (online-full.md §3.8): bounded to 200 mails, oldest read ones dropped first.</summary>
 public sealed class MailState
 {
     public ulong NextId { get; set; } = 1;

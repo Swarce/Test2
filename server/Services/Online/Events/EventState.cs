@@ -1,6 +1,6 @@
 namespace Cnr.Services.Online.Events;
 
-/// <summary>Event, coupon, shop and chest state (design §2.6). Saves written before the Halloween light and special-boss
+/// <summary>Event, coupon, shop and chest state (online-full.md §3.6). Saves written before the Halloween light and special-boss
 /// events were removed still hold <c>Light</c> and <c>SpecialBoss</c> members: the account store's JSON reader skips
 /// unknown members (System.Text.Json default, pinned by a test), so they load and are dropped at the next save.</summary>
 public sealed class EventState
