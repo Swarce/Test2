@@ -72,7 +72,6 @@ public sealed class LiveWorkshop : IOfficialGallery
         using var use = Use();
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(_o.Budgets.List);
-        if (!await _session.EnsureLoginAsync(_o.Budgets.FirstSessionWait, budget.Token).ConfigureAwait(false)) return null;
         var list = _lists.GetOrAdd(q.Key, () => new LiveList());
         try { await list.Lock.WaitAsync(budget.Token).ConfigureAwait(false); }
         catch (OperationCanceledException) { return null; }
@@ -82,8 +81,16 @@ public sealed class LiveWorkshop : IOfficialGallery
             // the TTL ends a list only when the client starts it again (offset 0): a player still scrolling keeps the
             // list they are on, so a deeper page is never cut short by a refill under the per-request call cap
             if (offset == 0 && list.FetchedUtc != DateTimeOffset.MinValue && (now - list.FetchedUtc > LiveList.Ttl || now < list.FetchedUtc)) list.Reset();
+            bool more = list.Items.Count < offset + count && !list.Exhausted && list.Items.Count < LiveList.MaxItems;
+            // a page the cache already holds (within its TTL) is served without a login: only an official read needs
+            // the token; when the login is not possible now, what is held is served (nothing held: local-only)
+            if (more && !await _session.EnsureLoginAsync(_o.Budgets.FirstSessionWait, budget.Token).ConfigureAwait(false))
+            {
+                if (list.Items.Count <= offset) return null;
+                return new OfficialSlice(list.Items.Skip(offset).Take(count).ToList(), false);
+            }
             int n = q.OfficialCount, calls = 0, cap = (count + n - 1) / n + 1;
-            while (list.Items.Count < offset + count && !list.Exhausted && calls < cap && list.Items.Count < LiveList.MaxItems)
+            while (more && list.Items.Count < offset + count && !list.Exhausted && calls < cap && list.Items.Count < LiveList.MaxItems)
             {
                 calls++;
                 if (!await FetchNextAsync(list, q, budget.Token).ConfigureAwait(false)) break;

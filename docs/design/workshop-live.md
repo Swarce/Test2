@@ -86,7 +86,9 @@ The rookie-rewards tip (the "top five skins" request, count 5) stays local: it i
   with a full page. If a budget runs out mid-list, the short page ends that list for the visit; reopening the tab
   continues. A list is kept for 10 minutes, counted from its first page, but it is only refreshed when the client asks
   for its first page again: a player still scrolling after 10 minutes keeps the list they are on, so a deeper page is
-  never cut short. (The same "never cursor 0 with a full page" rule now also fixes a local board of exactly 12, 24, ... own
+  never cut short. A page the server already holds for that list is answered from it without a login (also after an
+  idle close, and also when no login is possible at that moment); only a page it does not hold yet needs the token.
+  (The same "never cursor 0 with a full page" rule now also fixes a local board of exactly 12, 24, ... own
   shares that used to repeat.)
 
 ## The guest and its token
@@ -111,7 +113,9 @@ The rookie-rewards tip (the "top five skins" request, count 5) stays local: it i
   most **8 per game run** and **16 per 24 hours** per install (the stock game itself logs in on every launch, after an
   app pause and on every reconnect). A request that would need a login sooner is answered local-only
   (`LOGIN_CAP: next login allowed in N s`); the next request after that logs in. So one local-only answer right after
-  a refusal is expected, not a bug.
+  a refusal is expected, not a bug. A login that fails before its game-session step (no answer to the account login,
+  a cancel, a switch-off) still counts against these limits but never blocks the next one. A request that arrives while
+  another request's refusal is logging in again waits for that same login (never a second one).
 - **A refused token** (HTTP 401, or a "token invalid" / permission-denied answer on a list; HTTP 403 and a
   permission-denied answer on a by-id read are ordinary failures, not token events) falls in one of three cases, each
   logged with its class, the token's age and good reads, and the game session's tick / ack counts:

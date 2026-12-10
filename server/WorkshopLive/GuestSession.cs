@@ -171,11 +171,12 @@ public sealed class GuestSession : IAsyncDisposable
         var held = result?.Kbe?.Held;
         bool discard;
         CancellationTokenSource? cts;
+        KbeGate? gate = null;
         lock (_lock)
         {
             cts = _openingCts;
             bool mine = _st == GuestSessionState.Opening && generation == _gen && _openingCts != null;
-            if (mine) { _openingCts = null; _openingGate = null; }
+            if (mine) { gate = _openingGate; _openingCts = null; _openingGate = null; }
             else cts = null;
             if (mine && result is { Outcome: null, Token: { } token } && held != null && !_disposed)
             {
@@ -205,10 +206,16 @@ public sealed class GuestSession : IAsyncDisposable
             }
         }
         cts?.Dispose();
-        if (discard && held != null)
+        if (discard)
         {
-            held.Close();
-            Log.Info("live", "a guest login finished after its game session was closed: its connection is closed and its token dropped");
+            // a failed login (also one that threw after the handshake handed its connection over, with no result here)
+            // leaves nothing open: the gate seal closes every connection of that login at once
+            gate?.Seal();
+            if (held != null)
+            {
+                held.Close();
+                Log.Info("live", "a guest login finished after its game session was closed: its connection is closed and its token dropped");
+            }
         }
         return !discard;
     }

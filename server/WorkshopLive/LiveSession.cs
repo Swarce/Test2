@@ -309,10 +309,20 @@ public sealed class LiveSession : IAsyncDisposable
     /// </summary>
     public async Task<LiveRead?> ApiAsync(ApiMethod method, Func<ServerTarget, SessionToken, OutboundRequest> build, CancellationToken ct)
     {
+        bool joined = false;
         for (int attempt = 0; attempt < 2; attempt++)
         {
             if (!_state.Allowed(out _) || !RouterFresh) return null;
-            if (!_guestSession.TryGetToken(out var token, out int gen)) return null;
+            if (!_guestSession.TryGetToken(out var token, out int gen))
+            {
+                // no token now: typically a sibling read's refusal just closed the session and its fresh login is
+                // running; join that single-flight login (never a second one) once, then read with the new token
+                if (attempt > 0 || joined) return null;
+                joined = true;
+                if (!await EnsureLoginAsync(_o.Budgets.FirstSessionWait, ct).ConfigureAwait(false)) return null;
+                attempt--;
+                continue;
+            }
             var req = build(_router!.Targets!.Frontend, token);
             OfficialResponse resp;
             string? kind = null;

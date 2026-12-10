@@ -34,6 +34,12 @@ public sealed class GuestLogin(string guestDir, GuestIdentity guest, SessionStor
 {
     public async Task<GuestLoginResult> RunAsync(RouterResult router, List<RequestRecord> records, CancellationToken ct)
     {
+        try { return await RunCoreAsync(router, records, ct).ConfigureAwait(false); }
+        finally { budget.EndLogin(); }          // every exit, also before the handshake took its slot (UNREACHABLE, cancel, ...)
+    }
+
+    private async Task<GuestLoginResult> RunCoreAsync(RouterResult router, List<RequestRecord> records, CancellationToken ct)
+    {
         var frontend = router.Targets!.Frontend;
         // design §8: a missing or invalid game-session entry ends the run before L1, so no account call is wasted
         if (router.SessionTargets == null)
@@ -96,15 +102,25 @@ public sealed class GuestLogin(string guestDir, GuestIdentity guest, SessionStor
         }
 
         // step 8: persist and continue (the account token and createTime go out of scope here)
-        guest.MarkKbeLoginCompleted();
-        if (hold)
-            output.WriteLine($"      {kbe.Token}; memory only; game session held open after {sent.Count} frames sent (keep-alive only from now on)");
-        else
+        try
         {
-            session!.Save(kbe.Token, frontend.Origin);
-            output.WriteLine($"      {kbe.Token}; stored in the guest folder; game session closed after {sent.Count} frames sent");
+            guest.MarkKbeLoginCompleted();
+            if (hold)
+                output.WriteLine($"      {kbe.Token}; memory only; game session held open after {sent.Count} frames sent (keep-alive only from now on)");
+            else
+            {
+                session!.Save(kbe.Token, frontend.Origin);
+                output.WriteLine($"      {kbe.Token}; stored in the guest folder; game session closed after {sent.Count} frames sent");
+            }
+            return Persist(new() { AccountStep = "OK", Kbe = kbe, Token = kbe.Token, KbeFramesSent = sent.ToArray(), Detail = "token received" });
         }
-        return Persist(new() { AccountStep = "OK", Kbe = kbe, Token = kbe.Token, KbeFramesSent = sent.ToArray(), Detail = "token received" });
+        catch
+        {
+            // a storage failure after the handshake handed its connection over: nobody would own it, so close it here
+            kbe.Held?.Close();
+            gate.Seal();
+            throw;
+        }
     }
 
     private GuestLoginResult Persist(GuestLoginResult r)

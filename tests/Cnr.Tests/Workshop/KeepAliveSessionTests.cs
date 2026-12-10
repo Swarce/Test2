@@ -342,6 +342,136 @@ public sealed class KeepAliveSessionTests : IDisposable
         Assert.DoesNotContain("token refused", Logs);
     }
 
+    // ------------------------------------------------------------------ review fixes (SW-1, B1, B2, B3)
+
+    [Fact]
+    public async Task A_storage_failure_after_the_handshake_handed_its_connection_over_closes_it_and_starts_no_pump()
+    {
+        // SW-1: guest.json cannot be written after a successful held handshake (the guest file path is blocked)
+        var e = Env();
+        var guestFile = GuestIdentity.PathIn(e.LiveDir);
+        var mono = e.Kbe.Configure;
+        e.Kbe.Configure = k =>
+        {
+            mono?.Invoke(k);
+            k.OnClientFrame = (role, id) =>
+            {
+                if (role != KbeRole.Baseapp || id != 202) return;
+                File.Delete(guestFile);
+                Directory.CreateDirectory(guestFile);
+                File.WriteAllText(Path.Combine(guestFile, "blocker"), "x");
+            };
+        };
+        Assert.Equal(0, await Browse(e));
+        var held = e.Kbe.HeldStream!;
+        Assert.True(held.Disposed, "the handed-over baseapp connection was left open");
+        Assert.All(e.Kbe.Logins.SelectMany(k => k.Streams), st => Assert.True(st.Disposed));
+        Assert.Equal(GuestSessionState.Closed, G(e).State);
+        Assert.Null(G(e).Pump);
+        Assert.Null(e.Live.Session.Token);
+        Assert.Contains("session setup failed", Logs);
+    }
+
+    [Fact]
+    public async Task An_L1_transport_failure_does_not_block_every_later_login()
+    {
+        // B1: L1 consumed its slot, got no answer, the handshake never ran
+        var e = Env();
+        e.Http.Override = q => q.Url.Contains(GuestConstants.ReqLoginPath, StringComparison.Ordinal)
+            ? throw new TransportFailure(FailureKind.Connect, "synthetic: no route") : null;
+        Assert.Equal(0, await Browse(e));
+        Assert.Equal(1, e.Http.Count(GuestConstants.ReqLoginPath));
+        Assert.Empty(e.Kbe.Logins);
+        e.Http.Override = null;
+        e.Run(TimeSpan.FromSeconds(61));
+        Assert.Equal(12, await Browse(e));
+        Assert.Equal(2, e.Http.Count(GuestConstants.ReqLoginPath));
+        Assert.Single(e.Kbe.Logins);
+        Assert.Equal(GuestSessionState.Open, G(e).State);
+        Assert.DoesNotContain("game-session step has not run", Logs);
+        Assert.Contains("guest logins: this run 2 of 8", e.Live.Session.LoginsLine());
+    }
+
+    [Fact]
+    public async Task A_login_cancelled_during_L1_does_not_block_every_later_login()
+    {
+        // B1: the session is closed while L1 is in flight (cancel, then the sealed gate refuses the loginapp)
+        var e = Env();
+        var g = G(e);
+        bool once = false;
+        e.Http.Override = q =>
+        {
+            if (!once && q.Url.Contains(GuestConstants.ReqLoginPath, StringComparison.Ordinal))
+            {
+                once = true;
+                g.Close(HeldCloseReason.Idle, "synthetic close during L1");
+            }
+            return null;
+        };
+        Assert.Equal(0, await Browse(e));
+        Assert.Empty(e.Kbe.AllIds);                                          // nothing reached the game server
+        Assert.Equal(GuestSessionState.Closed, g.State);
+        e.Run(TimeSpan.FromSeconds(61));
+        Assert.Equal(12, await Browse(e));
+        Assert.Equal(2, e.Http.Count(GuestConstants.ReqLoginPath));
+        Assert.Equal(GuestSessionState.Open, g.State);
+        Assert.DoesNotContain("game-session step has not run", Logs);
+    }
+
+    [Fact]
+    public async Task A_cached_page_is_served_after_an_idle_close_without_a_login_even_when_no_login_is_possible()
+    {
+        // B2
+        var e = Env();
+        var first = await e.Rank(3, 2, 0, 12);
+        Assert.Equal(12, first.Count);
+        e.Run(TimeSpan.FromSeconds(125));
+        Closed(e, HeldCloseReason.Idle);
+        e.Http.Override = q => q.Url.Contains(GuestConstants.ReqLoginPath, StringComparison.Ordinal)
+            ? throw new TransportFailure(FailureKind.Connect, "synthetic: no route") : null;
+        int reads = e.Http.Requests.Count(q => q.Url.Contains("/api/ugc/", StringComparison.Ordinal));
+        var again = await e.Rank(3, 2, 0, 12);
+        Assert.Equal(first.Select(Convert.ToBase64String), again.Select(Convert.ToBase64String));
+        Assert.Equal(1, e.Http.Count(GuestConstants.ReqLoginPath));         // no login for a cached page
+        Assert.Equal(reads, e.Http.Requests.Count(q => q.Url.Contains("/api/ugc/", StringComparison.Ordinal)));
+        Assert.Equal(GuestSessionState.Closed, G(e).State);
+    }
+
+    [Fact]
+    public async Task A_read_that_starts_while_a_sibling_refusal_is_logging_in_again_joins_that_login()
+    {
+        // B3: read A's 401 closes the session and starts the fresh login; read B starts during that login's handshake
+        var e = Env();
+        Assert.Equal(12, await Browse(e));
+        e.Run(TimeSpan.FromSeconds(61));
+        e.Http.Accepted = ["tok-live-2"];
+        var s = e.Live.Session;
+        Task<LiveRead?>? b = null;
+        GuestSessionState? stateAtB = null;
+        var mono = e.Kbe.Configure;
+        e.Kbe.Configure = k =>
+        {
+            mono?.Invoke(k);
+            k.OnClientFrame = (role, id) =>
+            {
+                if (b != null || role != KbeRole.Loginapp || id != 4) return;
+                stateAtB = s.Guest.State;
+                b = s.ApiAsync(ApiMethod.GetShareFileRank,
+                    (fe, tok) => OfficialRequests.GetShareFileRank(fe, UserFileType.Weapon, RankType.Hot, SubRankType.All, 0, 0, 12, token: tok),
+                    CancellationToken.None);
+            };
+        };
+        Assert.Equal(12, await Browse(e));                                   // read A: 401 -> one login -> resent
+        Assert.NotNull(b);
+        Assert.Equal(GuestSessionState.Opening, stateAtB);
+        var rb = await b!.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.NotNull(rb);
+        Assert.Equal(2, e.Http.Count(GuestConstants.ReqLoginPath));
+        Assert.Equal(2, e.Kbe.Logins.Count);
+        Assert.Equal("tok-live-2", LastToken(e));
+        Assert.True(e.Live.IsActive);
+    }
+
     // ------------------------------------------------------------------ switches
 
     [Fact]

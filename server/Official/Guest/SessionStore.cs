@@ -238,4 +238,13 @@ public sealed class RunBudget
             _kbe++;
         }
     }
+
+    /// <summary>The login of the last L1 is over (GuestLogin returned or threw): its game-session step either ran or
+    /// will never run (L1 failed, was refused or cancelled, or the gate was sealed before the handshake). Its slot is
+    /// closed so the next login is judged by the caps and the spacing alone; the L1 still counts, and no handshake
+    /// can be added to an L1 that is over.</summary>
+    internal void EndLogin()
+    {
+        lock (_sync) _kbe = _l1;
+    }
 }
