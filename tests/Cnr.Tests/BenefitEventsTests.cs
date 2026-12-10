@@ -15,7 +15,7 @@ namespace Cnr.Tests;
 
 /// <summary>
 /// Step 3, design §2.5 / §2.6: the benefit (ads, free gifts, newbie, weekly retain, codes) and event (chests, coupons,
-/// special offers, light event, EventVIP, recharge, DailyBattle) handlers, the benefit / recall /api services and the
+/// special offers, EventVIP, recharge; the removed Halloween light / special-boss events refused) handlers, the benefit / recall /api services and the
 /// events' login state. Synthetic config rows only. The tests hold with or without the generated baked tables (they
 /// compare against the same table accessors the handlers use, or check invariants). The client behaviour is expected,
 /// to be confirmed on a device.
@@ -240,11 +240,11 @@ public sealed class BenefitEventsTests
         var k = new OnlineKit();
         k.Config.Preload<IReadOnlyList<CouponItemRow>>("AllCouponItemGroups",
         [
-            new("LightEvent/Test", "1", 60, [new Reward(86, 100, 1)], 0, 0),
-            new("LightEvent/Test", "4", 600, [new Reward(86, 2500, 1)], 1, 1),
+            new("FestivalPack/Test", "1", 60, [new Reward(44, 100)], 0, 0),
+            new("FestivalPack/Test", "4", 600, [new Reward(44, 2500)], 1, 1),
             new("LimitedIAPPack/Test", "2", 60, [new Reward(3, 20), new Reward(2, 60)], 2, 3),
         ]);
-        k.Common("EquipSprayRequest", w => w.VarintField(1, 5));                 // migrate: coupons 1,000,000, pumpkins 1000
+        k.Common("EquipSprayRequest", w => w.VarintField(1, 5));                 // migrate: coupons 1,000,000, Xmas event items 1000
         return k;
     }
 
@@ -259,10 +259,10 @@ public sealed class BenefitEventsTests
     public void Buy_item_with_coupon_charges_the_table_price_grants_and_enforces_limits()
     {
         var k = CouponKit();
-        var r = k.Common("BuyItemWithCouponRequest", Buy("LightEvent/Test", "1"));
-        // code 1, coupons 999,940, rewards {LightEventItem 100 id 1}.
-        Assert.Equal("0801" + "10" + TestData.Varint(999_940) + RewardsField(3, new Reward(86, 100, 1)), Hex(r.Value));
-        Assert.Equal(1100u, k.Acc.Online.Events.Light.FirstItems);
+        var r = k.Common("BuyItemWithCouponRequest", Buy("FestivalPack/Test", "1"));
+        // code 1, coupons 999,940, rewards {EventVipItem 100}.
+        Assert.Equal("0801" + "10" + TestData.Varint(999_940) + RewardsField(3, new Reward(44, 100)), Hex(r.Value));
+        Assert.Equal(1100u, k.Acc.Online.Events.Vip.ItemCount);
         Assert.Equal(60u, k.Acc.Online.Events.RechargeCounter);
         // The recharge counter change goes out After the reply: CommonNotify OnRechargeEventCounterChanged{1 60}.
         var push = Assert.Single(r.After);
@@ -270,15 +270,15 @@ public sealed class BenefitEventsTests
         Assert.Contains(Hex("OnRechargeEventCounterChanged"u8.ToArray()), Hex(push.Args));
         Assert.EndsWith("1202083c", Hex(push.Args));
 
-        Assert.Equal("0801", Hex(k.Common("BuyItemWithCouponRequest", Buy("LightEvent/Test", "4")).Value)[..4]);
-        Assert.Equal("0805", Hex(k.Common("BuyItemWithCouponRequest", Buy("LightEvent/Test", "4")).Value));       // AllTime 1
+        Assert.Equal("0801", Hex(k.Common("BuyItemWithCouponRequest", Buy("FestivalPack/Test", "4")).Value)[..4]);
+        Assert.Equal("0805", Hex(k.Common("BuyItemWithCouponRequest", Buy("FestivalPack/Test", "4")).Value));       // AllTime 1
         Assert.Equal("0802", Hex(k.Common("BuyItemWithCouponRequest", Buy("Nope", "1")).Value));
-        Assert.Equal("0803", Hex(k.Common("BuyItemWithCouponRequest", Buy("LightEvent/Test", "9")).Value));
-        Assert.Equal("0807", Hex(k.Common("BuyItemWithCouponRequest", Buy("LightEvent/Test", "1", gift: 42)).Value));
+        Assert.Equal("0803", Hex(k.Common("BuyItemWithCouponRequest", Buy("FestivalPack/Test", "9")).Value));
+        Assert.Equal("0807", Hex(k.Common("BuyItemWithCouponRequest", Buy("FestivalPack/Test", "1", gift: 42)).Value));
         // Daily 3: three buys, then CountLimited until the next day.
         for (int i = 0; i < 3; i++) Assert.Equal("0801", Hex(k.Common("BuyItemWithCouponRequest", Buy("LimitedIAPPack/Test", "2")).Value)[..4]);
         Assert.Equal("0805", Hex(k.Common("BuyItemWithCouponRequest", Buy("LimitedIAPPack/Test", "2")).Value));
-        // LoginExtraData 23 CouponLimitCounter{1 refreshTime today, 2 {LightEvent/Test: {4: 1}}, {LimitedIAPPack/Test: {2: 3}}}.
+        // LoginExtraData 23 CouponLimitCounter{1 refreshTime today, 2 {FestivalPack/Test: {4: 1}}, {LimitedIAPPack/Test: {2: 3}}}.
         string Entry(string g, string n, int c)
         {
             var ce = new ProtoWriter(); ce.LenField(1, System.Text.Encoding.UTF8.GetBytes(n)); ce.VarintField(2, (ulong)c);
@@ -286,14 +286,14 @@ public sealed class BenefitEventsTests
             var le = new ProtoWriter(); le.LenField(1, System.Text.Encoding.UTF8.GetBytes(g)); le.LenField(2, gl.ToArray());
             var w = new ProtoWriter(); w.LenField(2, le.ToArray()); return Hex(w.ToArray());
         }
-        string limits = "08" + TestData.Varint(Day0) + Entry("LightEvent/Test", "4", 1) + Entry("LimitedIAPPack/Test", "2", 3);
+        string limits = "08" + TestData.Varint(Day0) + Entry("FestivalPack/Test", "4", 1) + Entry("LimitedIAPPack/Test", "2", 3);
         Assert.Equal("ba01" + TestData.Varint((ulong)limits.Length / 2) + limits, OnlineKit.Chunks(Extra(k), 23));
         NextDay(k);
         Assert.Equal("0801", Hex(k.Common("BuyItemWithCouponRequest", Buy("LimitedIAPPack/Test", "2")).Value)[..4]);
-        Assert.Equal("0805", Hex(k.Common("BuyItemWithCouponRequest", Buy("LightEvent/Test", "4")).Value));
+        Assert.Equal("0805", Hex(k.Common("BuyItemWithCouponRequest", Buy("FestivalPack/Test", "4")).Value));
         // A short balance: NoEnoughCoupons, nothing charged.
         k.Edit(a => a.Online.Props.Coupons = 59);
-        Assert.Equal("0804", Hex(k.Common("BuyItemWithCouponRequest", Buy("LightEvent/Test", "1")).Value));
+        Assert.Equal("0804", Hex(k.Common("BuyItemWithCouponRequest", Buy("FestivalPack/Test", "1")).Value));
         Assert.Equal(59, k.Acc.Online.Props.Coupons);
     }
 
@@ -404,56 +404,58 @@ public sealed class BenefitEventsTests
         Assert.Empty(empty.Common("RefreshSpecialOfferCollectionRequest").Value);
     }
 
-    // ---- light event (COCGacha) ------------------------------------------------------------------------------------
+    // ---- removed Halloween events (COCGacha light event, DailyBattle special boss) -------------------------------------
 
     [Fact]
-    public void Light_event_draws_cost_pumpkins_light_lamps_and_reach_the_pity()
+    public void Removed_halloween_event_kinds_are_clean_refusals_and_touch_nothing()
     {
         var k = CouponKit();
-        Assert.Equal(1000u, k.Acc.Online.Events.Light.FirstItems);
-        var r = k.Common("LightEventSlotRequest", w => w.VarintField(1, 10));
-        Assert.Equal(1UL, VarintOf(r.Value, 1));
-        Assert.Equal(10, RewardsOf(r.Value).Count);
-        Assert.Equal((10UL, 10UL, 10UL), (VarintOf(r.Value, 3), VarintOf(r.Value, 4), VarintOf(r.Value, 5)));
-        var l = k.Acc.Online.Events.Light;
-        uint pumpkinsDrawn = (uint)RewardsOf(r.Value).Where(x => x.Type == 86 && x.ItemId == 1).Sum(x => x.Num);
-        Assert.Equal(500u + pumpkinsDrawn, l.FirstItems);
-        Assert.Equal(10u, l.Lighted);
-        k.Edit(a => a.Online.Events.Light.FirstItems = 10_000);
-        for (int i = 0; i < 3; i++) k.Common("LightEventSlotRequest", w => w.VarintField(1, 10));
-        r = k.Common("LightEventSlotRequest", w => w.VarintField(1, 10));
-        Assert.Equal(11, RewardsOf(r.Value).Count);                                  // 10 draws + the pity reward
-        Assert.Equal((50UL, 0UL), (VarintOf(r.Value, 3), VarintOf(r.Value, 5)));
-        k.Edit(a => a.Online.Events.Light.FirstItems = 49);
-        Assert.Empty(k.Common("LightEventSlotRequest", w => w.VarintField(1, 1)).Value);
-        // LoginExtraData 22 carries the record: name, lighted 50, hasSloted 50, firstItems 49.
-        var ler = OnlineKit.Chunks(Extra(k), 22);
-        Assert.StartsWith("b201", ler);
-        Assert.Contains("1032" + "1832", ler);
-        Assert.Contains("3831", ler);
+        var before = Hex(Extra(k));
+        foreach (var kind in new[]
+        {
+            "LightEventSlotRequest", "LightEventReceiveLightedRewardsRequest", "LightEventExchangeRequest",
+            "LightEventDailyExchangeRequest", "SpecialBossReceiveDailyRewardsRequest",
+        })
+        {
+            var r = k.Common(kind, w => w.VarintField(1, 1));
+            Assert.Equal(1, r.ErrorCode);                                             // answered: the spinner closes
+            Assert.Equal(CommonCodec.ResponseFor(kind), r.TypeUrl);
+            Assert.Empty(r.Value);                                                    // isSuccess = false, no rewards
+            Assert.Empty(r.After);
+        }
+        Assert.Equal(before, Hex(Extra(k)));
+        // No match hook counts special-boss daily items any more.
+        Assert.DoesNotContain(OnlineHandlers.MatchHooks, h => h.GetType().Name.Contains("SpecialBoss"));
     }
 
     [Fact]
-    public void Light_event_stage_rewards_exchange_and_daily_exchange()
+    public void Login_extra_data_never_carries_the_special_boss_or_light_event_records()
     {
         var k = CouponKit();
-        Assert.Empty(k.Common("LightEventReceiveLightedRewardsRequest", w => w.VarintField(1, 0)).Value);     // lit 0 < 10
-        k.Edit(a => a.Online.Events.Light.Lighted = 30);
-        Assert.Equal("0801" + RewardsField(2, [.. EventTables.LightedReward(1)]), Hex(k.Common("LightEventReceiveLightedRewardsRequest", w => w.VarintField(1, 1)).Value));
-        Assert.Empty(k.Common("LightEventReceiveLightedRewardsRequest", w => w.VarintField(1, 1)).Value);     // once
-        Assert.Empty(k.Common("LightEventReceiveLightedRewardsRequest", w => w.VarintField(1, 2)).Value);     // 30 < 60
-        Assert.Equal(100u, k.Acc.Online.Events.Light.SecondItems);                                             // stage 1: 100 crystals
+        NextDay(k);
+        var fields = FieldChunks.Split(Extra(k));
+        Assert.False(fields.Has(18));                                                 // specialBossStorage
+        Assert.False(fields.Has(22));                                                 // lightEventRecord
+        Assert.True(fields.Has(24));                                                  // rechargeEventRecord stays
+    }
 
-        var r = k.Common("LightEventExchangeRequest", w => w.VarintField(1, 1));
-        Assert.Equal("0801" + RewardsField(2, EventTables.ExchangeReward(1)), Hex(r.Value));                  // items 0: absent
-        Assert.Empty(k.Common("LightEventExchangeRequest", w => w.VarintField(1, 1)).Value);                  // crystals short
-        k.Edit(a => a.Online.Events.Light.SecondItems = 150);
-        Assert.EndsWith("1832", Hex(k.Common("LightEventExchangeRequest", w => w.VarintField(1, 0)).Value));  // items 50
-        Assert.Equal(2u, k.Acc.Online.Events.Light.ExchangeCounters.Values.Sum(x => x));
-
-        for (int i = 0; i < EventTables.LuckyExchangeDailyCap; i++)
-            Assert.Equal("0801" + RewardsField(2, new Reward(86, 50, 1)), Hex(k.Common("LightEventDailyExchangeRequest").Value));
-        Assert.Empty(k.Common("LightEventDailyExchangeRequest").Value);
+    [Fact]
+    public void Saves_with_the_removed_event_state_still_load()
+    {
+        // A save written before the removal: Online.Events still holds Light / SpecialBoss (synthetic values).
+        var dir = TestData.TempDir();
+        File.WriteAllText(Path.Combine(dir, "accounts.json"), """
+            {"Version": 1, "NextId": 10000002, "Accounts": [{"AccountId": 10000001, "AccountName": "synthetic",
+              "Online": {"Events": {
+                "Light": {"FirstItems": 1500, "SecondItems": 30, "Lighted": 12, "LightedRewards": [0], "ExchangeCounters": {"1": 2}, "LastDailyGrant": 1},
+                "Vip": {"ItemCount": 777},
+                "SpecialBoss": {"RecordDay": 1, "DailyItems": 4, "DailyReceived": [3]},
+                "RechargeCounter": 60}}}]}
+            """);
+        var store = new AccountStore(dir, new SystemClock());
+        var acc = store.Get(10000001)!;
+        Assert.Equal(777u, acc.Online.Events.Vip.ItemCount);
+        Assert.Equal(60u, acc.Online.Events.RechargeCounter);
     }
 
     // ---- EventVIP (FestivalGacha) ------------------------------------------------------------------------------------
@@ -494,56 +496,38 @@ public sealed class BenefitEventsTests
     }
 
     [Fact]
-    public void Event_currencies_start_at_1000_and_top_up_500_once_a_day()
+    public void Event_items_start_at_1000_and_top_up_500_once_a_day()
     {
         var k = CouponKit();
         var e = k.Acc.Online.Events;
-        Assert.Equal((1000u, 1000u), (e.Light.FirstItems, e.Vip.ItemCount));
+        Assert.Equal(1000u, e.Vip.ItemCount);
         k.Common("EquipSprayRequest", w => w.VarintField(1, 5));
-        Assert.Equal(1000u, k.Acc.Online.Events.Light.FirstItems);
+        Assert.Equal(1000u, k.Acc.Online.Events.Vip.ItemCount);
         NextDay(k);
         k.Common("EquipSprayRequest", w => w.VarintField(1, 5));
         k.Common("EquipSprayRequest", w => w.VarintField(1, 5));
         e = k.Acc.Online.Events;
-        Assert.Equal((1500u, 1500u), (e.Light.FirstItems, e.Vip.ItemCount));
+        Assert.Equal(1500u, e.Vip.ItemCount);
         // Events off: no grant.
         var off = new LocalAccount { AvatarId = 7 };
         OnlineMigration.Run(off, k.Time.Now, new OnlineSettings { EventsAlwaysOn = false });
-        Assert.Equal((0u, 0u), (off.Online.Events.Light.FirstItems, off.Online.Events.Vip.ItemCount));
+        Assert.Equal(0u, off.Online.Events.Vip.ItemCount);
     }
 
-    // ---- recharge, DailyBattle ---------------------------------------------------------------------------------------
+    // ---- recharge ------------------------------------------------------------------------------------------------
 
     [Fact]
     public void Recharge_tiers_open_with_coupon_spending()
     {
         var k = CouponKit();
         Assert.Empty(k.Common("RechargeEventReceiveRewardsRequest", w => w.VarintField(1, 60)).Value);
-        k.Common("BuyItemWithCouponRequest", Buy("LightEvent/Test", "1"));                                // 60 coupons
+        k.Common("BuyItemWithCouponRequest", Buy("FestivalPack/Test", "1"));                                // 60 coupons
         var tier = EventTables.RechargeTiers[0];
         Assert.Equal("0801" + RewardsField(2, tier.Rewards), Hex(k.Common("RechargeEventReceiveRewardsRequest", w => w.VarintField(1, 60)).Value));
         Assert.Empty(k.Common("RechargeEventReceiveRewardsRequest", w => w.VarintField(1, 60)).Value);
         Assert.Empty(k.Common("RechargeEventReceiveRewardsRequest", w => w.VarintField(1, 61)).Value);    // no such tier
         // LoginExtraData 24 RechargeEventRecord{1 "Recharge26", 2 counter 60, 3 {60: true}}.
         Assert.Equal("c201" + "14" + "0a0a52656368617267653236" + "103c" + "1a04083c1001", OnlineKit.Chunks(Extra(k), 24));
-    }
-
-    [Fact]
-    public void Daily_battle_counts_finished_matches_per_day()
-    {
-        var k = CouponKit();
-        var hook = new SpecialBossMatchHook();
-        var mctx = new MatchCtx(k.Id, k.Store, k.Time, k.Config, k.Settings);
-        for (int i = 0; i < 2; i++) hook.OnMatchRecorded(mctx, default);
-        Assert.Empty(k.Common("SpecialBossReceiveDailyRewardsRequest", w => w.VarintField(1, 3)).Value);
-        hook.OnMatchRecorded(mctx, default);
-        Assert.Equal("0801" + RewardsField(2, [.. EventTables.DailyBattleReward(3)]), Hex(k.Common("SpecialBossReceiveDailyRewardsRequest", w => w.VarintField(1, 3)).Value));
-        Assert.Empty(k.Common("SpecialBossReceiveDailyRewardsRequest", w => w.VarintField(1, 3)).Value);
-        // LoginExtraData 18: name, recordDay today, dailyItems 3, dailyReceiveds {3: true}.
-        Assert.EndsWith("30" + TestData.Varint(Day0) + "5003" + "5a0408031001", OnlineKit.Chunks(Extra(k), 18));
-        NextDay(k);
-        Assert.Equal("9201" + "1a" + "0a1248616c6c6f7765656e32364c696d69746564" + "30" + TestData.Varint(Day0 + Day), OnlineKit.Chunks(Extra(k), 18));
-        Assert.Empty(k.Common("SpecialBossReceiveDailyRewardsRequest", w => w.VarintField(1, 3)).Value);
     }
 
     // ---- login pushes ------------------------------------------------------------------------------------------------

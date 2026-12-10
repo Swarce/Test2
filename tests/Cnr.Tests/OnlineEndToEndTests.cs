@@ -361,7 +361,8 @@ public sealed class OnlineEndToEndTests
             Assert.True(Has(One(ad, 12), 4));                                       // single-mode record kept
             var icons = All(ad, 8).Single(e => V(e, 1) == 5);                        // ugcItems entry of type 5 (custom user icons)
             Assert.Equal(2ul, V(One(icons, 2), 2));                                  // nextId 2: one file stored
-            Assert.True(Has(g2.LoginExtra, 22));                                    // light-event record (events on)
+            Assert.True(Has(g2.LoginExtra, 24));                                    // recharge record (events on)
+            Assert.False(Has(g2.LoginExtra, 22));                                   // no light-event record (Halloween removed)
 
             // The delayed login task: the guild first (alias 29, 200), the homeland space in alias 79, BattleSeason removed last.
             var (a29, guild) = await g2.Next();

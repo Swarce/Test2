@@ -55,6 +55,7 @@ BattlePassTiers.g.cs
 NewbieRewards.g.cs
 WeeklyRetain.g.cs
 BasicChest.g.cs
+# CocGacha.g.cs: retired (Halloween light event removed); kept ignored so a stale copy is never committed
 CocGacha.g.cs
 # Build-time snapshot of the system_armor armor types (tools/gen_armor_types.py; game data)
 SystemArmorTypes.g.cs

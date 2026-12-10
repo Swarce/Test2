@@ -304,6 +304,8 @@ public sealed class OnlineFoundationTests
         ["GetEventItemByEnergyRequest"] = "bool", ["PurchaseMoonGiftRequest"] = "bool", ["LightEventReceiveTaskRewardsRequest"] = "bool",
         ["ReceiveEventVipTaskRewardsRequest"] = "bool", ["ReceiveEventVipSlotCountGiftRequest"] = "bool", ["BuyTimeLimitedPromotionRequest"] = "enum",
         ["LuckySlotsRequest"] = "enum", ["SlotSpecialBossRequest"] = "bool", ["SpecialBossWatchAdsRequest"] = "bool",
+        ["LightEventSlotRequest"] = "bool", ["LightEventReceiveLightedRewardsRequest"] = "bool", ["LightEventExchangeRequest"] = "bool",
+        ["LightEventDailyExchangeRequest"] = "bool", ["SpecialBossReceiveDailyRewardsRequest"] = "bool",
         ["ReceiveTimeLimitedGamesCompletionRewardsRequest"] = "bool", ["ReceiveTimeLimitedGamesDailyRewardRequest"] = "bool",
         ["ReceiveElectionRewardsRequest"] = "bool", ["SlotCandyTreasureBoxRequest"] = "enum", ["GuildSignInRequest"] = "enum",
         ["SpringTreeReceiveGuildGiftBoxRequest"] = "bool", ["SetGuildBattleTeamMatchRequest"] = "envelope",
@@ -430,12 +432,14 @@ public sealed class OnlineFoundationTests
     {
         static List<int> Fields(byte[] b) => FieldChunks.Split(b).Items.Select(c => c.Field).ToList();
         var on = ServerSwitchesBuilder.Build(Monday0, (ulong)T0, new OnlineSettings());
-        Assert.Equal([8, 9, 10, 11, 12, 22, 26, 27, 37, 59, 80, 81, 83, 84, 85, 87, 88, 89, 90, 91, 92, 94, 96, 97], Fields(on));
+        Assert.Equal([8, 9, 10, 11, 12, 22, 26, 27, 37, 59, 80, 81, 83, 84, 89, 90, 91, 92], Fields(on));
         var off = ServerSwitchesBuilder.Build(Monday0, (ulong)T0, new OnlineSettings { EventsAlwaysOn = false });
         Assert.Equal([8, 9, 10, 11, 12, 22], Fields(off));
         var all = ServerSwitchesBuilder.Build(Monday0, (ulong)T0, new OnlineSettings { Handbook = true, ThemeChests = true });
-        Assert.Equal([8, 9, 10, 11, 12, 22, 26, 27, 37, 59, 64, 65, 80, 81, 83, 84, 85, 87, 88, 89, 90, 91, 92, 94, 96, 97, 99, 100], Fields(all));
-        foreach (var never in new[] { 7, 16, 61, 71, 73, 74, 101, 102, 103, 104 }) Assert.DoesNotContain(never, Fields(all));
+        Assert.Equal([8, 9, 10, 11, 12, 22, 26, 27, 37, 59, 64, 65, 80, 81, 83, 84, 89, 90, 91, 92, 99, 100], Fields(all));
+        // 85-88 special boss and 94-97 light event: the Halloween DailyBattle / COCGacha tabs are removed (an unset
+        // lightEventName hides both tabs and the home special-mode button).
+        foreach (var never in new[] { 7, 16, 61, 71, 73, 74, 85, 86, 87, 88, 94, 95, 96, 97, 101, 102, 103, 104 }) Assert.DoesNotContain(never, Fields(all));
 
         var v = CommonCodec.Varints(on);
         ulong e = Monday0 + ServerSwitchesBuilder.WindowLength;
@@ -445,10 +449,8 @@ public sealed class OnlineFoundationTests
         Assert.Equal(Monday0 - Periods.Day, v[91]);                                       // Colee start strictly before now
         var strings = CommonCodec.ReadFields(on).Where(f => f.Wire == 2).ToDictionary(f => f.Field, f => f.Bytes);
         Assert.Equal("Xmas26Limited", Encoding.UTF8.GetString(strings[37]));
-        Assert.Equal("Halloween26Limited", Encoding.UTF8.GetString(strings[85]));
         Assert.Equal("IceFish2026", Encoding.UTF8.GetString(strings[89]));
         Assert.Equal("v18.6.0", Encoding.UTF8.GetString(strings[90]));
-        Assert.Equal("Halloween26Limited", Encoding.UTF8.GetString(strings[94]));
         Assert.Equal("0a1d" + Hex("xmas26_special_gift_box_daily"u8.ToArray()) + "1204" + Hex("true"u8.ToArray()), Hex(strings[59]));
 
         // The window rolls to the current week once it has passed.

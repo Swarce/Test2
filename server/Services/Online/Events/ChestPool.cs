@@ -20,9 +20,6 @@ public static class ChestPool
     /// <summary>The basic chest (home "Treasure" chest, CommonSlots): the client's own preview list, else the fallback.</summary>
     public static List<Reward> Basic(GameConfig cfg) => Usable(BasicChest.Items) is { Count: > 0 } l ? l : Fallback(cfg);
 
-    /// <summary>The COCGacha (light event) pool: the partially recovered preview list, else the fallback.</summary>
-    public static List<Reward> CocGachaPool(GameConfig cfg) => Usable(CocGacha.Items) is { Count: > 0 } l ? l : Fallback(cfg);
-
     /// <summary>Recovered entries of a baked list (copies, nums normalized).</summary>
     public static List<Reward> Usable(IEnumerable<Reward> items)
         => items.Where(r => r.Type != 0 && !(Grants.NeedsItemId(r.Type) && r.ItemId == 0)).Select(Grants.Normalized).ToList();

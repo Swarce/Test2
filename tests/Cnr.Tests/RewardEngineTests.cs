@@ -208,13 +208,16 @@ public sealed class RewardEngineTests
     }
 
     [Fact]
-    public void Achievement_points_and_event_vip_items_and_light_event_items_go_to_their_states()
+    public void Achievement_points_and_event_vip_items_go_to_their_states_and_light_event_items_are_echoed_only()
     {
         var a = new LocalAccount();
-        Apply(a, R(40, 20), R(44, 3), R(86, 50, 1), R(86, 7, 2));
+        var before = Hex(Datas(a));
+        var res = Apply(a, R(86, 50, 1), R(86, 7, 2));                 // the Halloween light event is removed: no state
+        Assert.Equal(2, res.Granted.Count);
+        Assert.Equal(before, Hex(Datas(a)));
+        Apply(a, R(40, 20), R(44, 3));
         Assert.Equal(20, a.Online.Tasks.AchievementPoint);
         Assert.Equal(3u, a.Online.Events.Vip.ItemCount);
-        Assert.Equal((50u, 7u), (a.Online.Events.Light.FirstItems, a.Online.Events.Light.SecondItems));
     }
 
     [Fact]

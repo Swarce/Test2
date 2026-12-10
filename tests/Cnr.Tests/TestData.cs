@@ -67,27 +67,22 @@ public static class TestData
     /// <summary>
     /// LoginExtraData fields added to every login of a migrated account while the events are on, for an account that
     /// never touched an event: 16 gameBattleCounter{1 id = the window start} and 26 levelSpeedUpRecords (keys 1..4; key 1
-    /// = the daily-login counter stamped with the login day) of step 4, and the step-3 fields 18 specialBossStorage{1
-    /// "Halloween26Limited", 6 recordDay = DayStart(now)}, 22 lightEventRecord{1 "Halloween26Limited", 7 firstItems =
-    /// the starting 1000 pumpkins} and 24 rechargeEventRecord{1 "Recharge26"}. Literal bytes, only the varints are
-    /// computed. <paramref name="epoch"/> is the account's FeatureEpoch (default: the week of <paramref name="now"/>),
-    /// <paramref name="loginDays"/> the days counted for level speed-up key 1.
+    /// = the daily-login counter stamped with the login day) of step 4, and the step-3 field 24 rechargeEventRecord{1
+    /// "Recharge26"} (18 specialBossStorage and 22 lightEventRecord are never sent: the Halloween events are removed).
+    /// Literal bytes, only the varints are computed. <paramref name="epoch"/> is the account's FeatureEpoch (default: the
+    /// week of <paramref name="now"/>), <paramref name="loginDays"/> the days counted for level speed-up key 1.
     /// </summary>
-    public static string EventsExtra(ulong now, uint pumpkins = 1000, ulong epoch = 0, uint loginDays = 1)
+    public static string EventsExtra(ulong now, ulong epoch = 0, uint loginDays = 1)
     {
-        const string name = "0a1248616c6c6f7765656e32364c696d69746564";                 // 1: "Halloween26Limited"
         ulong dayStart = now / 86400 * 86400;
         string day = Varint(dayStart);
         if (epoch == 0) epoch = (now + 259_200) / 604_800 * 604_800 - 259_200;
         string counter = "08" + Varint(epoch);
-        string boss = name + "30" + day;
-        string light = name + (pumpkins == 0 ? "" : "38" + Varint(pumpkins));
         const string recharge = "0a0a5265636861726765323" + "6";                         // 1: "Recharge26"
         string login = "08" + day + "10" + Varint(loginDays);
         string elite = "d201" + Varint((ulong)(4 + login.Length / 2)) + "0801" + "12" + Varint((ulong)login.Length / 2) + login
                      + "d2010408021200" + "d2010408031200" + "d2010408041200";
         return "8201" + Varint((ulong)counter.Length / 2) + counter
-             + "9201" + Varint((ulong)boss.Length / 2) + boss + "b201" + Varint((ulong)light.Length / 2) + light
              + "c201" + Varint((ulong)recharge.Length / 2) + recharge + elite;
     }
 

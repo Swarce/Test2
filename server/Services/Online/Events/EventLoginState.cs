@@ -8,68 +8,24 @@ using Cnr.Services.Online.Notify;
 namespace Cnr.Services.Online.Events;
 
 /// <summary>
-/// The events group's LoginExtraData fields (design §2.6): 18 specialBossStorage and 22 lightEventRecord while the
-/// events are on (the getters return null without them and the handlers then skip their counter writes), 23
-/// couponLimitCounter when an item was bought, 24 rechargeEventRecord while the events are on. An account that was never
-/// migrated (SchemaVersion 0: no world login since this wave) emits nothing, like every other untouched feature. The ServerSwitches event
-/// fields are written by <see cref="ServerSwitchesBuilder"/> (the single owner). Field numbers from the client's
-/// descriptors. Expected; to be confirmed on a device.
+/// The events group's LoginExtraData fields (design §2.6): 23 couponLimitCounter when an item was bought, 24
+/// rechargeEventRecord while the events are on. An account that was never migrated (SchemaVersion 0: no world login
+/// since this wave) emits nothing, like every other untouched feature. 18 specialBossStorage and 22 lightEventRecord
+/// are never written: the Halloween special-boss (DailyBattle) and light (COCGacha) events are removed, and the
+/// client's getters return null without them (every caller is null-safe). The ServerSwitches event fields are written
+/// by <see cref="ServerSwitchesBuilder"/> (the single owner). Field numbers from the client's descriptors. Expected; to
+/// be confirmed on a device.
 /// </summary>
 public sealed class EventLoginContributor : ILoginExtraContributor
 {
-    public const int FSpecialBossStorage = 18, FLightEventRecord = 22, FCouponLimitCounter = 23, FRechargeEventRecord = 24;
+    public const int FCouponLimitCounter = 23, FRechargeEventRecord = 24;
 
     public void Contribute(LocalAccount a, LoginContext ctx, FieldChunks fields)
     {
-        var e = a.Online.Events;
-        bool on = ctx.Settings.EventsAlwaysOn && a.Online.SchemaVersion >= 1;   // a never-migrated account emits nothing
-        if (on)
-        {
-            fields.Len(FSpecialBossStorage, SpecialBossStorage(e.SpecialBoss, ctx.Now));
-            fields.Len(FLightEventRecord, LightEventRecord(e.Light));
-        }
         var limits = CouponLimitCounter(a, ctx);
         if (limits != null) fields.Len(FCouponLimitCounter, limits);
-        if (on) fields.Len(FRechargeEventRecord, RechargeEventRecord(e));
-    }
-
-    /// <summary>SpecialBossStorage{1 name, 6 recordDay = today, 10 dailyItems, 11 dailyReceiveds map&lt;uint32, bool&gt;}
-    /// (today's values; a stored record of another day reads as empty).</summary>
-    public static byte[] SpecialBossStorage(SpecialBossState b, ulong now)
-    {
-        ulong today = Periods.DayStart(now);
-        bool current = b.RecordDay == today;
-        var w = new ProtoWriter();
-        w.LenField(1, Encoding.UTF8.GetBytes(ServerSwitchesBuilder.SpecialBossName));
-        w.OptVarint(6, today);
-        if (current)
-        {
-            w.OptVarint(10, b.DailyItems);
-            foreach (var t in b.DailyReceived.Distinct().OrderBy(x => x))
-            {
-                var en = new ProtoWriter();
-                en.VarintField(1, t);
-                en.VarintField(2, 1);
-                w.LenField(11, en.ToArray());
-            }
-        }
-        return w.ToArray();
-    }
-
-    /// <summary>LightEventRecord{1 name, 2 lighted, 3 hasSlotedCount, 4 lightedRewards packed, 5 limitedSlotedCount,
-    /// 6 exchangeCounters map, 7 firstItems (pumpkins), 8 secondItems (crystals)}.</summary>
-    public static byte[] LightEventRecord(LightEventState l)
-    {
-        var w = new ProtoWriter();
-        w.LenField(1, Encoding.UTF8.GetBytes(ServerSwitchesBuilder.LightEventName));
-        w.OptVarint(2, l.Lighted);
-        w.OptVarint(3, l.HasSlotedCount);
-        w.PackedUInt32(4, l.LightedRewards.Distinct().OrderBy(x => x).ToList());
-        w.OptVarint(5, l.LimitedSlotedCount);
-        CommonCodec.WriteU32Map(w, 6, l.ExchangeCounters);
-        w.OptVarint(7, l.FirstItems);
-        w.OptVarint(8, l.SecondItems);
-        return w.ToArray();
+        bool on = ctx.Settings.EventsAlwaysOn && a.Online.SchemaVersion >= 1;   // a never-migrated account emits nothing
+        if (on) fields.Len(FRechargeEventRecord, RechargeEventRecord(a.Online.Events));
     }
 
     /// <summary>
@@ -207,9 +163,8 @@ public sealed class RechargeConfigSource : ILoginPushSource
 }
 
 /// <summary>
-/// Event currencies (design §1.4): pumpkins (LightEventRecord.firstItems) and the Xmas event items (EventVIP.itemCount)
-/// start at 1000 and get +500 at the first migration call of each UTC day, while the events are on. Idempotent by the
-/// stored grant days.
+/// Event currency (design §1.4): the Xmas event items (EventVIP.itemCount) start at 1000 and get +500 at the first
+/// migration call of each UTC day, while the events are on. Idempotent by the stored grant day.
 /// </summary>
 public sealed class EventDailySeeder : IOnlineSeeder
 {
@@ -218,20 +173,10 @@ public sealed class EventDailySeeder : IOnlineSeeder
         if (!settings.EventsAlwaysOn) return false;
         ulong today = Periods.DayStart(now);
         var e = a.Online.Events;
-        bool changed = false;
-        if (e.Light.LastDailyGrant != today)
-        {
-            e.Light.FirstItems = Sat(e.Light.FirstItems, e.Light.LastDailyGrant == 0 ? EventTables.StartingPumpkins : EventTables.DailyPumpkins);
-            e.Light.LastDailyGrant = today;
-            changed = true;
-        }
-        if (e.Vip.LastDailyGrant != today)
-        {
-            e.Vip.ItemCount = Sat(e.Vip.ItemCount, e.Vip.LastDailyGrant == 0 ? EventTables.StartingEventItems : EventTables.DailyEventItems);
-            e.Vip.LastDailyGrant = today;
-            changed = true;
-        }
-        return changed;
+        if (e.Vip.LastDailyGrant == today) return false;
+        e.Vip.ItemCount = Sat(e.Vip.ItemCount, e.Vip.LastDailyGrant == 0 ? EventTables.StartingEventItems : EventTables.DailyEventItems);
+        e.Vip.LastDailyGrant = today;
+        return true;
     }
 
     private static uint Sat(uint a, uint b) => a > uint.MaxValue - b ? uint.MaxValue : a + b;

@@ -29,9 +29,10 @@ USAGE
 }
 
 build() {
-  # Client-baked online tables (battle-pass tiers, newbie, weekly retain, basic chest, COCGacha) from the research
-  # extractors' output of your own copy: git-ignored *.g.cs partials. Without CNR_BAKED the tables stay empty and the
-  # features use their fallbacks.
+  # Client-baked online tables (battle-pass tiers, newbie, weekly retain, basic chest) from the research extractors'
+  # output of your own copy: git-ignored *.g.cs partials. Without CNR_BAKED the tables stay empty and the features use
+  # their fallbacks. A stale CocGacha.g.cs (the removed Halloween light event's table) no longer compiles: drop it.
+  rm -f server/Services/Online/Config/Baked/CocGacha.g.cs
   if [[ -n "${CNR_BAKED:-}" ]]; then
     "$PY" -I tools/gen_baked_tables.py "$CNR_BAKED" server/Services/Online/Config/Baked
   fi

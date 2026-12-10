@@ -64,5 +64,5 @@ public static class DailyKeys
     public const uint GuildSignIn = 1, GuildDonateCoins = 2, GuildDonateGems = 3, FreeChest = 7, FreeReforge = 9,
         GuildStoreItem1 = 10, SinglePoints = 11, FreeDoubleReward = 12, FestivalGachaFree = 26, VideoSlot = 31,
         ThemeChestAds = 46, HomelandFreeGift = 48, GemBoost = 49, FreeSupply = 50, SlotFreeAds1 = 53, SlotFreeAds2 = 54,
-        ElectionLike = 55, FreeMaterial = 59, BattlePassPostMatchExp = 62, PurchaseWindowDaily = 65, LightEventLuckyExchange = 68;
+        ElectionLike = 55, FreeMaterial = 59, BattlePassPostMatchExp = 62, PurchaseWindowDaily = 65;
 }

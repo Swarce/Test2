@@ -61,7 +61,6 @@ public static class OnlineHandlers
     /// <summary>Hooks run once per newly recorded match (CompetitionResultRequest), after the alias 42 push.</summary>
     public static readonly List<IMatchHook> MatchHooks =
     [
-        new Events.SpecialBossMatchHook(),
         new BattlePass.BattlePassMatchHook(),
         new Tasks.TaskMatchHook(),
     ];

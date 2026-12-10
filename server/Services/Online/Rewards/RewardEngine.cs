@@ -216,13 +216,10 @@ public static class RewardEngine
                 case Coupon: p.Coupons = (int)Math.Clamp((long)p.Coupons + n, int.MinValue, int.MaxValue); break;
                 case WeaponPropertyModifier: AddCount(o.Weapons.Modifiers, id, n); break;
                 case KillIcon: AddId(o.Cosmetics.KillIcons, id); break;
-                case LightEventItem:
-                    if (id == 1) o.Events.Light.FirstItems = Sat(o.Events.Light.FirstItems, n);
-                    else if (id == 2) o.Events.Light.SecondItems = Sat(o.Events.Light.SecondItems, n);
-                    break;
                 default:
                     // Coin, Gem, GiftBox, GuildCoin, Exp (pinned KBE properties), TexturePkg, WeaponMould, TreasureBox,
-                    // EventVipRealItem, ChaosCoin and the retired event items: skipped by the client too; echoed only.
+                    // EventVipRealItem, ChaosCoin and the retired event items (LightEventItem too: the Halloween light
+                    // event is removed and the client's AddLightEventItem skips it without a record): echoed only.
                     break;
             }
         }

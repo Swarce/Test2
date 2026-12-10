@@ -13,8 +13,8 @@ Usage: gen_baked_tables.py <extractor-output-dir> <out-dir>
     newbie.json             {version: {level: [Reward]}}
     weekly_by_stage.json    {stageKey: [day][group][[type, num, itemId, limit, level]]}
     basicbox_rewards.txt    lines "<index> type=T num=N id=I [level=L]" (None = not recovered -> 0)
-    coc_ctor_rewards.txt    same format (partial COCGacha pool)
-  Outputs in <out-dir>: BattlePassTiers.g.cs, NewbieRewards.g.cs, WeeklyRetain.g.cs, BasicChest.g.cs, CocGacha.g.cs
+  Outputs in <out-dir>: BattlePassTiers.g.cs, NewbieRewards.g.cs, WeeklyRetain.g.cs, BasicChest.g.cs. A stale partial of
+  a retired table (CocGacha.g.cs: the Halloween light event was removed) is deleted, since its class no longer exists.
 """
 import json
 import os
@@ -124,8 +124,10 @@ TABLES = [
     ("NewbieRewards", "newbie.json", gen_newbie),
     ("WeeklyRetain", "weekly_by_stage.json", gen_weekly),
     ("BasicChest", "basicbox_rewards.txt", gen_list),
-    ("CocGacha", "coc_ctor_rewards.txt", gen_list),
 ]
+
+# Partials of tables that no longer exist: left in place they would not compile.
+RETIRED = ["CocGacha"]
 
 
 def main():
@@ -134,6 +136,11 @@ def main():
         return 2
     root, out_dir = sys.argv[1], sys.argv[2]
     os.makedirs(out_dir, exist_ok=True)
+    for cls in RETIRED:
+        stale = os.path.join(out_dir, f"{cls}.g.cs")
+        if os.path.isfile(stale):
+            os.remove(stale)
+            print(f"gen_baked_tables: removed stale {stale} (retired table)")
     for cls, name, gen in TABLES:
         src = find(root, name) if os.path.isdir(root) else None
         if not src:

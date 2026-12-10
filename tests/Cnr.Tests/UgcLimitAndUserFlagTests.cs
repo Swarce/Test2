@@ -425,7 +425,7 @@ public sealed class UgcLimitAndUserFlagTests
         using (c3)
         {
             Assert.Equal((ulong)(T0 + 7 * 86400), now3);
-            Assert.Equal(Wire("2a061a04080a1002" + TestData.EventsExtra((ulong)(T0 + 7 * 86400), 1000 + 500, epoch: (ulong)((T0 + 259_200) / 604_800 * 604_800 - 259_200), loginDays: 2)), wire3);
+            Assert.Equal(Wire("2a061a04080a1002" + TestData.EventsExtra((ulong)(T0 + 7 * 86400), epoch: (ulong)((T0 + 259_200) / 604_800 * 604_800 - 259_200), loginDays: 2)), wire3);
         }
     }
 

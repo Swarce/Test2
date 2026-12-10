@@ -124,18 +124,6 @@ public static partial class BasicChest
     static partial void Load(List<Reward> l);
 }
 
-/// <summary>The COCGacha (light event) preview pool, as far as the extractor recovered it (partial: the client builds
-/// it in a constructor that still needs an emulator pass). Same conventions as <see cref="BasicChest"/>.</summary>
-public static partial class CocGacha
-{
-    public static IReadOnlyList<Reward> Items { get; } = Build();
-    public static bool IsAvailable => Items.Count > 0;
-
-    private static List<Reward> Build() { var l = new List<Reward>(); Load(l); return l; }
-    private static void Add(List<Reward> l, uint t, uint num, uint itemId, uint limit, uint lv) => l.Add(Baked.R(t, num, itemId, limit, lv));
-    static partial void Load(List<Reward> l);
-}
-
 internal static class Baked
 {
     public static Reward R(uint type, uint num, uint itemId, uint limit, uint level) => new(type, num, itemId, level) { Limit = limit };

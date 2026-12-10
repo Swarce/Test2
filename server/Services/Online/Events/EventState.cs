@@ -1,11 +1,11 @@
 namespace Cnr.Services.Online.Events;
 
-/// <summary>Event, coupon, shop and chest state (design §2.6).</summary>
+/// <summary>Event, coupon, shop and chest state (design §2.6). Saves written before the Halloween light and special-boss
+/// events were removed still hold <c>Light</c> and <c>SpecialBoss</c> members: the account store's JSON reader skips
+/// unknown members (System.Text.Json default, pinned by a test), so they load and are dropped at the next save.</summary>
 public sealed class EventState
 {
-    public LightEventState Light { get; set; } = new();
     public EventVipState Vip { get; set; } = new();
-    public SpecialBossState SpecialBoss { get; set; } = new();
     /// <summary>Coupons spent through purchases: the cumulative recharge counter (RechargeEventRecord.counter).</summary>
     public uint RechargeCounter { get; set; }
     /// <summary>Recharge tiers (targets) already claimed.</summary>
@@ -27,20 +27,6 @@ public sealed class CouponCount
     public uint InPeriod { get; set; }
 }
 
-/// <summary>LightEventRecord (LoginExtraData 22): pumpkins (first) / crystals (second) and the gacha bookkeeping.</summary>
-public sealed class LightEventState
-{
-    public uint FirstItems { get; set; }
-    public uint SecondItems { get; set; }
-    public uint Lighted { get; set; }
-    public uint HasSlotedCount { get; set; }
-    public uint LimitedSlotedCount { get; set; }
-    public List<uint> LightedRewards { get; set; } = [];
-    public Dictionary<uint, uint> ExchangeCounters { get; set; } = new();
-    /// <summary>DayStart of the last daily pumpkin grant (0 = the starting balance was never granted).</summary>
-    public ulong LastDailyGrant { get; set; }
-}
-
 /// <summary>EventVIP (CommonNotify EventVIPNotice): item count, gacha counter, daily record, collections.</summary>
 public sealed class EventVipState
 {
@@ -55,12 +41,4 @@ public sealed class EventVipState
     public Dictionary<uint, uint> Tasks { get; set; } = new();
     /// <summary>DayStart of the last daily event-item grant (0 = the starting balance was never granted).</summary>
     public ulong LastDailyGrant { get; set; }
-}
-
-/// <summary>SpecialBossStorage (LoginExtraData 18); the daily fields belong to <see cref="RecordDay"/>.</summary>
-public sealed class SpecialBossState
-{
-    public ulong RecordDay { get; set; }
-    public uint DailyItems { get; set; }
-    public List<uint> DailyReceived { get; set; } = [];
 }

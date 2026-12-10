@@ -382,7 +382,6 @@ public class GameConfigReaderTests(ITestOutputHelper output)
         Assert.Empty(NewbieRewards.Rewards(uint.MaxValue, 1));
         Assert.Empty(WeeklyRetain.Day("no such stage", 0));
         Assert.Equal(BasicChest.IsAvailable, BasicChest.Items.Count > 0);
-        Assert.Equal(CocGacha.IsAvailable, CocGacha.Items.Count > 0);
         foreach (var (id, season) in BattlePassTiers.Seasons)
         {
             var (type, level) = season.Tiers.Keys.First();
@@ -406,6 +405,7 @@ public class GameConfigReaderTests(ITestOutputHelper output)
         Directory.CreateDirectory(Path.Combine(input, "sub"));
         File.WriteAllText(Path.Combine(input, "sub", "weekly_by_stage.json"), """{"firstStage[0]": [[[[1, 100, 0, 0, 0]], [[2, 5, 0, 0, 0], [4, 1, 3, 0, 1]]]]}""");
         File.WriteAllText(Path.Combine(input, "basicbox_rewards.txt"), "1 type=1 num=None id=None\n0 type=4 num=1 id=7 level=1\nnoise\n");
+        File.WriteAllText(Path.Combine(outDir, "CocGacha.g.cs"), "stale partial of a retired table");   // removed: no class left
         var psi = new System.Diagnostics.ProcessStartInfo(python, ["-I", Path.Combine(root, "tools", "gen_baked_tables.py"), input, outDir])
         { RedirectStandardOutput = true, RedirectStandardError = true };
         using var p = System.Diagnostics.Process.Start(psi)!;
@@ -415,6 +415,7 @@ public class GameConfigReaderTests(ITestOutputHelper output)
         Assert.Contains("newbie.json not found", stdout);
         Assert.False(File.Exists(Path.Combine(outDir, "NewbieRewards.g.cs")));
         Assert.False(File.Exists(Path.Combine(outDir, "CocGacha.g.cs")));
+        Assert.Contains("removed stale", stdout);
         var bp = File.ReadAllText(Path.Combine(outDir, "BattlePassTiers.g.cs"));
         Assert.Contains("static partial void Load(Builder b)", bp);
         Assert.Contains("b.Season(7, 3);", bp);

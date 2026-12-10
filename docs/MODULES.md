@@ -73,9 +73,10 @@ expected behaviour, to be confirmed on a device.
   GetWeeklyRetain / GetOfflineRewards / GetDailyTimeRangeRewards polled at every login and local redemption codes
   (`RedemptionCodes`: "type,num[,itemId[,level]];..."); `/api recall/*` typed refusals; both /api services are registered
   in `GameServer`) and `Online/Events` (CommonSlots, GetCustomSkinEntryReward, BuyItemWithCoupon from the client's
-  AllCouponItemGroups, PurchaseWithCoupon catalog, special offers in LoginExtraData 8 generated per day, COCGacha light
-  event, FestivalGacha EventVIP, cumulative recharge with ConfigNotify 23, DailyBattle counted by a match hook; login
-  LoginExtraData 11/18/22/23/24 and CommonNotify EventVIPNotice; pumpkins / Xmas items 1000 + 500 a day). Every coupon
+  AllCouponItemGroups, PurchaseWithCoupon catalog, special offers in LoginExtraData 8 generated per day,
+  FestivalGacha EventVIP, cumulative recharge with ConfigNotify 23; login LoginExtraData 11/23/24 and CommonNotify
+  EventVIPNotice; Xmas items 1000 + 500 a day; the Halloween COCGacha light event and DailyBattle special boss are
+  removed, their kinds refused). Every coupon
   spent fills the recharge counter. INFERRED tables (stage, exchange, tier rewards, prices) are named in
   `Online/Events/EventTables.cs` and the handler constants. Theme chests stay refused (NotInEvent) until their tables exist.
 - **Battle pass and tasks** (step 4; expected, to be confirmed on a device): `Online/BattlePass` (`/api battle-pass/*`
@@ -127,6 +128,6 @@ expected behaviour, to be confirmed on a device.
   the registry, not there. `OnlineEndToEndTests` holds the coverage audit (every constructed kind has exactly one
   owner) and the end-to-end login -> features -> relogin run; extend both when a feature adds a kind or a login field.
   Design and status: `docs/design/online-full.md`.
-- **Client-baked tables** (battle-pass tiers, newbie, weekly retain, basic chest, COCGacha) are git-ignored `*.g.cs`
+- **Client-baked tables** (battle-pass tiers, newbie, weekly retain, basic chest) are git-ignored `*.g.cs`
   partials next to `Config/Baked/BakedTables.cs`, written by `tools/gen_baked_tables.py` from the research extractors'
   output when `CNR_BAKED` is set for `scripts/build.sh`; absent, the tables are empty and the features fall back.

@@ -12,7 +12,10 @@ namespace Cnr.Services.Online.Notify;
 /// <para>Windows: S = the account's FeatureEpoch (Monday 00:00 UTC of the first login after this wave), E = S + 364 days;
 /// when E has passed the window rolls forward to S = WeekStart(now) (<see cref="RollEpoch"/>, persisted at login).</para>
 /// <para>Never set: 7 battle season, 16 survival, 61 time-limited modes, 64/65 unless theme chests are on, 71 puzzle
-/// (must stay != 2), 73/74 check-ins (retired), 101-104 gift-pack event.</para>
+/// (must stay != 2), 73/74 check-ins (retired), 85-88 special boss and 94-97 light event (the Halloween "Pumpkin Party"
+/// DailyBattle tab and "Lantern Wishing" COCGacha tab: removed, no menu assets in this build; both tabs and the home
+/// special-mode button need lightEventName == "Halloween26Limited", which an unset name never matches), 101-104 gift-pack
+/// event.</para>
 /// Expected; to be confirmed on a device.
 /// </summary>
 public static class ServerSwitchesBuilder
@@ -20,8 +23,6 @@ public static class ServerSwitchesBuilder
     public const uint BattlePassSeasonId = 32;
     public const string ClientVersion = "v18.6.0";
     public const string EventVipName = "Xmas26Limited";
-    public const string SpecialBossName = "Halloween26Limited";
-    public const string LightEventName = "Halloween26Limited";
     /// <summary>Stable on purpose: the client wipes Colee progress when the name changes.</summary>
     public const string ColeeShopName = "IceFish2026";
     public const string XmasGiftBoxSwitch = "xmas26_special_gift_box_daily";
@@ -31,9 +32,8 @@ public static class ServerSwitchesBuilder
     public const int FBattlePassSeasonId = 8, FBattlePassStart = 9, FBattlePassEnd = 10, FPlayerLoginsStart = 11,
         FPlayerLoginsEnd = 12, FIsC2Open = 22, FEventVipStart = 26, FEventVipEnd = 27, FEventVipName = 37,
         FCommonSwitches = 59, FCandySuperStart = 64, FCandySuperEnd = 65, FEventSlotStart = 80, FEventSlotEnd = 81,
-        FGameBattleCounterStart = 83, FGameBattleCounterEnd = 84, FSpecialBossName = 85, FSpecialBossStart = 87,
-        FSpecialBossEnd = 88, FColeeShopName = 89, FColeeShopSupportVersion = 90, FColeeShopStart = 91, FColeeShopEnd = 92,
-        FLightEventName = 94, FLightEventStart = 96, FLightEventEnd = 97, FHandbookStart = 99, FHandbookEnd = 100;
+        FGameBattleCounterStart = 83, FGameBattleCounterEnd = 84, FColeeShopName = 89, FColeeShopSupportVersion = 90,
+        FColeeShopStart = 91, FColeeShopEnd = 92, FHandbookStart = 99, FHandbookEnd = 100;
 
     /// <summary>The (start, end) window for an epoch at <paramref name="now"/>: rolled to this week when it has passed.</summary>
     public static (ulong Start, ulong End) Window(ulong epoch, ulong now)
@@ -91,16 +91,10 @@ public static class ServerSwitchesBuilder
             U32(FEventSlotEnd, e);
             U32(FGameBattleCounterStart, s);
             U32(FGameBattleCounterEnd, e);
-            Str(FSpecialBossName, SpecialBossName);                         // 86 specialBossSupportVersion stays ""
-            U32(FSpecialBossStart, s);
-            U32(FSpecialBossEnd, e);
             Str(FColeeShopName, ColeeShopName);
             Str(FColeeShopSupportVersion, ClientVersion);
             U32(FColeeShopStart, s - Periods.Day);                          // strictly before now (start < now)
             U32(FColeeShopEnd, e);
-            Str(FLightEventName, LightEventName);                           // also gates DailyBattle; 95 stays ""
-            U32(FLightEventStart, s);
-            U32(FLightEventEnd, e);
         }
         if (settings.Handbook)
         {

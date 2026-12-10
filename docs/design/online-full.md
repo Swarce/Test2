@@ -91,18 +91,19 @@ event exchange 5, ...) and reach the client through `onDailyContent` at login an
   persisted grants plus, with `OwnAllCosmetics`, every id of the config tables), Social VIP (17), the new props
   counters (20), monster retrofit (25), growth fund (30), weapon plates (31), the homeland weapon rack (36), weapon
   relations (38), weapon rebuild records (39), inlay cards and plate numbers inside each weapon, and records 14-37.
-* **LoginExtraData** gains special offers (8), rookie free gifts (11), the game battle counter (16), the special boss
-  (18), the light event (22), coupon limits (23), the recharge event (24) and level speed-up (26).
+* **LoginExtraData** gains special offers (8), rookie free gifts (11), the game battle counter (16), coupon limits
+  (23), the recharge event (24) and level speed-up (26). The special boss (18) and light event (22) records are never
+  sent: those Halloween events are removed (§3.1).
 * **Delayed login task** (about 1.5 s after the login burst), in this order: the guild (alias 29 + 35 in a guild, else
   the old -105 release), the weapon replay, the 30-day sign-in state (alias 87), `onDailyContent` (26), the newbie gift
   packs (86), then the alias 79 batches: ServerSwitches, the CommonNotify state (battle-pass task collection, event VIP,
   homeland space, ...), the task notify, the recharge config, and the BattleSeason removal last as before.
 * **ServerSwitches** has one owner (the push replaces the whole object): battle-pass season 32 with its window, the
-  30-day sign-in window, the event windows (event VIP "Xmas26Limited", special boss and light event
-  "Halloween26Limited", Colee shop "IceFish2026", event slot, game battle counter) as a rolling one-year window from
-  the feature epoch, `isC2Open = true` (the client inverts it on arrival, so the stored value stays false as before).
-  Never set: survival season, time-limited modes, theme-chest fields (unless `ThemeChests`), puzzle, check-ins, gift
-  packs. Behind `PushServerSwitches` and `EventsAlwaysOn`.
+  30-day sign-in window, the event windows (event VIP "Xmas26Limited", Colee shop "IceFish2026", event slot, game
+  battle counter) as a rolling one-year window from the feature epoch, `isC2Open = true` (the client inverts it on
+  arrival, so the stored value stays false as before). Never set: survival season, time-limited modes, theme-chest
+  fields (unless `ThemeChests`), puzzle, check-ins, special boss 85-88 and light event 94-97 (removed Halloween events,
+  §3.1), gift packs. Behind `PushServerSwitches` and `EventsAlwaysOn`.
 * The login goes out as ONE KBE frame (65535-byte payload limit; a bigger one is dropped and the client stalls on
   loading), so the unbounded part, the UGC properties in AvatarData 8, is bounded twice: each stored property is capped
   at 4 KB (`UgcRules.MaxPropertyBytes`: AddUserFile and the copies refuse a bigger one, the KBE write-through keeps the
@@ -139,8 +140,8 @@ system armors, armor inlay cards, defense modules, badges, emotes, the cosmetic 
 battle-pass task configs, tasks, coupon item groups, the three special-offer kinds, the homeland fish / bait / rod /
 props tables, the const table (daily caps) and the guild store.
 
-Client-baked tables that are not TextAssets: battle-pass tiers, newbie levels, weekly retain, basic chest and the
-COCGacha pool are generated partials (absent: empty, the feature falls back and says so in the log). FestivalGacha,
+Client-baked tables that are not TextAssets: battle-pass tiers, newbie levels, weekly retain and basic chest are
+generated partials (absent: empty, the feature falls back and says so in the log). FestivalGacha,
 theme chests and handbook level rewards have no extracted table yet: authored stand-ins, or the feature stays off.
 
 ## 3. Feature groups
@@ -202,11 +203,26 @@ The home Treasure chest (`CommonSlots`, which used to hang), the UGC custom-skin
 special offers, weapon rebuild cards and the products whose names are constants at the client's call sites: growth
 fund `specialoffer10dollar`/`GrowthFund`, GemBoost `specialoffer3dollar`/`GemBoost` (VIP type 4, 15 days, INFERRED),
 Social VIP `socialpack` (30 days), crafting VIP `craftingvip7days` / `craftingvip30days` (VIP type 1); every coupon spent fills the cumulative recharge
-counter), special offers generated per day by weight and level, the COCGacha light event (draws, pity, staged rewards,
-exchanges, the daily exchange), the FestivalGacha event VIP (draws, collections, gift records, task counters), the
-cumulative recharge rewards and DailyBattle (special-boss rewards counted by a match hook). Pumpkins and Xmas event
-items start at 1000 and gain 500 a day. Theme chests stay refused (NotInEvent) unless `ThemeChests` is on. Retired
-events (light chaser, moon light, lucky money, event energy, time-limited games, ...) are refused.
+counter), special offers generated per day by weight and level, the FestivalGacha event VIP (draws, collections, gift
+records, task counters) and the cumulative recharge rewards. Xmas event items start at 1000 and gain 500 a day. Theme
+chests stay refused (NotInEvent) unless `ThemeChests` is on. Retired events (light chaser, moon light, lucky money,
+event energy, time-limited games, ...) are refused.
+
+**Removed: the Halloween events** "Lantern Wishing" (COCGacha light event, `Activity_LightUpPumpkin_Title`) and
+"Pumpkin Party" (DailyBattle special boss, `Activity_DailyBattle_Task_Title`, also the home special-mode button). The
+player reported that they do not work and have no menu assets in this build. The server sets none of ServerSwitches
+85-88 / 94-97, sends no LoginExtraData 18 / 22, grants no pumpkins and counts no special-boss matches; LightEventSlot,
+LightEventReceiveLightedRewards, LightEventExchange, LightEventDailyExchange and SpecialBossReceiveDailyRewards are
+clean refusals (isSuccess = false), and a LightEventItem reward (type 86) is echoed only. Client check (disassembly):
+`COCGachaIAPCtrl::IsEventValid` and `DailyBattleEventCtrl::IsEventValid` both need IsLightEvent / IsSpecialBossOpening
+(time windows 96/97 and 87/88, false while 0) and `lightEventName == "Halloween26Limited"` (false while unset); the
+home special-mode button is shown only while DailyBattle_Event is valid. specialBossName (85) is not read by any
+client code found. The light-event / special-boss record getters return null with the windows closed and every
+caller found checks for null (AddLightEventItem, AddSpecialBossItem, the HUD getters). No kept feature reads these
+fields: event VIP uses 26/27/37 and the common switch, battle pass 8-10, the game battle counter 83/84, Colee 89-92,
+LimitedIAPPack the gift-pack fields; a retired summer preview entry that borrowed the light-event window now reads
+no window. Saves that still hold `Events.Light` / `Events.SpecialBoss` load (unknown JSON members are skipped) and
+drop them at the next save. Expected; to be confirmed on a device.
 
 ### 3.7 Homeland
 
@@ -280,8 +296,8 @@ the typed-empty fallback (rank and battle-season boards, account screens, dun-16
 ## 6. INFERRED values (a device log may contradict them)
 
 Skin and card chest grade weights, duplicate and card debris rates, the card exchange cost 50, component exchange
-rates, badge roll odds and the three-day chance-up window, the custom armor item count 3; the COCGacha / FestivalGacha
-stand-in pools, stage thresholds and pity, DailyBattle tiers, coupon catalog prices (a flat 100), the GemBoost days
+rates, badge roll odds and the three-day chance-up window, the custom armor item count 3; the FestivalGacha
+stand-in pool and exchange, coupon catalog prices (a flat 100), the GemBoost days
 (15) and the VIP days per product; battle-pass task progress mapping, the "Classic" mode set, extra-gift contents,
 growth-fund gems, the upgrade cost 0; homeland starter amounts, fish quality weights, the prayer pool, Colee pity and
 amounts; guild upgrade spending its funds, bot replies, NPC guild contents, the mail expiry of 365 days; the UGC week
@@ -294,8 +310,8 @@ and the cap for types without a slot limit. Each is a named constant in its feat
   the computer from `CNR_XAPK`; the xapk's base split holds the bundle, stored). The start-up `config tables:` line
   will show it. Only the armor types have a build-time fallback; with an empty config the ownership seed, emotes
   (`chat_phiz`), the battle-pass task list, tasks / achievements and coupon groups still fall back to empty.
-* Theme chests, the FestivalGacha / COCGacha full pools and handbook level rewards need an emulator pass over the
-  client's constructors.
+* Theme chests, the FestivalGacha full pool and handbook level rewards need an emulator pass over the client's
+  constructors.
 * Not mirrored: KBE 69 custom skin level, KBE 72 weapon-effect write-through (needs the
   weapon-effect config decoder); the custom-mode result (KBE 51) does not push the mode achievement update.
 * Chest-driven battle-pass tasks and level speed-up key 2 (no hook from the chest handler); season tasks that need a
@@ -324,8 +340,9 @@ All items: expected; to be confirmed on a device.
 4. Battle pass: claim all tiers, the task tab shows today's tasks, online minutes tick every minute, post-match exp in
    BR / Mutation (capped at 50); relogin keeps the claimed state.
 5. Ads: any "free" button, then "skip with coupon", then the reward is granted and the coupon balance shown.
-6. Event tabs: COCGacha draw x1 / x10 and exchange, DailyBattle, FestivalGacha, cumulative recharge after a coupon
-   purchase; the special-offer shop contents; the growth fund, GemBoost, Social VIP and crafting VIP bought with
+6. Event tabs: FestivalGacha, cumulative recharge after a coupon purchase; no "Lantern Wishing" (COCGacha) or
+   "Pumpkin Party" (DailyBattle) tab and no Pumpkin Party home button (removed Halloween events), and no
+   `LightEvent*` / `SpecialBossReceiveDailyRewards` request in the server log; the special-offer shop contents; the growth fund, GemBoost, Social VIP and crafting VIP bought with
    coupons (relogin: active). Any `PurchaseWithCouponRequest` refusal line names a product still missing.
 7. Homeland: guide reward, try and commit fishing, sell, buy a rod, exchange, Colee gifts and draw; relogin keeps it.
 8. Guild: create (then the icon upload and its change notify), sign in, donate, buy store item 3 (weapon 74 owned after

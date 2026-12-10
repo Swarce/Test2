@@ -26,6 +26,7 @@ public sealed class RefusalTable : ICommonHandler
     private const string NoEvent = "source event or offer not emulated";
     private const string NoBpShop = "BP exchange shop needs data that is not in the client";
     private const string Off = "feature switched off by default (no extracted table)";
+    private const string Removed = "Halloween event removed (no menu assets in this build)";
 
     private static Entry E(string stem, string why, int failureCode = 0, int envelope = 1) => new(stem + "Request", failureCode, envelope, why);
 
@@ -96,6 +97,13 @@ public sealed class RefusalTable : ICommonHandler
         E("LuckySlots", Retired),
         E("SlotSpecialBoss", Retired),
         E("SpecialBossWatchAds", Retired),
+        // Halloween "Lantern Wishing" (COCGacha light event) and "Pumpkin Party" (DailyBattle special boss): removed, their
+        // ServerSwitches and LoginExtraData 18 / 22 are not sent, so only a stale client call can reach these.
+        E("LightEventSlot", Removed),
+        E("LightEventReceiveLightedRewards", Removed),
+        E("LightEventExchange", Removed),
+        E("LightEventDailyExchange", Removed),
+        E("SpecialBossReceiveDailyRewards", Removed),
         E("ReceiveTimeLimitedGamesCompletionRewards", Retired),
         E("ReceiveTimeLimitedGamesDailyReward", Retired),
         E("ReceiveElectionRewards", Retired),
