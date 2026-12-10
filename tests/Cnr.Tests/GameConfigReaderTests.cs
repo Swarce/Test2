@@ -131,10 +131,11 @@ public class GameConfigReaderTests(ITestOutputHelper output)
             "7c00000000-7c00100000 r--p 00000000 fe:2e 125  /data/app/~~q1==/com.joydo.minestrikenew-Xy7==/split_config.arm64_v8a.apk",
             "7d00000000-7d00100000 r--p 00000000 fe:2e 126  /data/app/~~q1==/com.joydo.minestrikenew-Xy7==/base.apk",
         ];
-        Assert.Equal("/data/app/~~q1==/com.joydo.minestrikenew-Xy7==/base.apk", ApkLocator.FindInstalledApk(lines));
-        Assert.Null(ApkLocator.FindInstalledApk(lines[..3]));
+        static string? Base(IEnumerable<string> l) => ApkLocator.FindInstalledApks(l).FirstOrDefault(p => p.EndsWith("/base.apk", StringComparison.Ordinal));
+        Assert.Equal("/data/app/~~q1==/com.joydo.minestrikenew-Xy7==/base.apk", Base(lines));
+        Assert.Null(Base(lines[..3]));
         Assert.Equal("/data/app/com.joydo.minestrikenew-1/base.apk",
-            ApkLocator.FindInstalledApk(["7e00000000-7e10000000 r--p 00000000 fe:2e 1 /data/app/com.joydo.minestrikenew-1/base.apk\n"]));
+            Base(["7e00000000-7e10000000 r--p 00000000 fe:2e 1 /data/app/com.joydo.minestrikenew-1/base.apk\n"]));
     }
 
     [Fact]
@@ -201,7 +202,7 @@ public class GameConfigReaderTests(ITestOutputHelper output)
         var pkg = ApkLocator.Resolve(new ServerSettings { GameApk = Path.Combine(dir, "missing.apk") });
         Assert.IsType<BundleConfigSource>(pkg);
         Assert.Empty(new GameConfig(pkg).Tasks);            // a missing package: warning, empty tables, no exception
-        if (ApkLocator.FindInstalledApk() == null) Assert.Null(ApkLocator.Resolve(new ServerSettings()));
+        if (ApkLocator.FindInstalledApks().Count == 0) Assert.Null(ApkLocator.Resolve(new ServerSettings()));
     }
 
     // ---- decoders (synthetic protobuf) -------------------------------------------------------------------------------

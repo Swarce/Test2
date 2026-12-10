@@ -22,10 +22,5 @@ public sealed record MatchCtx(ulong AccountId, AccountStore Store, IClock Clock,
     public ulong UnixNow => Periods.Unix(Clock.Now);
 
     /// <summary>As <see cref="CommonCtx.Mutate"/>.</summary>
-    public bool Mutate(Func<LocalAccount, bool> change)
-    {
-        var now = Clock.Now;
-        var settings = Settings;
-        return Store.MutateIf(AccountId, a => OnlineMigration.Run(a, now, settings) | change(a));
-    }
+    public bool Mutate(Func<LocalAccount, bool> change) => OnlineMigration.MigrateAndMutate(Store, AccountId, Clock, Settings, change);
 }

@@ -25,16 +25,14 @@ public sealed class RefusalTable : ICommonHandler
     private const string NoSeason = "no ranked battle season offline (R-6 option A)";
     private const string NoEvent = "source event or offer not emulated";
     private const string NoBpShop = "BP exchange shop needs data that is not in the client";
-    private const string Off = "feature switched off by default (no extracted table)";
     private const string Removed = "Halloween event removed (no menu assets in this build)";
 
     private static Entry E(string stem, string why, int failureCode = 0, int envelope = 1) => new(stem + "Request", failureCode, envelope, why);
 
-    /// <summary>Every refused kind (online-full.md §3.1, 3.2, 3.4, 3.5, 3.6, 3.8, §5).</summary>
+    /// <summary>Every refused kind (online-full.md §3.2, 3.4, 3.5, 3.6, 3.8, §5). Each must be unclaimed by the feature
+    /// handlers (a pinned test), or its row would never be reached.</summary>
     public static readonly IReadOnlyList<Entry> Entries =
     [
-        // §3.1 equip
-        E("ActiveAndEquipCustomSkin", "needs a UGC copy of the skin (becomes a grant with UGC CopyShareFile)"),
         // §3.2 weapons
         E("TryEventWeapon", NoEvent),
         E("GetEventWeaponDiscount", NoEvent),
@@ -52,9 +50,6 @@ public sealed class RefusalTable : ICommonHandler
         E("WatchBattlePassTaskAds", Dead),
         E("ReceiveBattleSeasonAdsRewards", Dead),
         E("CSO_ReceiveBattleSeasonGift", Dead),
-        E("HandbookPurchase", Off),
-        E("HandbookReceiveRewards", Off),
-        E("HandbookReceiveTask", Off),
         // §3.5 benefit
         E("BuyNewbieItems", "newbie packs are left empty (alias 86 carries none)"),
         E("ReceiveHeroBackGift", "heroBack is not emitted"),
@@ -106,7 +101,7 @@ public sealed class RefusalTable : ICommonHandler
         E("ReceiveTimeLimitedGamesCompletionRewards", Retired),
         E("ReceiveTimeLimitedGamesDailyReward", Retired),
         E("ReceiveElectionRewards", Retired),
-        E("SlotCandyTreasureBox", Off, failureCode: 3),                                               // Code.NotInEvent
+        E("SlotCandyTreasureBox", "theme chests not implemented (no extracted table)", failureCode: 3),                                               // Code.NotInEvent
         // §3.8 guild
         E("GuildSignIn", Dead),
         E("SpringTreeReceiveGuildGiftBox", Dead),

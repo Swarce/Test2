@@ -6,9 +6,10 @@ using Cnr.Services.Online.Config;
 namespace Cnr.Services.Online.Common;
 
 /// <summary>
-/// One Avatar base method (Base::onRemoteMethodCall 301) the online wave answers: guild 10-31, single mode 81/82,
-/// equip 48/50, 51, 53, 95, upgrades 70/99/101/108. The utype comes from avatar_table.txt ("## base methods"), never
-/// guessed. The args reader is positioned after the utype.
+/// One Avatar base method (Base::onRemoteMethodCall 301) the online wave answers; the registered set is
+/// <see cref="OnlineHandlers.KbeMethods"/> (guild, single mode and match requests, equipped skin / texture pack, inlay
+/// cards, props expiry, custom action, chat, UGC custom items). The utype comes from avatar_table.txt
+/// ("## base methods"), never guessed. The args reader is positioned after the utype.
 /// </summary>
 public interface IKbeMethodHandler
 {
@@ -22,12 +23,7 @@ public sealed record KbeMethodCtx(ulong AccountId, int EntityId, AccountStore St
     public ulong UnixNow => Periods.Unix(Clock.Now);
 
     /// <summary>As <see cref="CommonCtx.Mutate"/>.</summary>
-    public bool Mutate(Func<LocalAccount, bool> change)
-    {
-        var now = Clock.Now;
-        var settings = Settings;
-        return Store.MutateIf(AccountId, a => OnlineMigration.Run(a, now, settings) | change(a));
-    }
+    public bool Mutate(Func<LocalAccount, bool> change) => OnlineMigration.MigrateAndMutate(Store, AccountId, Clock, Settings, change);
 }
 
 /// <summary>The pushes a base method produces, in send order (the reply alias first, then notifies), and a log line.
@@ -41,8 +37,8 @@ public sealed class KbeMethodResult
     public KbeMethodResult(string log, params KbePush[] pushes) { Log = log; Pushes = [.. pushes]; }
 }
 
-/// <summary>utype -> handler, built from <see cref="OnlineHandlers.KbeMethods"/>. The listener's base-method switch
-/// falls through to it before its log-and-ignore default.</summary>
+/// <summary>utype -> handler, built from <see cref="OnlineHandlers.KbeMethods"/>. The listener asks it first, before its
+/// own base-method switch.</summary>
 public sealed class KbeMethodRegistry
 {
     private readonly Dictionary<ushort, IKbeMethodHandler> _byUtype = new();

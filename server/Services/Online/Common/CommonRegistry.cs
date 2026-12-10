@@ -8,9 +8,9 @@ namespace Cnr.Services.Online.Common;
 /// <summary>
 /// One CommonRequest kind family (reqCommonRequest, utype 126). <see cref="Kinds"/> are the CommonRequest.Method strings
 /// (the request class names, e.g. "SkipAdsRequest"). <see cref="Handle"/> is synchronous and pure over the store: parse,
-/// mutate under the lock (<see cref="CommonCtx.Mutate"/>), build the reply and its pushes. Returning null means "not
-/// answered" (the listener logs and drops it, as before); handlers return a refusal reply instead whenever the kind
-/// has a spinner and a refusal shape exists ("never block the game").
+/// mutate under the lock (<see cref="CommonCtx.Mutate"/>), build the reply and its pushes. Returning null means
+/// "declined": the listener then answers with its FallbackReply (ErrorCode=1 plus the kind's empty response). Handlers
+/// still return their own refusal wherever a specific code or shape exists ("never block the game").
 /// </summary>
 public interface ICommonHandler
 {
@@ -26,12 +26,7 @@ public sealed record CommonCtx(ulong AccountId, AccountStore Store, IClock Clock
 
     /// <summary>Run <paramref name="change"/> on the live account under the store lock, after bringing its online state to
     /// the current schema; persisted when it returns true. Returns false only for an unknown account.</summary>
-    public bool Mutate(Func<LocalAccount, bool> change)
-    {
-        var now = Clock.Now;
-        var settings = Settings;
-        return Store.MutateIf(AccountId, a => OnlineMigration.Run(a, now, settings) | change(a));
-    }
+    public bool Mutate(Func<LocalAccount, bool> change) => OnlineMigration.MigrateAndMutate(Store, AccountId, Clock, Settings, change);
 
     /// <summary>A snapshot of the account (null when unknown).</summary>
     public LocalAccount? Account => Store.Get(AccountId);

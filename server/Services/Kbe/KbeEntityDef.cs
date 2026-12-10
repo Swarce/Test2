@@ -145,6 +145,10 @@ public static class AvatarDef
     public const byte Method_onPropsChanged = 46;
     /// <summary>onQuitGuildResult(INT32, INT32) — avatar_table.txt:152 (47 137).</summary>
     public const byte Method_onQuitGuildResult = 47;
+    /// <summary>onReqExchangeWeaponInlayDebrisForCards(INT32, UINT32, UINT32) — avatar_table.txt:167 (62 193).</summary>
+    public const byte Method_onReqExchangeWeaponInlayDebrisForCards = 62;
+    /// <summary>onReqSlotWeaponInlayCardOrDebris(INT32, INT32, UINT32, UINT8, BLOB RewardList) — avatar_table.txt:179 (74 195).</summary>
+    public const byte Method_onReqSlotWeaponInlayCardOrDebris = 74;
     /// <summary>onSyncNewbieGiftPacks(BLOB NewbieGiftPacks{4 version, 5 hasReceived map&lt;u32,bool&gt;}) —
     /// avatar_table.txt:191 (86 213).</summary>
     public const byte Method_onSyncNewbieGiftPacks = 86;

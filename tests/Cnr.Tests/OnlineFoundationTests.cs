@@ -286,13 +286,12 @@ public sealed class OnlineFoundationTests
     /// "envelope" = the CommonResponse.ErrorCode itself refuses.</summary>
     private static readonly Dictionary<string, string> Shapes = new()
     {
-        ["ActiveAndEquipCustomSkinRequest"] = "bool", ["TryEventWeaponRequest"] = "bool",
+        ["TryEventWeaponRequest"] = "bool",
         ["GetEventWeaponDiscountRequest"] = "bool", ["TryMarketSpecialWeaponRequest"] = "bool", ["GetEventWeaponAfterEventRequest"] = "bool",
         ["SetSlotWeaponSSRequest"] = "enum", ["FreeTryWeaponByAdsRequest"] = "bool", ["BuyWeaponSkinRequest"] = "enum",
         ["ReceiveBattleSeasonProgressRewardsRequest"] = "bool", ["ReceiveBattleSeasonRankRewardsRequest"] = "bool",
         ["ExchangeItemRequest"] = "enum", ["RefreshExchangeItemsRequest"] = "bool", ["AddBattlePassEnergyPointRequest"] = "bool",
         ["WatchBattlePassTaskAdsRequest"] = "bool", ["ReceiveBattleSeasonAdsRewardsRequest"] = "bool", ["CSO_ReceiveBattleSeasonGiftRequest"] = "bool",
-        ["HandbookPurchaseRequest"] = "bool", ["HandbookReceiveRewardsRequest"] = "bool", ["HandbookReceiveTaskRequest"] = "bool",
         ["BuyNewbieItemsRequest"] = "bool", ["ReceiveHeroBackGiftRequest"] = "bool", ["ReceiveCheckinGiftRequest"] = "bool",
         ["TakeWeekendGiftRequest"] = "bool", ["TakeWeekendFreeRewardsRequest"] = "bool", ["SignInEventVipRequest"] = "bool",
         ["ReceiveRechargeBenefitsRequest"] = "bool", ["GetGemBoostRewardsRequest"] = "bool", ["ReceiveIapPurchaseGiftRequest"] = "bool",
@@ -329,6 +328,15 @@ public sealed class OnlineFoundationTests
         Assert.Equal(Shapes.Count, RefusalTable.Entries.Count);
         Assert.Equal(RefusalTable.Entries.Count, RefusalTable.Entries.Select(e => e.Kind).Distinct().Count());
         foreach (var e in RefusalTable.TypedEmpty) Assert.DoesNotContain(e.Kind, Shapes.Keys);
+    }
+
+    [Fact]
+    public void Every_refusal_table_row_is_reachable_through_the_default_registry()
+    {
+        // A row whose kind a feature handler claims is shadowed (the table is only the fallback) and dead text.
+        var registry = CommonRegistry.Default();
+        foreach (var e in RefusalTable.Entries.Concat(RefusalTable.TypedEmpty))
+            Assert.True(registry.HandlerOf(e.Kind) is RefusalTable, $"{e.Kind} is claimed by {registry.HandlerOf(e.Kind)?.GetType().Name}");
     }
 
     [Fact]
@@ -458,6 +466,17 @@ public sealed class OnlineFoundationTests
         // The window rolls to the current week once it has passed.
         ulong later = Monday0 + ServerSwitchesBuilder.WindowLength + 3 * Periods.Day;
         Assert.Equal(Periods.WeekStart(later), ServerSwitchesBuilder.Window(Monday0, later).Start);
+
+        // A window that starts in the future (the date was set back, or the clock was wrong at the first login) could
+        // never be reached: it moves to the current week too, and RollEpoch persists that.
+        ulong early = Monday0 - 30 * Periods.Day;
+        var w = ServerSwitchesBuilder.Window(Monday0, early);
+        Assert.True(w.Start <= early && early < w.End);
+        Assert.Equal(Periods.WeekStart(early), w.Start);
+        var st = new OnlineState { FeatureEpoch = Monday0 };
+        Assert.True(ServerSwitchesBuilder.RollEpoch(st, early));
+        Assert.Equal(Periods.WeekStart(early), st.FeatureEpoch);
+        Assert.False(ServerSwitchesBuilder.RollEpoch(st, early));
     }
 
     [Fact]

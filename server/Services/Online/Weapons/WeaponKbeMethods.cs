@@ -26,9 +26,6 @@ public static class InlayCardDraw
 /// </summary>
 public sealed class ExchangeInlayDebrisMethod : IKbeMethodHandler
 {
-    /// <summary>onReqExchangeWeaponInlayDebrisForCards (avatar_table.txt:167: alias 62, utype 193).</summary>
-    public const byte ReplyAlias = 62;
-
     public ushort Utype => AvatarDef.Req.ExchangeWeaponInlayDebrisForCards;
 
     public KbeMethodResult Handle(KbeMethodCtx ctx, KbeReader args)
@@ -51,7 +48,7 @@ public sealed class ExchangeInlayDebrisMethod : IKbeMethodHandler
         w.U32(card != 0 ? cost : 0);
         return new KbeMethodResult(card != 0 ? $"reqExchangeWeaponInlayDebrisForCards -> 200 card {card} (-{cost} debris)"
                                              : "reqExchangeWeaponInlayDebrisForCards -> -1 (debris short or no card table)",
-            new KbePush(ReplyAlias, w.ToArray()));
+            new KbePush(AvatarDef.Method_onReqExchangeWeaponInlayDebrisForCards, w.ToArray()));
     }
 }
 
@@ -65,9 +62,6 @@ public sealed class ExchangeInlayDebrisMethod : IKbeMethodHandler
 public sealed class SlotInlayCardMethod : IKbeMethodHandler
 {
     public const uint MaxCount = 10;
-    /// <summary>onReqSlotWeaponInlayCardOrDebris (avatar_table.txt:179: alias 74, utype 195).</summary>
-    public const byte ReplyAlias = 74;
-
     public ushort Utype => AvatarDef.Req.SlotWeaponInlayCardOrDebris;
 
     public KbeMethodResult Handle(KbeMethodCtx ctx, KbeReader args)
@@ -95,7 +89,7 @@ public sealed class SlotInlayCardMethod : IKbeMethodHandler
         return new KbeMethodResult(granted != null
                 ? $"reqSlotWeaponInlayCardOrDebris(propsType={propsType}, count={count}) -> 200 cards [{string.Join(",", granted.Select(r => r.ItemId))}]"
                 : "reqSlotWeaponInlayCardOrDebris -> -1 (no card table)",
-            new KbePush(ReplyAlias, w.ToArray()));
+            new KbePush(AvatarDef.Method_onReqSlotWeaponInlayCardOrDebris, w.ToArray()));
     }
 }
 

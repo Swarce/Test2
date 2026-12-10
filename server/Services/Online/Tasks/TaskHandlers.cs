@@ -191,7 +191,7 @@ public sealed class TaskHandlers : ICommonHandler
                 if (TaskRules.IsDaily(row)) t.DailyReceived.Add(taskId); else t.Received.Add(taskId);
                 var groups = row.RewardGroups is { Count: > 0 } g ? g : row.Rewards.Select(r => (IReadOnlyList<Reward>)[r]).ToList();
                 var rewards = Grants.Resolve(a, groups).Select(Grants.Normalized).ToList();
-                res = Grants.Apply(ctx, a, Scaled(rewards, multiple));
+                res = Grants.Apply(ctx, a, Grants.Scaled(rewards, multiple));
                 notify.Tasks(TaskRules.OneNotify(a, ctx.Config, row, now));
                 code = Success;
                 return true;
@@ -210,19 +210,6 @@ public sealed class TaskHandlers : ICommonHandler
             reply.After.AddRange(notify.Pushes());
         }
         return reply;
-    }
-
-    /// <summary>Copies with every num multiplied (unique items keep num 1).</summary>
-    public static List<Reward> Scaled(List<Reward> rewards, int multiple)
-    {
-        if (multiple <= 1) return rewards;
-        return rewards.Select(r =>
-        {
-            var c = r.Copy();
-            if (c.Type is not (RewardEngine.Weapon or RewardEngine.Skin or RewardEngine.Armor or RewardEngine.WeaponSkin))
-                c.Num = (uint)Math.Min((ulong)c.Num * (ulong)multiple, uint.MaxValue);
-            return c;
-        }).ToList();
     }
 }
 

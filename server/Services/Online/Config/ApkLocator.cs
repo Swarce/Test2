@@ -88,9 +88,6 @@ public static class ApkLocator
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    /// <summary>This package's base.apk from <c>/proc/self/maps</c>, or null (not on Android, or not readable).</summary>
-    public static string? FindInstalledApk() => MapsLines() is { } l ? FindInstalledApk(l) : null;
-
     /// <summary>Every APK of this package from <c>/proc/self/maps</c> (base.apk first); empty off Android.</summary>
     public static IReadOnlyList<string> FindInstalledApks() => MapsLines() is { } l ? FindInstalledApks(l) : [];
 
@@ -114,24 +111,6 @@ public static class ApkLocator
                 all.Add(path);
         }
         return [.. all.Where(p => p.EndsWith("/base.apk", StringComparison.Ordinal)), .. all.Where(p => !p.EndsWith("/base.apk", StringComparison.Ordinal))];
-    }
-
-    /// <summary>The first mapped path that ends in <c>/base.apk</c> and whose folder is this package's install folder
-    /// (<c>.../&lt;package&gt;-&lt;suffix&gt;/base.apk</c>). Other packages' APKs (WebView, Play services) are ignored.</summary>
-    public static string? FindInstalledApk(IEnumerable<string> mapsLines)
-    {
-        foreach (var line in mapsLines)
-        {
-            var slash = line.IndexOf('/');
-            if (slash < 0) continue;
-            var path = line[slash..].TrimEnd();
-            if (!path.EndsWith("/base.apk", StringComparison.Ordinal)) continue;
-            var dirEnd = path.Length - "/base.apk".Length;
-            var dirStart = path.LastIndexOf('/', dirEnd - 1) + 1;
-            var folder = path[dirStart..dirEnd];
-            if (folder.Length > Package.Length + 1 && folder.StartsWith(Package + "-", StringComparison.Ordinal)) return path;
-        }
-        return null;
     }
 
     /// <summary>The config bundle's bytes from an .apk, or from the base APK inside an .xapk/.apks (read in place when

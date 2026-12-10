@@ -1,5 +1,6 @@
 using Cnr.Services.Account;
 using Cnr.Services.Kbe;
+using Cnr.Services.Online.Benefit;
 using Cnr.Services.Online.Common;
 using Cnr.Services.Online.Config;
 using Cnr.Services.Online.Equip;
@@ -30,7 +31,7 @@ public sealed class WeaponHandlers : ICommonHandler
     public CommonReply? Handle(CommonCtx ctx, string kind, byte[] body)
     {
         var f = RequestFields.Parse(body);
-        if (f == null) return Refuse(kind, "malformed body");
+        if (f == null) return Grants.Refuse(kind, "malformed body");
         return kind switch
         {
             "SlotSystemWeaponSkinOrDebrisRequest" => SkinChest(ctx, kind, f.U32(1), f.U32(3)),
@@ -50,9 +51,6 @@ public sealed class WeaponHandlers : ICommonHandler
 
     private static CommonReply Ok(string kind, string log, byte[]? value = null)
         => new(CommonCodec.ResponseFor(kind), value ?? CommonCodec.OkBytes(), log);
-    private static CommonReply Refuse(string kind, string why) => new(CommonCodec.ResponseFor(kind), [], $"refused ({why})");
-    private static CommonReply Code(string kind, int code, string why)
-        => new(CommonCodec.ResponseFor(kind), CommonCodec.Code(code).ToArray(), $"refused code={code} ({why})");
 
     // ---- skin chests -------------------------------------------------------------------------------------------
 
@@ -80,7 +78,7 @@ public sealed class WeaponHandlers : ICommonHandler
     /// reward engine does). Gift boxes are pinned offline (no cost). chestNum &gt; 3: errorCode Unknown (0). Device-seen.</summary>
     private static CommonReply SkinChest(CommonCtx ctx, string kind, uint chest, uint count)
     {
-        if (chest > 3) return Refuse(kind, $"chest {chest}");
+        if (chest > 3) return Grants.Refuse(kind, $"chest {chest}");
         uint n = Math.Clamp(count, 1, MaxChestDraws);
         List<uint> skins = [];
         uint debris = 0;
@@ -93,7 +91,7 @@ public sealed class WeaponHandlers : ICommonHandler
             res = RewardEngine.Apply(a, rewards, RewardSource.ClientApplies, ctx.Now, ctx.Config);
             return true;
         });
-        if (res == null) return Refuse(kind, "unknown account");
+        if (res == null) return Grants.Refuse(kind, "unknown account");
         var w = CommonCodec.Ok();
         w.PackedUInt32(2, skins);
         w.OptVarint(3, debris);
@@ -152,7 +150,7 @@ public sealed class WeaponHandlers : ICommonHandler
             ws.ModifiedRecords[weaponId] = rec;
             return true;
         });
-        if (rec == null) return Code(kind, fail, fail == 4 ? $"no modifier of weapon type {type}" : $"weapon {weaponId} not owned or unknown");
+        if (rec == null) return Grants.RefuseCode(kind, fail, fail == 4 ? $"no modifier of weapon type {type}" : $"weapon {weaponId} not owned or unknown");
         return WithRecord(kind, rec, $"weapon {weaponId} rebuild pending +{rec.WaitingAdd} -{rec.WaitingSub}");
     }
 
@@ -173,7 +171,7 @@ public sealed class WeaponHandlers : ICommonHandler
             rec = r;
             return true;
         });
-        if (rec == null) return Code(kind, 2, $"weapon {weaponId} has nothing pending");
+        if (rec == null) return Grants.RefuseCode(kind, 2, $"weapon {weaponId} has nothing pending");
         return WithRecord(kind, rec, $"weapon {weaponId} rebuild {(apply ? "applied" : "discarded")}");
     }
 
@@ -191,7 +189,7 @@ public sealed class WeaponHandlers : ICommonHandler
     /// (n clamped to the stored count). The client adds debrisCount to its inlay debris and removes the cards.</summary>
     private static CommonReply DestroyCards(CommonCtx ctx, string kind, Dictionary<uint, uint>? cards)
     {
-        if (cards == null) return Refuse(kind, "malformed card map");
+        if (cards == null) return Grants.Refuse(kind, "malformed card map");
         uint debris = 0;
         ctx.Mutate(a =>
         {
@@ -224,13 +222,7 @@ public sealed class WeaponHandlers : ICommonHandler
             ctx.Mutate(a =>
             {
                 foreach (var (weapon, n) in add)
-                {
-                    if (!ctx.Config.SystemWeapons.TryGetValue(weapon, out var row) || row.MaxRelationValue == 0) continue;
-                    var rel = a.Online.Weapons.Relations.GetValueOrDefault(weapon) ?? new WeaponRelation();
-                    rel.Value = (uint)Math.Min((ulong)rel.Value + n, row.MaxRelationValue);
-                    a.Online.Weapons.Relations[weapon] = rel;
-                    totals[weapon] = rel.Value;
-                }
+                    if (WeaponTables.AddRelation(a.Online, ctx.Config, weapon, n) is { } total) totals[weapon] = total;
                 return totals.Count > 0;
             });
         var w = new ProtoWriter();
@@ -243,9 +235,9 @@ public sealed class WeaponHandlers : ICommonHandler
     /// the level); else isSuccess=false.</summary>
     private static CommonReply RelationRewards(CommonCtx ctx, string kind, uint weaponId, uint level)
     {
-        if (!ctx.Config.SystemWeapons.TryGetValue(weaponId, out var row)) return Refuse(kind, $"weapon {weaponId} has no relations");
+        if (!ctx.Config.SystemWeapons.TryGetValue(weaponId, out var row)) return Grants.Refuse(kind, $"weapon {weaponId} has no relations");
         var lv = row.Relations.FirstOrDefault(r => r.Level == level);
-        if (lv == null) return Refuse(kind, $"weapon {weaponId} has no relation level {level}");
+        if (lv == null) return Grants.Refuse(kind, $"weapon {weaponId} has no relation level {level}");
         AppliedRewards? res = null;
         ctx.Mutate(a =>
         {
@@ -254,7 +246,7 @@ public sealed class WeaponHandlers : ICommonHandler
             res = RewardEngine.Apply(a, lv.Rewards, RewardSource.ClientApplies, ctx.Now, ctx.Config);
             return true;
         });
-        if (res == null) return Refuse(kind, $"weapon {weaponId} level {level} not reached or already received");
+        if (res == null) return Grants.Refuse(kind, $"weapon {weaponId} level {level} not reached or already received");
         var w = CommonCodec.Ok();
         CommonCodec.WriteRewards(w, 2, res.Granted);
         return new CommonReply(CommonCodec.ResponseFor(kind), w.ToArray(), $"weapon {weaponId} relation level {level} rewards")
@@ -283,7 +275,7 @@ public sealed class WeaponHandlers : ICommonHandler
             p.CutCards.Remove(weaponId);
             return true;
         });
-        if (owned) return Code(kind, 3, $"weapon {weaponId} already owned");
+        if (owned) return Grants.RefuseCode(kind, 3, $"weapon {weaponId} already owned");
         return Ok(kind, $"weapon {weaponId} bought at level {stored}");
     }
 
@@ -293,7 +285,7 @@ public sealed class WeaponHandlers : ICommonHandler
     /// the points replace the stored map, factors -= cost. PropsNotEnough (3) when the factors are short.</summary>
     private static CommonReply ModifyRetrofit(CommonCtx ctx, string kind, uint monsterId, Dictionary<uint, uint>? points, uint cost)
     {
-        if (points == null) return Refuse(kind, "malformed points map");
+        if (points == null) return Grants.Refuse(kind, "malformed points map");
         bool shortFactors = false;
         ctx.Mutate(a =>
         {
@@ -305,7 +297,7 @@ public sealed class WeaponHandlers : ICommonHandler
             info.RetrofitPoints = new Dictionary<uint, uint>(points);
             return true;
         });
-        if (shortFactors) return Code(kind, 3, $"monster factors short of {cost}");
+        if (shortFactors) return Grants.RefuseCode(kind, 3, $"monster factors short of {cost}");
         return Ok(kind, $"monster {monsterId} retrofit ({points.Count} point(s), -{cost} factors)");
     }
 

@@ -52,8 +52,9 @@
 
 ## Online features (`server/Services/Online`)
 
-The offline online/avatar system (battle pass, events, cosmetics, homeland, guild, mail, UGC). Everything in it is
-expected behaviour, to be confirmed on a device.
+The offline online/avatar system (battle pass, events, cosmetics, homeland, guild, mail, UGC). The paths the
+embONL1 / embONL1b device logs exercised are recorded in `docs/STATUS.md`; everything else is expected behaviour, to be
+confirmed on a device.
 
 - **State**: one `OnlineState` under `LocalAccount.Online`; each feature's state class lives in its own folder
   (`Online/<Feature>/<Feature>State.cs`). Every member defaults, so old saves load; `OnlineMigration` brings an
@@ -95,7 +96,7 @@ expected behaviour, to be confirmed on a device.
   EventVIPNotice; Xmas items 1000 + 500 a day; the Halloween COCGacha light event and DailyBattle special boss are
   removed, their kinds refused). Every coupon
   spent fills the recharge counter. INFERRED tables (stage, exchange, tier rewards, prices) are named in
-  `Online/Events/EventTables.cs` and the handler constants. Theme chests stay refused (NotInEvent) until their tables exist.
+  `Online/Events/EventTables.cs` and the handler constants. Theme chests are not implemented and stay refused (NotInEvent); `ThemeChests` only opens their window.
 - **Battle pass and tasks** (step 4; expected, to be confirmed on a device): `Online/BattlePass` (`/api battle-pass/*`
   with GetCurrentSeason answered from the persisted state, tier claims from the generated tier table or a fallback,
   free golden unlock, level upgrade, extra gifts past the last tier; the task collection generated per day / week from

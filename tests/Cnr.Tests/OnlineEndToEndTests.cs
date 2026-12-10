@@ -468,8 +468,9 @@ public sealed class OnlineEndToEndTests
         // Who answers what (the counts the docs quote): feature handlers, refusal table, explicit cases.
         int refused = ConstructedKinds.Count(k => reg.HandlerOf(k) is RefusalTable);
         int explicitCases = ConstructedKinds.Count(KbeListener.ExplicitCommonKinds.Contains);
-        Assert.Equal(165, refused + explicitCases + ConstructedKinds.Count(k => reg.HandlerOf(k) is { } h && h is not RefusalTable));
-        Assert.Equal(13, explicitCases);
+        int features = ConstructedKinds.Count(k => reg.HandlerOf(k) is { } h && h is not RefusalTable);
+        Assert.Equal(165, refused + explicitCases + features);
+        Assert.Equal((107, 45, 13), (features, refused, explicitCases));
     }
 
     /// <summary>The explicit KbeListener kinds answer once too (empty body), except OperateUserFlags, which by design

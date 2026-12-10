@@ -15,8 +15,7 @@ public sealed class OnlineSettings
     /// <summary>Emit every cosmetic id of the config tables as owned at login (sprays, frames, emotes, ...).</summary>
     public bool OwnAllCosmetics { get; set; } = true;
 
-    /// <summary>Event windows (event VIP, special boss, light event, Colee shop, event slot, game battle counter) are
-    /// always open: their ServerSwitches fields are set to a rolling one-year window.</summary>
+    /// <summary>Event windows (event VIP, Colee shop, event slot, game battle counter) are always open: their ServerSwitches fields are set to a rolling one-year window.</summary>
     public bool EventsAlwaysOn { get; set; } = true;
 
     /// <summary>The premium (golden) battle-pass track is unlocked for every account.</summary>
@@ -25,7 +24,8 @@ public sealed class OnlineSettings
     /// <summary>Battle-pass exp a migrated account starts with (8900 = level 90).</summary>
     public uint BattlePassStartExp { get; set; } = 8900;
 
-    /// <summary>Weapon-rebuild modifiers topped up per WeaponType at login (0 = no top-up).</summary>
+    /// <summary>Weapon-rebuild modifiers per WeaponType: raised to this value once per UTC day (on any online request),
+    /// never lowered (0 = no top-up).</summary>
     public uint RebuildModifierTopUp { get; set; } = 99;
 
     /// <summary>Coupon balance (the client's offline payment rail) granted at migration and refilled at login when it
@@ -38,7 +38,8 @@ public sealed class OnlineSettings
     /// <summary>The handbook event (needs its generated level table).</summary>
     public bool Handbook { get; set; }
 
-    /// <summary>Theme (candy treasure) chests (need their generated tables).</summary>
+    /// <summary>Opens the theme (candy treasure) chest window (ServerSwitches 64/65) only: the chests themselves are not
+    /// implemented (no extracted table) and SlotCandyTreasureBox stays refused, so leave this off.</summary>
     public bool ThemeChests { get; set; }
 
     /// <summary>Optional local redemption codes: code -> reward list text (parsed by the benefit feature).</summary>

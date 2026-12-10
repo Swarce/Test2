@@ -9,8 +9,8 @@ public enum LoginPushSlot
 {
     /// <summary>Step 1: alias 29 onEnterGuildResult (+ alias 35 member list). Empty = today's -105 "no guild".</summary>
     Guild,
-    /// <summary>CommonNotify state notifies (BattlePassTaskCollection, Handbook, EventVIPNotice, CandyTreasureBoxes,
-    /// HomelandSpace), added to the alias 79 state batch after ServerSwitches.</summary>
+    /// <summary>CommonNotify state notifies (BattlePassTaskCollection, Handbook, EventVIPNotice, HomelandSpace), added to
+    /// the alias 79 state batch after ServerSwitches.</summary>
     CommonNotifyState,
     /// <summary>TaskNotify, after the CommonNotify state.</summary>
     Tasks,

@@ -32,13 +32,13 @@ public sealed class OnlineState
     public ulong RngSeed { get; set; }
     public ulong RngCounter { get; set; }
 
-    /// <summary>Monday 00:00 UTC of the first login after this wave: the origin of the event windows, the weekly retain
-    /// and the battle-pass season (<see cref="Notify.ServerSwitchesBuilder"/>).</summary>
+    /// <summary>Start of the current rolling window (a Monday 00:00 UTC; first set at migration, moved by
+    /// <see cref="Notify.ServerSwitchesBuilder.RollEpoch"/>): the origin of the event windows, the weekly retain and the
+    /// battle-pass season.</summary>
     public ulong FeatureEpoch { get; set; }
 
-    /// <summary>The client's daily / weekly limit counters (alias 26 onDailyContent carries the daily ones).</summary>
+    /// <summary>The client's daily limit counters (alias 26 onDailyContent carries them).</summary>
     public PeriodCounters Daily { get; set; } = new();
-    public PeriodCounters Weekly { get; set; } = new();
 
     public PropsState Props { get; set; } = new();
     public CosmeticState Cosmetics { get; set; } = new();

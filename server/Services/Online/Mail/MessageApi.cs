@@ -63,10 +63,12 @@ public sealed class MessageApi
         if (pushes.Count == 0) return "";
         if (_sessions == null) return ", no session (next login carries the items)";
         var t = OnlinePush.TrySend(_sessions, accountId, pushes);
-        bool sent;
-        try { sent = t.Wait(PushTimeout) && t.Result; }
-        catch (AggregateException) { sent = false; }
-        return sent ? ", alias 1 pushed" : ", not in the world (next login carries the items)";
+        try
+        {
+            if (!t.Wait(PushTimeout)) return $", push still pending after {PushTimeout.TotalSeconds:0.#} s (the items are saved either way)";
+            return t.Result ? ", alias 1 pushed" : ", not in the world (next login carries the items)";
+        }
+        catch (AggregateException) { return ", push failed (next login carries the items)"; }
     }
 
     /// <summary>GetUnReadMessageCountResponse{1 count}: mails not read (collected) yet.</summary>

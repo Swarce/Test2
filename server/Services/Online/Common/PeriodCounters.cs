@@ -53,8 +53,6 @@ public sealed class PeriodCounters
         if (n > 0) Add(key, n, now, weekly);
         return n;
     }
-
-    public PeriodCounters Clone() => new() { Stamp = Stamp, Values = new Dictionary<uint, int>(Values) };
 }
 
 /// <summary>The daily-limit keys this wave uses (the client's AddDailyLimitNum keys, research notes; caps from the

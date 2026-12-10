@@ -77,15 +77,19 @@ public static class Grants
         _ => false,
     };
 
-    /// <summary>Copies with every num doubled (the "double with an ad" buttons; inferred). Unique items keep num 1.</summary>
-    public static List<Reward> Doubled(IEnumerable<Reward> rewards)
+    /// <summary>Copies with every num multiplied by <paramref name="multiple"/> (saturating; values below 1 count as 1).
+    /// Unique items (weapons, skins, armors, weapon skins) keep their num.</summary>
+    public static List<Reward> Scaled(IEnumerable<Reward> rewards, int multiple)
         => rewards.Select(r =>
         {
             var c = r.Copy();
-            if (c.Type is not (RewardEngine.Weapon or RewardEngine.Skin or RewardEngine.Armor or RewardEngine.WeaponSkin))
-                c.Num = c.Num > uint.MaxValue / 2 ? uint.MaxValue : c.Num * 2;
+            if (multiple > 1 && c.Type is not (RewardEngine.Weapon or RewardEngine.Skin or RewardEngine.Armor or RewardEngine.WeaponSkin))
+                c.Num = (uint)Math.Min((ulong)c.Num * (ulong)multiple, uint.MaxValue);
             return c;
         }).ToList();
+
+    /// <summary>Copies with every num doubled (the "double with an ad" buttons; inferred). Unique items keep num 1.</summary>
+    public static List<Reward> Doubled(IEnumerable<Reward> rewards) => Scaled(rewards, 2);
 
     /// <summary>A reward whose num is 0 in a baked table means "not recovered": treat it as 1.</summary>
     public static Reward Normalized(Reward r)

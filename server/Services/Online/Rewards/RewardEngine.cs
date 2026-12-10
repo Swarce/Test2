@@ -210,15 +210,7 @@ public static class RewardEngine
                 case DefenseModule: p.DefenseModules[id] = Math.Max(p.DefenseModules.GetValueOrDefault(id), Math.Max(r.Level, 1u)); break;
                 case EntranceEffect: AddId(o.Cosmetics.EntranceEffects, id); break;
                 case MonsterSkin: AddId(o.Cosmetics.MonsterSkins, id); break;
-                case WeaponRelation:
-                {
-                    // AddSystemWeaponRelationValue: only weapons that have relations, clamped at the highest threshold.
-                    if (!cfg.SystemWeapons.TryGetValue(id, out var w) || w.MaxRelationValue == 0) break;
-                    var rel = o.Weapons.Relations.GetValueOrDefault(id) ?? new WeaponRelation();
-                    rel.Value = (uint)Math.Min((ulong)rel.Value + n, w.MaxRelationValue);
-                    o.Weapons.Relations[id] = rel;
-                    break;
-                }
+                case WeaponRelation: WeaponTables.AddRelation(o, cfg, id, n); break;
                 case Coupon: p.Coupons = (int)Math.Clamp((long)p.Coupons + n, int.MinValue, int.MaxValue); break;
                 case WeaponPropertyModifier: AddCount(o.Weapons.Modifiers, id, n); break;
                 case KillIcon: AddId(o.Cosmetics.KillIcons, id); break;

@@ -1,5 +1,6 @@
 using Cnr.Services.Account;
 using Cnr.Services.Kbe;
+using Cnr.Services.Online.Benefit;
 using Cnr.Services.Online.Common;
 using Cnr.Services.Online.Config;
 using Cnr.Services.Online.Equip;
@@ -59,8 +60,6 @@ public sealed class BadgeHandlers : ICommonHandler
         };
     }
 
-    private static CommonReply Code(string kind, int code, string why)
-        => new(CommonCodec.ResponseFor(kind), CommonCodec.Code(code).ToArray(), $"refused code={code} ({why})");
 
     /// <summary>BadgeInfo{1 grade, 2 durability, 3 debris}.</summary>
     public static byte[] BadgeInfo(BadgeEntry b)
@@ -115,7 +114,7 @@ public sealed class BadgeHandlers : ICommonHandler
             }
             return true;
         });
-        if (res == null) return Code(kind, CodeLimited, "no badge table to roll from");
+        if (res == null) return Grants.RefuseCode(kind, CodeLimited, "no badge table to roll from");
         var w = CommonCodec.Ok();
         CommonCodec.WriteRewards(w, 2, res.Granted);
         return new CommonReply(CommonCodec.ResponseFor(kind), w.ToArray(), $"{count} roll(s): {string.Join(" ", res.Granted)}")
@@ -129,7 +128,7 @@ public sealed class BadgeHandlers : ICommonHandler
     private static CommonReply Compose(CommonCtx ctx, string kind, uint badgeId, uint grade)
     {
         if (!ctx.Config.Badges.TryGetValue(badgeId, out var row) || !row.Grades.TryGetValue(grade, out var g))
-            return Code(kind, CodeInvalid, $"badge {badgeId} grade {grade} not in the badge table");
+            return Grants.RefuseCode(kind, CodeInvalid, $"badge {badgeId} grade {grade} not in the badge table");
         BadgeEntry? done = null;
         bool shortDebris = false;
         ctx.Mutate(a =>
@@ -144,7 +143,7 @@ public sealed class BadgeHandlers : ICommonHandler
             done = b;
             return true;
         });
-        if (done == null) return Code(kind, shortDebris ? CodeNotEnough : CodeInvalid, shortDebris ? "debris short" : "unknown account");
+        if (done == null) return Grants.RefuseCode(kind, shortDebris ? CodeNotEnough : CodeInvalid, shortDebris ? "debris short" : "unknown account");
         var w = CommonCodec.Ok();
         w.LenField(2, BadgeInfo(done));
         return new CommonReply(CommonCodec.ResponseFor(kind), w.ToArray(), $"badge {badgeId} -> grade {grade}");
@@ -166,7 +165,7 @@ public sealed class BadgeHandlers : ICommonHandler
             done = b;
             return true;
         });
-        if (done == null) return Code(kind, CodeNotEnough, why);
+        if (done == null) return Grants.RefuseCode(kind, CodeNotEnough, why);
         var w = CommonCodec.Ok();
         w.LenField(2, BadgeInfo(done));
         return new CommonReply(CommonCodec.ResponseFor(kind), w.ToArray(), $"badge {badgeId} durability {done.Durability}");

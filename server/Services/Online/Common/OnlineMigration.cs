@@ -35,6 +35,16 @@ public static class OnlineMigration
         new Guild.GuildDailySeeder(),
     ];
 
+    /// <summary>Run <paramref name="change"/> on the live account under the store lock, after bringing its online state to
+    /// the current schema; persisted when either changed something. Returns false only for an unknown account. The
+    /// single body behind <see cref="CommonCtx.Mutate"/>, <see cref="KbeMethodCtx.Mutate"/> and
+    /// <see cref="MatchCtx.Mutate"/>.</summary>
+    public static bool MigrateAndMutate(AccountStore store, ulong accountId, IClock clock, OnlineSettings settings, Func<LocalAccount, bool> change)
+    {
+        var now = clock.Now;
+        return store.MutateIf(accountId, a => Run(a, now, settings) | change(a));
+    }
+
     /// <summary>Migrate <paramref name="a"/>; true when anything changed (the caller saves).</summary>
     public static bool Run(LocalAccount a, DateTimeOffset now, OnlineSettings settings)
     {

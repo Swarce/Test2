@@ -35,14 +35,17 @@ where that makes a screen useful (a local guild, three NPC guilds, bot friends, 
 ### 1.1 Persisted state
 
 `LocalAccount.Online` holds one `OnlineState`: schema version, the per-account RNG (seed and counter, so no roll can be
-replayed), the feature epoch (Monday 00:00 UTC of the first login after this wave, which anchors every event window),
-daily and weekly period counters, and one sub-state per feature, each in its own folder (`Online/<Feature>/...State.cs`):
-props counters not stored before, cosmetics, equip, weapons, badges, single mode, battle pass, tasks, benefit, events,
-homeland, guild (null outside a guild), social, mail and the UGC index.
+replayed), the feature epoch (the Monday 00:00 UTC start of the current one-year window, which anchors every event
+window and the battle-pass season: set at migration, moved to the current week once the window has ended or when it
+lies in the future after the date was set back), the daily period counters, and one sub-state per feature, each in
+its own folder (`Online/<Feature>/...State.cs`): props counters not stored before, cosmetics, equip, weapons, badges,
+single mode, battle pass, tasks, benefit, events, homeland, guild (null outside a guild), social, mail and the UGC
+index.
 
 * Every member has a default, so an older save loads unchanged. `OnlineMigration` brings an account to the current
-  schema at world login and before any online handler; one-time seeders (homeland space, welcome mail, coupons) check
-  their own flags. The account file version stays 1 (the change is additive).
+  schema at world login and before any online handler; seeders (homeland space, welcome mail, the daily modifier
+  top-up, ...) check their own flags; the coupon balance is set by the migration and refilled at login. The account
+  file version stays 1 (the change is additive).
 * Snapshots deep-copy `Online` through the source-generated JSON context (no reflection; NativeAOT-safe).
 * Bounds keep the file small: 200 mails, 100 chat lines per friend, 50 guild log entries, 20 applicants, 18 fish
   records. UGC content bytes are not in the JSON (§3.9).
@@ -118,7 +121,10 @@ and reach the client through `onDailyContent` at login and after a rollover.
 `OnlineSettings` (in `ServerSettings.Online`, overridable by `<DataDir>/online.json`): `PushServerSwitches` (true),
 `OwnAllCosmetics` (true), `EventsAlwaysOn` (true), `BattlePassPremium` (true), `BattlePassStartExp` (8900 = level 90),
 `RebuildModifierTopUp` (99 per weapon type, once per UTC day), `StartingCoupons` (1,000,000), `CouponRefillBelow`
-(10,000), `Handbook` (false), `ThemeChests` (false), `RedemptionCodes` (empty; optional local codes).
+(10,000), `Handbook` (false), `ThemeChests` (false; opens only the candy window, the chests are not implemented),
+`RedemptionCodes` (empty; optional local codes), `LiveWorkshop` (the live official workshop switches). In
+`online.json` an absent member keeps its default and an explicit `null` section reads as that section's defaults; a
+file that cannot be parsed is ignored with a warning and the live workshop is then off (a broken edit fails closed).
 
 ## 2. Game config at runtime
 
@@ -207,8 +213,9 @@ fund `specialoffer10dollar`/`GrowthFund`, GemBoost `specialoffer3dollar`/`GemBoo
 Social VIP `socialpack` (30 days), crafting VIP `craftingvip7days` / `craftingvip30days` (VIP type 1); every coupon spent fills the cumulative recharge
 counter), special offers generated per day by weight and level, the FestivalGacha event VIP (draws, collections, gift
 records, task counters) and the cumulative recharge rewards. Xmas event items start at 1000 and gain 500 a day. Theme
-chests stay refused (NotInEvent) unless `ThemeChests` is on. Retired events (light chaser, moon light, lucky money,
-event energy, time-limited games, ...) are refused.
+chests are not implemented: `SlotCandyTreasureBox` is always refused (NotInEvent) and no CandyTreasureBoxes notify is
+sent; `ThemeChests` only opens the candy window (ServerSwitches 64/65), so leave it off. Retired events (light
+chaser, moon light, lucky money, event energy, time-limited games, ...) are refused.
 
 **Removed: the Halloween events** "Lantern Wishing" (COCGacha light event, `Activity_LightUpPumpkin_Title`) and
 "Pumpkin Party" (DailyBattle special boss, `Activity_DailyBattle_Task_Title`, also the home special-mode button). The
@@ -278,7 +285,7 @@ match request is refused (-1).
 ## 4. Coverage
 
 The client has 240 CommonRequest classes; 165 have a constructor site (the other 75 are never sent). Of those 165:
-111 are answered by feature handlers, 41 by the refusal table and 13 by explicit listener cases (one of them, user
+107 are answered by feature handlers, 45 by the refusal table and 13 by explicit listener cases (one of them, user
 flags, persists without a reply by design). None falls through to the log-and-drop default. The audit is a test
 (`OnlineEndToEndTests.Coverage_audit_every_constructed_kind_has_an_owner`), and another test sends every kind the
 registry answers, with an empty and with a malformed body, and checks each gets exactly one response with its CallId.
@@ -296,7 +303,8 @@ the typed-empty fallback (rank and battle-season boards, account screens, dun-16
 * **Ranked battle season**: still removed at login and after each match; its reward kinds refuse; match requests -1.
 * **Survival season**, server maintenance, the time fixer: not sent.
 * **Event-gated weapon tries**, the BP exchange shop and rerun pools: refused (armor reforge works for system armors, §3.1).
-* **Handbook and theme chests**: implemented but off by default until their tables are extracted.
+* **Handbook**: implemented but off by default until its level table is extracted.
+* **Theme chests**: not implemented (no extracted table); always refused, `ThemeChests` only opens their window.
 
 ## 6. INFERRED values (a device log may contradict them)
 
@@ -311,9 +319,9 @@ and the cap for types without a slot limit. Each is a named constant in its feat
 
 ## 7. Known gaps (deferred)
 
-* The real config bundle has not been read on a device from the installed `base.apk` (the real-game test reads it on
-  the computer from `CNR_XAPK`; the xapk's base split holds the bundle, stored). The start-up `config tables:` line
-  will show it. Only the armor types have a build-time fallback; with an empty config the ownership seed, emotes
+* Reading the real config bundle from the installed `base.apk` is not yet confirmed from a device log: STATUS records
+  the embONL1 / embONL1b feature answers, not the start-up `config tables:` line, which will show it (the real-game
+  test reads the bundle on the computer from `CNR_XAPK`; the xapk's base split holds it, stored). Only the armor types have a build-time fallback; with an empty config the ownership seed, emotes
   (`chat_phiz`), the battle-pass task list, tasks / achievements and coupon groups still fall back to empty.
 * Theme chests, the FestivalGacha full pool and handbook level rewards need an emulator pass over the client's
   constructors.

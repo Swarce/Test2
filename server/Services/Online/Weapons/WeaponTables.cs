@@ -23,6 +23,18 @@ public static class WeaponTables
         [4522, 4172, 1944, 1634, 1623, 1652, 233, 413, 313, 303, 232, 412, 312, 302],
     ];
 
+    /// <summary>Add <paramref name="n"/> to the relation value of <paramref name="weapon"/> (the client's
+    /// AddSystemWeaponRelationValue / SetSystemWeaponRelationValue): only weapons that have relations, clamped at their
+    /// highest threshold. Returns the new total, or null when the weapon has no relations (nothing stored).</summary>
+    public static uint? AddRelation(OnlineState o, GameConfig cfg, uint weapon, uint n)
+    {
+        if (!cfg.SystemWeapons.TryGetValue(weapon, out var row) || row.MaxRelationValue == 0) return null;
+        var rel = o.Weapons.Relations.GetValueOrDefault(weapon) ?? new WeaponRelation();
+        rel.Value = (uint)Math.Min((ulong)rel.Value + n, row.MaxRelationValue);
+        o.Weapons.Relations[weapon] = rel;
+        return rel.Value;
+    }
+
     /// <summary>The pool of skin chest <paramref name="chest"/> (0..3): runtime ChestOnly#(chest+1) rows, else the client list.</summary>
     public static IReadOnlyList<uint> SkinChestPool(GameConfig cfg, uint chest)
     {

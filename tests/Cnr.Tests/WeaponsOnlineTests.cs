@@ -137,7 +137,7 @@ public sealed class WeaponsOnlineTests
         var k = new OnlineKit();
         Cards(k);
         var p = Assert.Single(k.Method(AvatarDef.Req.ExchangeWeaponInlayDebrisForCards).Pushes);
-        Assert.Equal((ExchangeInlayDebrisMethod.ReplyAlias, "ffffffff" + "00000000" + "00000000"), (p.Alias, OnlineKit.Args(p)));
+        Assert.Equal((AvatarDef.Method_onReqExchangeWeaponInlayDebrisForCards, "ffffffff" + "00000000" + "00000000"), (p.Alias, OnlineKit.Args(p)));
         k.Edit(a => a.Online.Props.WeaponInlayDebris = 60);
         p = Assert.Single(k.Method(AvatarDef.Req.ExchangeWeaponInlayDebrisForCards).Pushes);
         Assert.Equal("c8000000" + "0a000000" + "32000000", OnlineKit.Args(p));           // card 10, cost 50
@@ -145,7 +145,7 @@ public sealed class WeaponsOnlineTests
         Assert.Equal(1u, k.Acc.Online.Props.WeaponInlayCards[10]);
 
         p = Assert.Single(k.Method(AvatarDef.Req.SlotWeaponInlayCardOrDebris, w => { w.I32(3); w.U32(2); w.U8(0); }).Pushes);
-        Assert.Equal(SlotInlayCardMethod.ReplyAlias, p.Alias);
+        Assert.Equal(AvatarDef.Method_onReqSlotWeaponInlayCardOrDebris, p.Alias);
         string list = Hex(RewardList.Encode([new Reward(30, 1, 10), new Reward(30, 1, 10)]));
         Assert.Equal("c8000000" + "03000000" + "02000000" + "00" + (list.Length / 2).ToString("x2") + "000000" + list, OnlineKit.Args(p));
         Assert.Equal(3u, k.Acc.Online.Props.WeaponInlayCards[10]);
