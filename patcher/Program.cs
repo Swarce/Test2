@@ -14,7 +14,8 @@ public static class Program
                                  base.apk + split_config.arm64_v8a.apk (from adb pull), or the APK files.
           --ff-late <path>       the fast-follow asset pack copied from your phone
                                  (Android/data/... or files/assetpacks/ff_late/...), as a folder or a zip.
-          --skip-asset-packs     do not merge the asset pack (the game keeps downloading it from Play).
+          --skip-asset-packs     do not merge the asset pack (its content stays missing: a re-signed app
+                                 cannot get it from Google Play).
           --server <url>         address the game is pointed at (default http://127.0.0.1:15030).
           --out <dir>            output folder (default ./deliver).
           --key-dir <dir>        signing key folder (default ~/.config/CNR or $CNR_SIGNING_DIR).

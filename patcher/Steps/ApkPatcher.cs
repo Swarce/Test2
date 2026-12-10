@@ -41,7 +41,8 @@ public sealed class ApkPatcher(PatchOptions options, Action<string> log)
     }
 
     private readonly StringBuilder report = new();
-    private bool packConfigRewritten;
+    /// <summary>Bundles the base's pack config listed that must be inside the output (none with --skip-asset-packs).</summary>
+    private List<string> packBundles = [];
     private NavAssets.Output? nav;
 
     private void Note(string line)
@@ -170,7 +171,7 @@ public sealed class ApkPatcher(PatchOptions options, Action<string> log)
             Note($"unity_app_guid: {oldGuid} -> {newGuid} (forces Unity to re-extract the patched metadata)");
         }
 
-        // Fast-follow asset packs.
+        // Fast-follow asset packs: their bundles go into the APK, then Play Asset Delivery is turned off (PadOff).
         var additions = new List<PackBundle>();
         var packEntry = reader.Find(FastFollowMerger.PackConfigPath);
         if (packEntry is null) Note("asset packs: no pack config in this APK; nothing to merge");
@@ -178,20 +179,28 @@ public sealed class ApkPatcher(PatchOptions options, Action<string> log)
         {
             var packs = FastFollowMerger.ReadConfig(reader.ReadAll(packEntry));
             var wanted = packs.Where(p => p.Bundles.Count > 0).ToList();
+            var listed = wanted.SelectMany(p => p.Bundles).Distinct(StringComparer.Ordinal).ToList();
+            var inApk = listed.Count(b => reader.Find(FastFollowMerger.BundleDir + b + ".bundle") is not null);
             if (wanted.Count == 0) Note("asset packs: pack config lists no bundles; nothing to merge");
+            else if (inApk == listed.Count)
+            {
+                Note($"asset packs: all {listed.Count} bundles of {string.Join(", ", wanted.Select(p => p.PackName))} are already inside the APK; nothing to merge" +
+                     (options.FastFollowSource is null ? "" : " (--ff-late not needed)"));
+                packBundles = listed;
+            }
             else if (options.SkipAssetPacks || options.FastFollowSource is null)
             {
                 if (!options.SkipAssetPacks)
                     throw new PatchFailedException(
                         $"asset packs: the game expects pack(s) {string.Join(", ", wanted.Select(p => p.PackName))} " +
-                        $"({wanted.Sum(p => p.Bundles.Count)} bundles) that are not inside the APK. Copy them from your phone and pass " +
-                        "--ff-late <folder or zip> (see docs/PLAYER-SETUP.md), or pass --skip-asset-packs to leave them as Play downloads.");
-                Note("asset packs: SKIPPED on request; the game will still try to download them from Google Play");
+                        $"({listed.Count} bundles) that are not inside the APK. Copy them from your phone and pass " +
+                        "--ff-late <folder or zip> (see docs/PLAYER-SETUP.md), or pass --skip-asset-packs to patch without them.");
+                Note($"asset packs: SKIPPED on request; the {listed.Count - inApk} bundles not inside the APK stay missing " +
+                     "(a sideloaded app cannot get them from Google Play), so the content that needs them is expected not to load");
             }
             else
             {
                 var found = FastFollowMerger.FindBundles(options.FastFollowSource);
-                var keep = new List<FastFollowMerger.PackEntry>();
                 foreach (var p in packs)
                 {
                     var missing = p.Bundles.Where(b => !found.ContainsKey(b)).ToList();
@@ -206,17 +215,31 @@ public sealed class ApkPatcher(PatchOptions options, Action<string> log)
                             throw new PatchFailedException($"asset packs: {b}.bundle is already inside the APK; is this APK already patched?");
                         additions.Add(found[b]);
                     }
-                    keep.Add(p with { DeliveryType = FastFollowMerger.DeliveryInstallTime });
-                    var was = p.DeliveryType == FastFollowMerger.DeliveryFastFollow ? "FastFollow" : $"type {p.DeliveryType}";
-                    Note($"asset packs: merging '{p.PackName}' ({p.Bundles.Count} bundles) into {FastFollowMerger.BundleDir}, " +
-                         $"delivery {was} -> InstallTime");
+                    Note($"asset packs: merging '{p.PackName}' ({p.Bundles.Count} bundles) into {FastFollowMerger.BundleDir}");
                 }
                 var extra = found.Keys.Except(packs.SelectMany(p => p.Bundles)).ToList();
                 if (extra.Count > 0) Note($"asset packs: ignoring {extra.Count} bundle(s) not listed in the pack config: {FastFollowMerger.Describe(extra)}");
-                replacements[FastFollowMerger.PackConfigPath] = FastFollowMerger.WriteConfig(keep);
-                packConfigRewritten = true;
+                packBundles = listed;
             }
         }
+
+        // Play Asset Delivery off (research/05 "PAD off"): every ff_late bundle then loads from its plain Addressables
+        // location inside the APK. Always applied, with or without the pack merge and the nav step.
+        if (packEntry is not null && !reader.ReadAll(packEntry).AsSpan().SequenceEqual(PadOff.EmptyPackConfig))
+        {
+            replacements[FastFollowMerger.PackConfigPath] = PadOff.EmptyPackConfig.ToArray();
+            Note($"pad: {FastFollowMerger.PackConfigPath} emptied ({{\"Entries\":[]}})");
+        }
+        if (reader.Find(PadOff.SettingsPath) is { } settingsEntry)
+        {
+            var settings = PadOff.StripSettings(reader.ReadAll(settingsEntry), out var removed);
+            if (removed > 0)
+            {
+                replacements[PadOff.SettingsPath] = settings;
+                Note($"pad: removed {removed} {PadOff.PadMarker} entry from {PadOff.SettingsPath} {PadOff.ExtraInitProperty}");
+            }
+        }
+        Note("pad: Play Asset Delivery runtime off; pack bundles load from the APK (expected; to be confirmed on a device)");
 
         // Bot navigation assets for every system map (all or nothing).
         if (options.NavAssets)
@@ -283,15 +306,14 @@ public sealed class ApkPatcher(PatchOptions options, Action<string> log)
             if (r.Find(AppGuidPath) is { } g && Encoding.ASCII.GetString(r.ReadAll(g)) != AppGuidFor(meta))
                 throw new PatchFailedException("verify: unity_app_guid does not match the patched metadata");
             if (nav is not null) NavAssets.Verify(r, nav);
-            if (packConfigRewritten && r.Find(FastFollowMerger.PackConfigPath) is { } pc)
-            {
-                var packs = FastFollowMerger.ReadConfig(r.ReadAll(pc));
-                var notLocal = packs.Where(p => p.DeliveryType != FastFollowMerger.DeliveryInstallTime).ToList();
-                if (notLocal.Count != 0)
-                    throw new PatchFailedException(
-                        $"verify: pack config still has non-InstallTime packs ({string.Join(", ", notLocal.Select(p => $"{p.PackName}=type {p.DeliveryType}"))}); " +
-                        "the game would try to download them from Play");
-            }
+            // PAD must be off in every patched base, whatever the other steps did (the nav catalog append included)
+            var pad = PadOff.Problems(r);
+            if (pad.Count > 0)
+                throw new PatchFailedException("verify: Play Asset Delivery is still on (" + string.Join("; ", pad) + "); " +
+                                               "pack bundles would resolve to files/pad_pack_not_ready/ and never load");
+            var absent = packBundles.Where(b => r.Find(FastFollowMerger.BundleDir + b + ".bundle") is null).ToList();
+            if (absent.Count > 0)
+                throw new PatchFailedException($"verify: {absent.Count} pack bundle(s) are not inside the APK: {FastFollowMerger.Describe(absent)}");
         }
         Note($"verified {apk.Name}: {r.Entries.Count} entries, all CRCs match");
     }

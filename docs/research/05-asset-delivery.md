@@ -14,7 +14,8 @@
 
 ## How the patch works
 
-The 53 bundles are added to the APK at `assets/aa/Android/<name>.bundle`, stored (uncompressed, aligned)
+**Superseded on 2026-12-10: the patcher now turns PAD off; see "PAD off in every patched base" at the end.** The
+original approach, kept for the record: the 53 bundles are added to the APK at `assets/aa/Android/<name>.bundle`, stored (uncompressed, aligned)
 like the bundles already there. `CustomAssetPacksData.json` keeps the `ff_late` entry and all 53 bundle
 names, but its `DeliveryType` is changed from `2` (FastFollow) to `1` (InstallTime). The runtime then treats
 the bundles as shipped inside the app and loads them locally, instead of asking Play for the pack.
@@ -190,3 +191,23 @@ Plan (all buildable from the APKs we hold + the player's `CNR_FF_LATE`):
 3. Install base+config with `install-multiple`; place the pack APK in
    `/sdcard/Android/data/com.joydo.minestrikenew/files/local_testing/`.
 Still device-unverified: Play Core honouring local-testing here, and the exact pack-APK layout it accepts.
+
+## PAD off in every patched base (2026-12-10)
+
+Device log 10_12-07-56 (embONL1): firing range, workshop and custom mode hung at loading. The embNAV1 base had been
+built from the base that keeps the Play-Asset-Delivery runtime on (`CustomAssetPacksData.json` lists `ff_late` as
+InstallTime, `settings.json` `m_ExtraInitializationData` holds `PlayAssetDeliveryInitialization`), so every ff_late
+bundle (gameplays_weapontest, scene_ugc, homeland assets, lobby UI textures) resolved to
+`files/pad_pack_not_ready/<name>.bundle` and never loaded, although the bundles were inside the APK. The base the
+player ran before empties both (`{"Entries":[]}` and `[]`; otherwise byte-identical, catalog unchanged); with the
+PAD init gone the transform is not mounted and each ff_late bundle takes its plain catalog location
+`{RuntimePath}/Android/<name>.bundle` inside the APK.
+
+The patcher (`patcher/Steps/PadOff.cs`, called from `ApkPatcher.PatchBase`) now does this on every base it
+produces, with or without `--ff-late`, `--skip-asset-packs` and the nav step: the pack config becomes
+`{"Entries":[]}`, and only the PAD entries of `m_ExtraInitializationData` are removed (every other byte of
+`settings.json` is kept). A base that already holds every listed pack bundle needs no `--ff-late`. The verify step
+re-reads the output and fails the build if either file still turns PAD on, or if a listed pack bundle is not inside
+the APK. The nav step only appends `AssetBundleProvider`/`BundledAssetProvider` entries to `catalog.json` and never
+touches either file, and the PAD check runs after the nav verify. The 2026-12-05 failure of the empty list came
+from emptying it while the PAD init was still on. Expected; to be confirmed on a device.

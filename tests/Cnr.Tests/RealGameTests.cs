@@ -38,7 +38,7 @@ public class RealGameTests
         var inputs = ApkSet.Resolve([xapk], work);
         using var orig = ZipReader.Open(inputs.Single(i => i.IsBase).Path);
         using var patched = ZipReader.Open(outputs.Single(p => p.Contains("-base")));
-        var changed = new HashSet<string> { MetadataPatcher.MetadataPath, ApkPatcher.AppGuidPath, FastFollowMerger.PackConfigPath, Cnr.NavGen.GameAssets.CatalogJson };
+        var changed = new HashSet<string> { MetadataPatcher.MetadataPath, ApkPatcher.AppGuidPath, FastFollowMerger.PackConfigPath, PadOff.SettingsPath, Cnr.NavGen.GameAssets.CatalogJson };
         foreach (var e in orig.Entries.Where(e => !ApkSet.IsSignatureFile(e.Name) && !changed.Contains(e.Name)))
         {
             var p = patched.Find(e.Name);
@@ -47,6 +47,8 @@ public class RealGameTests
             Assert.Equal(e.Method, p.Method);
             Assert.Equal(e.CompressedSize, p.CompressedSize);
         }
+        Assert.Empty(PadOff.Problems(patched)); // Play Asset Delivery off together with the nav assets
+        Assert.Equal("{\"Entries\":[]}", System.Text.Encoding.UTF8.GetString(patched.ReadAll(patched.Find(FastFollowMerger.PackConfigPath)!)));
         // the generated nav bundle (stored) is the one addition besides the asset pack's bundles
         var navBundle = Assert.Single(patched.Entries, e => e.Name.StartsWith("assets/aa/Android/cnrnav_assets_all_", StringComparison.Ordinal));
         Assert.Equal((ushort)ZipMethod.Stored, navBundle.Method);

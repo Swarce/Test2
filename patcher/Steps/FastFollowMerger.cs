@@ -11,23 +11,18 @@ public sealed record PackBundle(string Name, string Origin, Func<byte[]> Load);
 
 /// <summary>
 /// Moves the fast-follow asset pack ("ff_late") into the APK. Addressables looks for every bundle at
-/// <c>{RuntimePath}/Android/&lt;name&gt;.bundle</c>; <c>assets/CustomAssetPacksData.json</c> tells the runtime
-/// which bundles belong to a Play pack and how it is delivered. We keep the entry and all its bundle names but
-/// relabel the pack InstallTime, so the runtime resolves the bundles from inside the APK and never asks Play.
-/// Emptying the list instead (an earlier attempt) made the runtime treat the bundles as absent and request the
-/// pack from Play, which answers -15 off-store (device log 2026-12-05). Expected; to be confirmed on a device.
+/// <c>{RuntimePath}/Android/&lt;name&gt;.bundle</c>; the bundles are added there, stored, like the bundles already in the
+/// APK. <c>assets/CustomAssetPacksData.json</c> is then emptied and the PAD init removed from settings.json
+/// (<see cref="PadOff"/>), so the Play-Asset-Delivery runtime is not mounted and the bundles load from the APK.
+/// History (research/05): emptying only the pack list with the PAD init still on made the runtime request the pack from
+/// Play (-15 off-store, 2026-12-05); relabelling the pack InstallTime with the PAD init on resolved the bundles to
+/// <c>files/pad_pack_not_ready/...</c> (device log 10_12-07-56). Expected; to be confirmed on a device.
 /// </summary>
 public static class FastFollowMerger
 {
     public const string PackConfigPath = "assets/CustomAssetPacksData.json";
     public const string BundleDir = "assets/aa/Android/";
     public static readonly byte[] UnityFsMagic = "UnityFS\0"u8.ToArray();
-
-    // AddressablesPlayAssetDelivery.DeliveryType. The game ships ff_late as FastFollow (Play delivers it
-    // after install); once the bundles are inside the APK we relabel the pack InstallTime so the runtime
-    // treats them as already present and never calls Play (which answers -15 off-store). See research/05.
-    public const int DeliveryInstallTime = 1;
-    public const int DeliveryFastFollow = 2;
 
     public sealed record PackEntry(string PackName, int DeliveryType, IReadOnlyList<string> Bundles);
 
@@ -56,7 +51,7 @@ public static class FastFollowMerger
         return list;
     }
 
-    /// <summary>Writes the config with only the packs in <paramref name="keep"/>.</summary>
+    /// <summary>Writes a pack config listing <paramref name="keep"/> (tests build synthetic configs with it).</summary>
     public static byte[] WriteConfig(IEnumerable<PackEntry> keep)
     {
         using var ms = new MemoryStream();

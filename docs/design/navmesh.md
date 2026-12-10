@@ -100,6 +100,11 @@ exactly their existing keys.
 - writes `assets/cnr/nav_ready.txt` (Stored) for the loader: the maps whose four keys resolve in the patched catalog,
   the bundle entry and size, and the CRC-32 of the patched catalog (see "Loader"); verified on the output like the
   bundle.
+- Play Asset Delivery stays off in the same base (research/05 "PAD off in every patched base"): the catalog append
+  adds only plain `AssetBundleProvider`/`BundledAssetProvider` locations and leaves `CustomAssetPacksData.json` and
+  `settings.json` alone; `PadOff` empties both PAD switches and the verify step fails the build if either is still on.
+  The embNAV1 base had nav assets on a PAD-on base and its ff_late content (firing range, workshop, custom mode) hung
+  at loading (device log 10_12-07-56).
 
 Options: `--no-nav` (skip), `--nav-pools` (let bot matches pick random maps from the per-mode pools; off by default,
 see "Loader"), `--nav-regen-stock` (also replace the stock maps' assets; off until device test i-b), `--nav-maps a,b`

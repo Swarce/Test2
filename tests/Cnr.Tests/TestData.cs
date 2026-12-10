@@ -105,6 +105,12 @@ public static class TestData
 
     public const string GameMetadataPath = "assets/bin/Data/Managed/Metadata/global-metadata.dat";
 
+    /// <summary>A synthetic Addressables settings.json with the Play-Asset-Delivery init entry on (shape only).</summary>
+    public const string FakeSettingsJson =
+        "{\"m_buildTarget\":\"Android\",\"m_LogResourceManagerExceptions\":true,\"m_ExtraInitializationData\":[{\"m_Id\":\"PlayAssetDeliveryInitialization\"," +
+        "\"m_ObjectType\":{\"m_AssemblyName\":\"Example.Runtime\",\"m_ClassName\":\"AddressablesPlayAssetDelivery.PlayAssetDeliveryInitialization\"}," +
+        "\"m_Data\":\"{\\\"m_LogWarnings\\\":true}\"}],\"m_DisableCatalogUpdateOnStart\":false,\"m_AddressablesVersion\":\"0.0.0\"}";
+
     /// <summary>A fake base APK and arm64 split shaped like the real game's.</summary>
     public static (string Base, string Split) FakeGame(string dir, IReadOnlyList<string> bundles)
     {
@@ -119,6 +125,7 @@ public static class TestData
             (GameMetadataPath, meta, ZipMethod.Deflated),
             ("assets/bin/Data/unity_app_guid", "9fff7175-2448-48ad-a792-ca795649478e"u8.ToArray(), ZipMethod.Stored),
             ("assets/CustomAssetPacksData.json", Encoding.UTF8.GetBytes(config), ZipMethod.Stored),
+            ("assets/aa/settings.json", Encoding.UTF8.GetBytes(FakeSettingsJson), ZipMethod.Deflated),
             ("assets/aa/Android/in_apk_assets_all_0.bundle", Bundle("in-apk"), ZipMethod.Stored),
             ("classes.dex", new byte[999], ZipMethod.Deflated),
             ("META-INF/BNDLTOOL.SF", "sf"u8.ToArray(), ZipMethod.Deflated),

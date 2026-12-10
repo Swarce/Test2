@@ -39,11 +39,9 @@ public class PatcherEndToEndTests
         Assert.Equal((ushort)ZipMethod.Deflated, r.Find(TestData.GameMetadataPath)!.Method);
         for (var i = 1; i <= 3; i++) Assert.Equal("http://127.0.0.1:15030", MetadataPatcher.ReadLiteral(meta, i));
 
-        var packs = FastFollowMerger.ReadConfig(r.ReadAll(r.Find(FastFollowMerger.PackConfigPath)!));
-        var pack = Assert.Single(packs);
-        Assert.Equal("ff_late", pack.PackName);
-        Assert.Equal(FastFollowMerger.DeliveryInstallTime, pack.DeliveryType);
-        Assert.Equal(Bundles.OrderBy(b => b), pack.Bundles.OrderBy(b => b));
+        // Play Asset Delivery off: empty pack config, no PAD init in settings.json; the bundles are inside the APK
+        Assert.Equal("{\"Entries\":[]}", Encoding.UTF8.GetString(r.ReadAll(r.Find(FastFollowMerger.PackConfigPath)!)));
+        Assert.Empty(PadOff.Problems(r));
         foreach (var b in Bundles)
         {
             var e = r.Find($"assets/aa/Android/{b}.bundle")!;
