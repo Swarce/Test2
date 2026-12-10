@@ -15,8 +15,24 @@ public static class UgcRules
     public const uint Weapon = 1, Skin = 2, Map = 3, WeaponModel = 4, UserIcon = 5, GuildIcon = 6, Armor = 7, Suit = 8,
         MapPrefab = 9, WeaponPrefab = 10, ArmorModel = 11, Sticker = 12;
 
-    /// <summary>The enum names the S3 paths carry ("UserFile_Weapon" ...), index = type.</summary>
+    /// <summary>
+    /// The type segment of every S3 path the client builds, index = type: the C# enum field name
+    /// (<c>UserFileWeapon</c> ...). GetUserFilePath 0x3E038F8, GetShowFilePath 0x3E03B70, GetShareFilePath 0x3E03CA0
+    /// and GetShadowFilePath 0x3E03E10 all box the UserFileType and call System.Enum::ToString(), which returns the field
+    /// name from global-metadata (skeleton Riovox.Protocol/.../Enum/UserFileType.cs), not the protobuf OriginalName.
+    /// Every name the server emits uses this form.
+    /// </summary>
     public static readonly string[] TypeNames =
+    [
+        "UserFileUnknown", "UserFileWeapon", "UserFileSkin", "UserFileMap", "UserFileWeaponModel", "UserFileUserIcon",
+        "UserFileGuildIcon", "UserFileArmor", "UserFileSuit", "UserFileMapPrefab", "UserFileWeaponPrefab",
+        "UserFileArmorModel", "UserFileSticker",
+    ];
+
+    /// <summary>The protobuf OriginalName of each type (<c>UserFile_Weapon</c> ...), index = type. The client never puts
+    /// these in a URL; <see cref="TypeOf"/> still accepts them defensively (older notes and builds of this server used
+    /// them).</summary>
+    public static readonly string[] ProtoTypeNames =
     [
         "UserFile_Unknown", "UserFile_Weapon", "UserFile_Skin", "UserFile_Map", "UserFile_WeaponModel", "UserFile_UserIcon",
         "UserFile_GuildIcon", "UserFile_Armor", "UserFile_Suit", "UserFile_MapPrefab", "UserFile_WeaponPrefab",
@@ -25,9 +41,12 @@ public static class UgcRules
 
     public static bool IsValidType(uint type) => type is >= 1 and <= 12;
 
+    /// <summary>The type an S3 path segment names: the client's enum name (<see cref="TypeNames"/>) or, defensively, the
+    /// proto OriginalName (<see cref="ProtoTypeNames"/>); exact, case-sensitive. Null for Unknown (0) and anything else.</summary>
     public static uint? TypeOf(string name)
     {
         int i = Array.IndexOf(TypeNames, name);
+        if (i < 1) i = Array.IndexOf(ProtoTypeNames, name);
         return i >= 1 ? (uint)i : null;
     }
 

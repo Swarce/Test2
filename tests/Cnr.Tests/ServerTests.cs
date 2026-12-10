@@ -165,7 +165,7 @@ public class GameServerTests
             Assert.StartsWith($"http://127.0.0.1:{port}", ClientBase(key, servers[key]));
         Assert.Equal($"http://127.0.0.1:{port}/palette/summary/10000001",
             string.Format("{0}/{{0}}/summary/{1}", ClientBase("STORAGE", servers["STORAGE"]), 10000001UL).Replace("{0}", "palette"));
-        Assert.Equal($"http://127.0.0.1:{port}/User//1/UserFile_Weapon/3", ClientBase("S3", servers["S3"]) + "User//1/UserFile_Weapon/3");
+        Assert.Equal($"http://127.0.0.1:{port}/User//1/UserFileWeapon/3", ClientBase("S3", servers["S3"]) + "User//1/UserFileWeapon/3");
         // Port-appending consumers must not see host:port (that would give "127.0.0.1:15030:15030").
         foreach (var key in new[] { "FRONTEND", "GATEWAY", "UGC", "PAY", "MSG", "PUSH", "RESOURCE" })
             Assert.DoesNotContain(":", servers[key].String(2));

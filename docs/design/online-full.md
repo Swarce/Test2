@@ -260,7 +260,10 @@ snapshots, own rows on the ranks, suits, follows and rewards; election and revie
 election" / "not a checker". `bytes-storage/*` answers the palette and the homeland layout (a success always carries
 its detail). The S3 and STORAGE GET routes serve those blobs (404 when absent, never 500). AvatarData 8 carries nextId
 and the per-type property maps; the custom-weapon KBE methods 66/67/68/70 mirror the property the client now holds.
-Custom user icons use negative icon ids, served at `Show/UserFile_UserIcon/<avatarId>` with their MD5 in AvatarInfo.
+Custom user icons use negative icon ids, served at `Show/UserFileUserIcon/<avatarId>` with their MD5 in AvatarInfo.
+The type segment of every S3 path is the client's C# enum name (`UserFileWeapon` .. `UserFileSticker`): its path
+builders call `Enum.ToString()`, not the proto OriginalName `UserFile_Weapon`, which the router still accepts
+defensively. Expected; to be confirmed on a device.
 MD5 (of the gunzipped content) and SHA-1 are managed code, because the OpenSSL shim is absent in the game process. The
 per-account secret (prop 14) lets the client's download path run. The editors themselves still need the `ff_late`
 pack fix (loader track).

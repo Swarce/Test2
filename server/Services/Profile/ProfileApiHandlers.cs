@@ -75,7 +75,7 @@ public sealed class ProfileApiHandlers
     /// <see cref="PushTimeout"/>), the next login carries the icon. A negative iconId selects the player's custom icon
     /// (UGC file type 5, index -iconId; the client's CheckAndUnloadInvalidCustomItems does the same lookup): it must
     /// exist, else {isSuccess=false, errorCode=FileNotExists(2)} and nothing changes. Its image is then served at
-    /// <c>Show/UserFile_UserIcon/&lt;avatarId&gt;</c> and AvatarInfo.iconMD5 carries the MD5 of those bytes (design §2.9;
+    /// <c>Show/UserFileUserIcon/&lt;avatarId&gt;</c> and AvatarInfo.iconMD5 carries the MD5 of those bytes (design §2.9;
     /// expected, to be confirmed on a device).
     /// </summary>
     public ApiResult SetUserIcon(ApiCall c)
@@ -146,7 +146,7 @@ public sealed class ProfileApiHandlers
                 if (iconId < 0)
                 {
                     // A custom guild icon (UGC file type 6, index -iconId): its stored bytes are served at
-                    // Show/UserFile_GuildIcon/<guildId>, and GuildData.iconMd5 is their MD5.
+                    // Show/UserFileGuildIcon/<guildId>, and GuildData.iconMd5 is their MD5.
                     var file = Online.Ugc.UgcRules.Find(x.Online.Ugc, Online.Ugc.UgcRules.GuildIcon, (uint)-(long)iconId);
                     if (file == null) { missing = true; return false; }
                     g.Icon = file.RawMd5;

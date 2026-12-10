@@ -10,15 +10,20 @@ namespace Cnr.Services.Online.Ugc;
 /// downloads from the S3 and STORAGE hosts, which the router points at this server; the query (<c>?timestamp=</c>) is
 /// already stripped by the HTTP layer. Routes:
 /// <list type="bullet">
-/// <item><c>/User/{secret}/{avatarId}/{UserFile_X}/{index}</c>: the file content as uploaded (the secret, KBE prop 14,
+/// <item><c>/User/{secret}/{avatarId}/{Type}/{index}</c>: the file content as uploaded (the secret, KBE prop 14,
 /// may be empty and is ignored);</item>
-/// <item><c>/Share/Data|Preview/{UserFile_X}/{shareId}</c> and <c>/Shadow/Data/{UserFile_X}/{shadowId}</c>: the
+/// <item><c>/Share/Data|Preview/{Type}/{shareId}</c> and <c>/Shadow/Data/{Type}/{shadowId}</c>: the
 /// snapshots (the owner is the id's avatar part, <see cref="UgcRules.ShareId"/>);</item>
-/// <item><c>/Show/UserFile_UserIcon/{avatarId}</c> and <c>/Show/UserFile_GuildIcon/{guildId}</c>: the custom icon the
+/// <item><c>/Show/UserFileUserIcon/{avatarId}</c> and <c>/Show/UserFileGuildIcon/{guildId}</c>: the custom icon the
 /// avatar / guild uses (negative icon id), whose MD5 is AvatarInfo.iconMD5 / GuildData.iconMd5;</item>
 /// <item>STORAGE: <c>/{key}/summary/{avatarId}</c> (ContentSummary), <c>/{key}/content/{key}_{hash}</c>,
 /// <c>/summary/{avatarId}</c> (Summary) and <c>/content/{avatarId}/{file}</c>.</item>
 /// </list>
+/// <c>{Type}</c> is what the client's UgcService path builders write: <c>UserFileType.ToString()</c>, the C# enum name
+/// (<c>UserFileWeapon</c> .. <c>UserFileSticker</c>, <see cref="UgcRules.TypeNames"/>), from the formats
+/// <c>User/{0}/{1}/{2}/{3}</c> (secret, avatarId, type, index), <c>Share/{0}/{1}/{2}</c> and <c>Shadow/{0}/{1}/{2}</c>
+/// (Data|Preview, type, id) and <c>Show/{0}/{1}</c> (type, id; PrepareUserIconCache passes 5, PrepareGuildIconCache 6).
+/// The proto OriginalName (<c>UserFile_Weapon</c>) is accepted too, defensively; any other type segment is 404.
 /// Anything absent is 404, which the client reads as "nothing remote" (ParseDownloadResult: 403/404 -&gt; ok, no data);
 /// an exception is logged and also answered 404, never 500 (a STORAGE error sends the client back to the sign-in
 /// screen). <see cref="TryHandle"/> returns null for paths that are not UGC routes (the caller falls back).
@@ -29,7 +34,7 @@ public sealed class UgcGetRouter(AccountStore store, UgcStore blobs)
     public HttpResponse? TryHandle(HttpRequest req)
     {
         if (req.Method != "GET") return null;
-        var s = req.Path.Split('/');                        // keeps empty segments: "/User//1/UserFile_Weapon/3"
+        var s = req.Path.Split('/');                        // keeps empty segments: "/User//1/UserFileWeapon/3"
         if (s.Length < 3 || s[0].Length != 0) return null;
         try
         {
@@ -60,12 +65,14 @@ public sealed class UgcGetRouter(AccountStore store, UgcStore blobs)
             }
             case "Share" when s.Length == 5 && s[2] is "Data" or "Preview":
             {
+                if (UgcRules.TypeOf(s[3]) is null) return (null, $"unknown type segment '{s[3]}'");
                 if (!ulong.TryParse(s[4], out var id)) return (null, "malformed share id");
                 ulong owner = id / 100_000;
                 return (blobs.Read(s[2] == "Data" ? UgcStore.SharePath(owner, id) : UgcStore.PreviewPath(owner, id)), $"share {s[2]} {id}");
             }
             case "Shadow" when s.Length == 5 && s[2] is "Data" or "Preview":
             {
+                if (UgcRules.TypeOf(s[3]) is null) return (null, $"unknown type segment '{s[3]}'");
                 if (!ulong.TryParse(s[4], out var id)) return (null, "malformed shadow id");
                 if (s[2] == "Preview") return (null, "no shadow previews offline");
                 return (blobs.Read(UgcStore.ShadowPath(id / 100_000, id)), $"shadow {id}");
@@ -115,12 +122,13 @@ public sealed class UgcGetRouter(AccountStore store, UgcStore blobs)
     private (byte[]? Body, string What) Show(string typeName, string idText)
     {
         if (!ulong.TryParse(idText, out var id)) return (null, "malformed show id");
-        if (typeName == UgcRules.TypeNames[UgcRules.UserIcon])
+        var type = UgcRules.TypeOf(typeName);
+        if (type == UgcRules.UserIcon)
         {
             if (Owner(id) is not { } a || a.IconId >= 0) return (null, $"avatar {id} has no custom icon");
             return (blobs.Read(UgcStore.FilePath(a.AvatarId, UgcRules.UserIcon, (uint)-(long)a.IconId)), $"user icon of {id}");
         }
-        if (typeName == UgcRules.TypeNames[UgcRules.GuildIcon])
+        if (type == UgcRules.GuildIcon)
         {
             var a = id > GuildRules.OwnBase && id < GuildRules.NpcBase ? Owner(id - GuildRules.OwnBase) : null;
             a ??= store.ForApi("");                         // a joined NPC guild keeps its NPC id

@@ -40,7 +40,7 @@ public static class ProfileApiCodec
         w.OptInt32(3, AvatarDef.Int32Default("level"));
         w.OptInt32(4, a.IconId);
         // iconMD5 (5): only for a custom icon (negative iconId), the MD5-hex of the bytes served at
-        // Show/UserFile_UserIcon/<avatarId>; PrepareUserIconCache keeps its cached image while the hashes match.
+        // Show/UserFileUserIcon/<avatarId>; PrepareUserIconCache keeps its cached image while the hashes match.
         if (a.IconId < 0) w.OptString(5, a.Online.Ugc.UserIconMd5);
         w.OptString(6, a.Introduction);
         w.OptInt32(10, a.IconFrameId);

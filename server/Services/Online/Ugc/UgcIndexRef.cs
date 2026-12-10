@@ -16,7 +16,7 @@ public sealed class UgcIndexRef
     public uint RewardScore { get; set; }
     public bool CustomUserIcon { get; set; }
     /// <summary>AvatarInfo.iconMD5 while the player's icon is a custom one (iconId &lt; 0): the MD5-hex of the bytes served
-    /// at <c>Show/UserFile_UserIcon/&lt;avatarId&gt;</c>. "" otherwise.</summary>
+    /// at <c>Show/UserFileUserIcon/&lt;avatarId&gt;</c>. "" otherwise.</summary>
     public string UserIconMd5 { get; set; } = "";
     public List<UgcFile> Files { get; set; } = [];
     public List<UgcShare> Shares { get; set; } = [];

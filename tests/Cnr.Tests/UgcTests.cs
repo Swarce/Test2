@@ -148,12 +148,12 @@ public sealed class UgcTests
         Assert.Equal((ulong)OnlineKit.T0, file.V(5));
         Assert.Equal((ulong)content.Length, file.V(16));
         Assert.Contains(f.Items, c => c.Field == 3);                      // property always present
-        // The content is on disk exactly as uploaded and served at User/{secret}/{avatarId}/UserFile_Skin/1.
-        var got = e.Http($"/User/{AccountRng.Secret(e.Me)}/{e.Me}/UserFile_Skin/1");
+        // The content is on disk exactly as uploaded and served at User/{secret}/{avatarId}/UserFileSkin/1.
+        var got = e.Http($"/User/{AccountRng.Secret(e.Me)}/{e.Me}/UserFileSkin/1");
         Assert.Equal(200, got!.Status);
         Assert.Equal(content, got.Body);
-        Assert.Equal(content, e.Http($"/User//{e.Me}/UserFile_Skin/1")!.Body);   // an empty secret too
-        Assert.Equal(404, e.Http($"/User//{e.Me}/UserFile_Skin/2")!.Status);
+        Assert.Equal(content, e.Http($"/User//{e.Me}/UserFileSkin/1")!.Body);   // an empty secret too
+        Assert.Equal(404, e.Http($"/User//{e.Me}/UserFileSkin/2")!.Status);
     }
 
     [Fact]
@@ -247,7 +247,7 @@ public sealed class UgcTests
         Assert.Equal((ulong)OnlineKit.T0 + 60, r.V(3));
         Assert.Equal((ulong)v2.Length, r.V(4));
         Assert.Equal(0, e.Acc.Online.Ugc.Files[0].CheckStatus);
-        Assert.Equal(v2, e.Http($"/User//{e.Me}/UserFile_Map/{i}")!.Body);
+        Assert.Equal(v2, e.Http($"/User//{e.Me}/UserFileMap/{i}")!.Body);
         // Unknown file: isSuccess=false (empty message).
         Assert.Empty(Ok(e.Ugc.ModUserFile(Call("ModUserFile", w => { w.VarintField(1, 3); w.VarintField(2, 99); })), "ModUserFileResponse"));
     }
@@ -260,7 +260,7 @@ public sealed class UgcTests
         var resp = Ok(e.Ugc.DelUserFile(Call("DelUserFile", w => { w.VarintField(1, 1); w.VarintField(2, i); })), "DelUserFileResponse");
         Assert.Equal("08011a00", Hex(resp));
         Assert.Empty(e.Acc.Online.Ugc.Files);
-        Assert.Equal(404, e.Http($"/User//{e.Me}/UserFile_Weapon/{i}")!.Status);
+        Assert.Equal(404, e.Http($"/User//{e.Me}/UserFileWeapon/{i}")!.Status);
     }
 
     [Fact]
@@ -378,8 +378,8 @@ public sealed class UgcTests
         ulong shareId = r.V(2);
         Assert.Equal(UgcRules.ShareId(e.Me, 1), shareId);
         Assert.Equal(1ul, r.V(3));
-        Assert.Equal(content, e.Http($"/Share/Data/UserFile_Map/{shareId}")!.Body);
-        Assert.Equal(shot, e.Http($"/Share/Preview/UserFile_Map/{shareId}")!.Body);
+        Assert.Equal(content, e.Http($"/Share/Data/UserFileMap/{shareId}")!.Body);
+        Assert.Equal(shot, e.Http($"/Share/Preview/UserFileMap/{shareId}")!.Body);
         // Search by keyword, the counter per type, the version history.
         var found = Ok(e.Ugc.SearchShareFile(Call("SearchShareFile", w => { w.VarintField(1, 3); w.LenField(3, "harbor"u8.ToArray()); w.VarintField(4, e.Me); })), "SearchShareFileResponse");
         Assert.Single(FieldChunks.Split(found).Items, c => c.Field == 2);
@@ -392,13 +392,13 @@ public sealed class UgcTests
         var file = new ProtoReaderFields(FieldChunks.Payload(cf.Items.First(c => c.Field == 2).Raw));
         Assert.Equal((3ul, 2ul, 1ul), (file.V(1), file.V(2), file.V(7)));
         Assert.Equal(Md5("shared map"u8.ToArray()), file.S(4));
-        Assert.Equal(content, e.Http($"/User//{e.Me}/UserFile_Map/2")!.Body);
+        Assert.Equal(content, e.Http($"/User//{e.Me}/UserFileMap/2")!.Body);
         Assert.Equal(1u, e.Acc.Online.Ugc.Shares[0].Downloads);
         // Unknown share: TARGET_FILE_INVALID, no file.
         Assert.Equal("0801", Hex(Ok(e.Ugc.CopyShareFile(Call("CopyShareFile", w => w.VarintField(1, 77))), "CopyShareFileResponse")));
         // Cancel: the share and its snapshots go.
         Assert.Empty(Ok(e.Ugc.CancelShareFile(Call("CancelShareFile", w => { w.VarintField(1, 3); w.VarintField(2, i); })), "CancelShareFileResponse"));
-        Assert.Equal(404, e.Http($"/Share/Data/UserFile_Map/{shareId}")!.Status);
+        Assert.Equal(404, e.Http($"/Share/Data/UserFileMap/{shareId}")!.Status);
         Assert.Equal("0802", Hex(Ok(e.Ugc.CancelShareFile(Call("CancelShareFile", w => { w.VarintField(1, 3); w.VarintField(2, i); })), "CancelShareFileResponse")));
     }
 
@@ -414,7 +414,7 @@ public sealed class UgcTests
         Assert.Equal(UgcRules.ShadowId(e.Me, 1), r.V(2));
         Assert.Equal(1ul, r.V(3));
         Assert.Equal(Md5("room map"u8.ToArray()), r.S(6));
-        Assert.Equal(content, e.Http($"/Shadow/Data/UserFile_Map/{r.V(2)}")!.Body);
+        Assert.Equal(content, e.Http($"/Shadow/Data/UserFileMap/{r.V(2)}")!.Body);
         Assert.Equal("0801", Hex(Ok(e.Ugc.AddShadowFile(Call("AddShadowFile", w => { w.VarintField(1, 3); w.VarintField(2, 42); })), "AddShadowFileResponse")));
         var copy = Ok(e.Ugc.CopyShadowFile(Call("CopyShadowFile", w => w.VarintField(1, r.V(2)))), "CopyShadowFileResponse");
         Assert.Contains(FieldChunks.Split(copy).Items, c => c.Field == 2);
@@ -470,14 +470,125 @@ public sealed class UgcTests
         var ok = e.Profile.SetUserIcon(new ApiCall("ugc", "SetUserIcon", "", "", Unhex("08ffffffffffffffffff01")));        // iconId -1
         Assert.Equal("08011001", Hex(ok.Response));
         Assert.Equal(-1, e.Acc.IconId);
-        var served = e.Http($"/Show/UserFile_UserIcon/{e.Me}")!;
+        var served = e.Http($"/Show/UserFileUserIcon/{e.Me}")!;
         Assert.Equal(icon, served.Body);
         var info = new ProtoReaderFields(ProfileApiCodec.AvatarInfo(e.Acc));
         Assert.Equal(Md5(served.Body), info.S(5));
         // Back to a system icon: no MD5, nothing served.
         e.Profile.SetUserIcon(new ApiCall("ugc", "SetUserIcon", "", "", Unhex("0803")));
         Assert.Equal("", new ProtoReaderFields(ProfileApiCodec.AvatarInfo(e.Acc)).S(5));
-        Assert.Equal(404, e.Http($"/Show/UserFile_UserIcon/{e.Me}")!.Status);
+        Assert.Equal(404, e.Http($"/Show/UserFileUserIcon/{e.Me}")!.Status);
+    }
+
+    // ---- the S3 paths exactly as the client builds them ------------------------------------------------------------------
+
+    /// <summary>A mirror of the client's C# enum (skeleton Riovox.Protocol/.../Enum/UserFileType.cs): its field names are
+    /// what System.Enum::ToString() returns in the client's path builders.</summary>
+    private enum UserFileType
+    {
+        UserFileUnknown = 0, UserFileWeapon = 1, UserFileSkin = 2, UserFileMap = 3, UserFileWeaponModel = 4, UserFileUserIcon = 5,
+        UserFileGuildIcon = 6, UserFileArmor = 7, UserFileSuit = 8, UserFileMapPrefab = 9, UserFileWeaponPrefab = 10,
+        UserFileArmorModel = 11, UserFileSticker = 12,
+    }
+
+    /// <summary>
+    /// The client's UgcService path builders, re-done with the same format strings (UgcService::Init 0x3E0210C, fields
+    /// +0x30 / +0x38 / +0x40 / +0x48) and the same arguments, each type passed through Enum.ToString():
+    /// GetUserFilePath 0x3E038F8 (secret, avatarId, type, index), GetShowFilePath 0x3E03B70 (type, id), GetShareFilePath
+    /// 0x3E03CA0 and GetShadowFilePath 0x3E03E10 (isPreview ? "Preview" : "Data", type, id). The S3 base is
+    /// <c>"{0}://{1}/"</c>, so the request path is "/" + the result.
+    /// </summary>
+    private static class ClientPath
+    {
+        public static string User(ulong avatarId, string secret, UserFileType type, uint index)
+            => "/" + string.Format("User/{0}/{1}/{2}/{3}", secret, avatarId, type.ToString(), index);
+        public static string Show(UserFileType type, ulong id) => "/" + string.Format("Show/{0}/{1}", type.ToString(), id);
+        public static string Share(UserFileType type, ulong id, bool isPreview)
+            => "/" + string.Format("Share/{0}/{1}/{2}", isPreview ? "Preview" : "Data", type.ToString(), id);
+        public static string Shadow(UserFileType type, ulong id, bool isPreview)
+            => "/" + string.Format("Shadow/{0}/{1}/{2}", isPreview ? "Preview" : "Data", type.ToString(), id);
+    }
+
+    [Fact]
+    public void Type_segments_are_the_client_enum_names_and_the_proto_names_are_still_accepted()
+    {
+        foreach (var t in Enum.GetValues<UserFileType>())
+        {
+            Assert.Equal(t.ToString(), UgcRules.TypeNames[(int)t]);
+            Assert.Equal("UserFile_" + t.ToString()["UserFile".Length..], UgcRules.ProtoTypeNames[(int)t]);
+            if (t == UserFileType.UserFileUnknown) continue;
+            Assert.Equal((uint)t, UgcRules.TypeOf(t.ToString()));
+            Assert.Equal((uint)t, UgcRules.TypeOf(UgcRules.ProtoTypeNames[(int)t]));
+        }
+        Assert.Equal(13, UgcRules.TypeNames.Length);
+        Assert.Equal("/Share/Data/UserFileWeapon/7", ClientPath.Share(UserFileType.UserFileWeapon, 7, false));
+        Assert.Equal("/Shadow/Preview/UserFileMap/8", ClientPath.Shadow(UserFileType.UserFileMap, 8, true));
+        Assert.Equal("/Show/UserFileUserIcon/9", ClientPath.Show(UserFileType.UserFileUserIcon, 9));
+        Assert.Equal("/User//10/UserFileSticker/2", ClientPath.User(10, "", UserFileType.UserFileSticker, 2));
+        foreach (var bad in new[] { "UserFileUnknown", "UserFile_Unknown", "userfileweapon", "USERFILEWEAPON", "UserFileWeapon ",
+                                     "Weapon", "UserFileStickers", "1", "13", "" })
+            Assert.Null(UgcRules.TypeOf(bad));
+    }
+
+    [Fact]
+    public void The_router_serves_every_path_family_at_the_url_the_client_builds()
+    {
+        var e = new Env();
+        string secret = AccountRng.Secret(e.Me);
+
+        // User/{secret}/{avatarId}/{type}/{index}: own files of several types, with the real secret and with an empty one.
+        var weapon = Gzip("synthetic weapon"u8.ToArray());
+        var skin = Gzip("synthetic skin"u8.ToArray());
+        var (wi, _) = e.Add(1, weapon);
+        var (si, _) = e.Add(2, skin);
+        Assert.Equal(weapon, e.Http(ClientPath.User(e.Me, secret, UserFileType.UserFileWeapon, wi))!.Body);
+        Assert.Equal(weapon, e.Http(ClientPath.User(e.Me, "", UserFileType.UserFileWeapon, wi))!.Body);
+        Assert.Equal(skin, e.Http(ClientPath.User(e.Me, secret, UserFileType.UserFileSkin, si))!.Body);
+        Assert.Equal(404, e.Http(ClientPath.User(e.Me, secret, UserFileType.UserFileSkin, si + 1))!.Status);
+        Assert.Equal(404, e.Http(ClientPath.User(e.Me, secret, UserFileType.UserFileUnknown, wi))!.Status);
+        Assert.Equal(weapon, e.Http($"/User/{secret}/{e.Me}/UserFile_Weapon/{wi}")!.Body);    // the proto spelling, defensively
+
+        // Share/{Data|Preview}/{type}/{shareId}.
+        var map = Gzip("synthetic map"u8.ToArray());
+        var (mi, _) = e.Add(3, map, init: []);
+        var shot = new byte[] { 0x89, 0x50, 0x4e, 0x47, 9, 9 };
+        var sh = Ok(e.Ugc.AddOrUpdateShareFile(Call("AddOrUpdateShareFile", w =>
+        {
+            w.VarintField(1, 3); w.VarintField(2, mi); w.LenField(3, "Synthetic"u8.ToArray()); w.LenField(8, shot);
+        })), "AddOrUpdateShareFileResponse");
+        ulong shareId = new ProtoReaderFields(sh).V(2);
+        Assert.Equal(map, e.Http(ClientPath.Share(UserFileType.UserFileMap, shareId, false))!.Body);
+        Assert.Equal(shot, e.Http(ClientPath.Share(UserFileType.UserFileMap, shareId, true))!.Body);
+        Assert.Equal(map, e.Http($"/Share/Data/UserFile_Map/{shareId}")!.Body);
+        Assert.Equal(404, e.Http($"/Share/Data/Map/{shareId}")!.Status);
+        Assert.Equal(404, e.Http($"/Share/Data/UserFileMaps/{shareId}")!.Status);
+        Assert.Equal(404, e.Http(ClientPath.Share(UserFileType.UserFileMap, shareId + 1, false))!.Status);
+
+        // Shadow/{Data|Preview}/{type}/{shadowId} (no shadow previews offline).
+        var shadow = new ProtoReaderFields(Ok(e.Ugc.AddShadowFile(Call("AddShadowFile", w => { w.VarintField(1, 3); w.VarintField(2, mi); })),
+            "AddShadowFileResponse")).V(2);
+        Assert.Equal(map, e.Http(ClientPath.Shadow(UserFileType.UserFileMap, shadow, false))!.Body);
+        Assert.Equal(map, e.Http($"/Shadow/Data/UserFile_Map/{shadow}")!.Body);
+        Assert.Equal(404, e.Http(ClientPath.Shadow(UserFileType.UserFileMap, shadow, true))!.Status);
+        Assert.Equal(404, e.Http($"/Shadow/Data/UserFileUnknown/{shadow}")!.Status);
+
+        // Show/UserFileUserIcon/{avatarId} (PrepareUserIconCache passes type 5).
+        var icon = Gzip("synthetic icon"u8.ToArray());
+        Assert.Equal(1u, e.Add(5, icon).Index);
+        Assert.Equal("08011001", Hex(e.Profile.SetUserIcon(new ApiCall("ugc", "SetUserIcon", "", "", Unhex("08ffffffffffffffffff01"))).Response));
+        Assert.Equal(icon, e.Http(ClientPath.Show(UserFileType.UserFileUserIcon, e.Me))!.Body);
+        Assert.Equal(icon, e.Http($"/Show/UserFile_UserIcon/{e.Me}")!.Body);
+        Assert.Equal(404, e.Http(ClientPath.Show(UserFileType.UserFileWeapon, e.Me))!.Status);
+
+        // Show/UserFileGuildIcon/{guildId} (PrepareGuildIconCache passes type 6): the player's own guild with custom icon 1.
+        var guildIcon = Gzip("synthetic guild icon"u8.ToArray());
+        Assert.Equal(1u, e.Add(6, guildIcon).Index);
+        ulong guildId = GuildIdOf(e.Me);
+        Assert.Equal(404, e.Http(ClientPath.Show(UserFileType.UserFileGuildIcon, guildId))!.Status);   // no guild yet
+        e.K.Edit(a => a.Online.Guild = new Cnr.Services.Online.Guild.GuildState { GuildId = guildId, Name = "Synthetic", IconId = -1 });
+        Assert.Equal(guildIcon, e.Http(ClientPath.Show(UserFileType.UserFileGuildIcon, guildId))!.Body);
+        Assert.Equal(guildIcon, e.Http($"/Show/UserFile_GuildIcon/{guildId}")!.Body);
+        Assert.Equal(404, e.Http(ClientPath.Show(UserFileType.UserFileUserIcon, guildId))!.Status);
     }
 
     // ---- bytes-storage -------------------------------------------------------------------------------------------------
@@ -558,11 +669,11 @@ public sealed class UgcTests
         var add = new ProtoWriter(); add.VarintField(1, 1); add.LenField(2, content);
         Assert.Equal(ApiErrorCode.Success, g.Api.Dispatch(new ApiCall("ugc", "AddUserFile", acc.Token, "", add.ToArray())).Code);
         HttpResponse Get(string p) => g.Handle(new HttpRequest { Method = "GET", Path = p, Headers = new() }).Result;
-        Assert.Equal(content, Get($"/User/{AccountRng.Secret(acc.AvatarId)}/{acc.AvatarId}/UserFile_Weapon/1").Body);
-        Assert.Equal(404, Get($"/User//{acc.AvatarId}/UserFile_Weapon/..").Status);
+        Assert.Equal(content, Get($"/User/{AccountRng.Secret(acc.AvatarId)}/{acc.AvatarId}/UserFileWeapon/1").Body);
+        Assert.Equal(404, Get($"/User//{acc.AvatarId}/UserFileWeapon/..").Status);
         Assert.Equal(404, Get("/../summary/1").Status);
         Assert.Equal(404, Get("/something/else").Status);
-        Assert.Equal(404, Get($"/Show/UserFile_GuildIcon/{GuildIdOf(acc.AvatarId)}").Status);
+        Assert.Equal(404, Get($"/Show/UserFileGuildIcon/{GuildIdOf(acc.AvatarId)}").Status);
     }
 
     private static ulong GuildIdOf(ulong avatarId) => Cnr.Services.Online.Guild.GuildRules.OwnBase + avatarId;
