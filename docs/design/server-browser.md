@@ -186,13 +186,14 @@ current fill is ours (a widget left from an earlier fill, a foreign or no select
   recent first and filtered; the invariant "Join plays the row" for every row; recent-room push / parse / format; the
   row-name parser; the six words and both redirect encodings.
 - `browser_hosttest` (build-boot.sh): browser.c and mapsel.c on fake il2cpp objects and a fake il2cpp API: the fill
-  (flag, clear, names, players, the RoomInfo table, the order caches in row order, their undo on a failure), joins of a Team, an HnS (KEEP) and an FFA row through
+  (flag, clear, names, players, the RoomInfo table, the order caches in row order, their undo on a failure), joins of a Team, a Peace (KEEP), an HnS (pool 32) and an FFA row through
   `ms_h_join`, recent rooms recorded and listed first, the session-lock rebuild and stale widgets, the direct-row
   fallback, and the guards (wrong class, no dictionary, no API, `cnr_no_mapsel`, no LobbyMatchCtrl, the get_Instance
   path, a throwing MatchingJoinRoom); the create-room Match for modes 7, 4, 10 and 2 from the room-list state (tag 2,
   IsMatch 0) through `ms_h_press` and `ms_h_join` (tag = mode, IsMatch = IsClickQuickStart = 1), off with the room list
   off, a wrong class or no singleton, still on with `cnr_no_mapsel`.
-- `diag_selftest`: the TF_ROOM tag rule, counts (12 functional incl. 2 room + 43 diagnostic = 55) and the
+- `diag_selftest`: the TF_ROOM tag rule, counts (11 functional, of them 1 hide-and-seek and 2 room list, + 43 diagnostic = 54; the
+  role-RPC log row became W1's H_ROLE) and the
   `cnr_no_rooms` switch agreeing with `ms_rooms_wanted`.
 - `ServerBrowserLoaderTests` (C#): the word table, the browser modes, the hook rows and the gate-thread wiring as
   text; with `CNR_XAPK`, every patched or hooked word against the player's libil2cpp.so.
@@ -208,8 +209,11 @@ current fill is ours (a widget left from an earlier fill, a foreign or no select
 4. After the result screen, back to the room list: only session-map rows (`browser: rows=1 session=3`); the last room
    is the top row after an app restart (`recent=1 order=rows`, `cnr_recent_rooms` holds `2 3`); the rows keep the
    order of the log line on every refresh, and rows of the earlier fill do not reappear.
-5. Join the HnS row (session 33 or a fresh session): a mode-7 room on 33 (`src=keep`), the countdown, the round as in
-   hide-and-seek W0. Peace / Parkour rows start a room of their mode (bots may be missing or idle).
+5. Join the HnS row: in a fresh session it is on 32 (`src=pending`); after a session that started on 33 it is on 33
+   (`src=session`); without the nav bundle it is on 33 (`src=fallback`). A mode-7 room, the countdown, the round as in
+   [hide-and-seek.md](hide-and-seek.md) (W0 + W1 + W2). With the developer marker `files/cnr_no_hns` the row is still
+   listed (on 33) but starts the stock mode 7 (no countdown label, no spawn fallbacks, no bot roles): accepted, the
+   marker is developer-only. Peace / Parkour rows start a room of their mode (bots may be missing or idle).
 6. Create → create-room window (`trace: LobbyCreateRoomCtrl::Enter` with `cnr_diag`). Pick another pool map, Match:
    `mapsel: create-room selection ... pending map N` then `src=pending` in a fresh session (`src=session` after a
    match, as documented). Each Match / Create logs `mapsel: create-room Match mode=M: mSearchGameModeTag 2 -> M`. Press

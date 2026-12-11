@@ -162,6 +162,27 @@ public sealed partial class HideAndSeekLoaderTests
     }
 
     [Fact]
+    public void The_slab_window_test_counts_every_trace_row_and_every_tier3_slot()
+    {
+        // boot_selftest's slab window takes the entry traces and the hns sites from trace_targets.h itself; the core / b2 /
+        // b3 Tier 3 sites are listed there by hand, so each hook row of ai_hooks.c outside the hns group (and outside the
+        // default-off T3_ENABLE_HOP block) must have its 0x28 slot in that list.
+        var b = Native("boot_selftest.c");
+        Assert.Matches(new Regex(@"#include\s+""trace_targets\.h"""), b);
+        Assert.Matches(new Regex(@"total\s*=\s*N_TRACE_TARGETS\s*\+\s*n_other\s*\+\s*N_CNR_TRACE_FORBIDDEN"), b);
+        Assert.Matches(new Regex(@"rva\s*=\s*TRACE_TARGETS\[i\]\.rva;\s*size\s*=\s*0x38;"), b);
+        var a = Regex.Replace(Native("ai_hooks.c"), @"#if\s+T3_ENABLE_HOP.*?#endif", "", RegexOptions.Singleline);
+        var defs = Regex.Matches(a, @"#define\s+(T3_RVA_\w+)\s+(0x[0-9A-F]+)u")
+            .ToDictionary(m => m.Groups[1].Value, m => Hex64(m.Groups[2].Value));
+        var rows = Regex.Matches(a, @"\{\s*""[^""]+"",\s*(T3_RVA_\w+),\s*0x[0-9A-F]+u,\s*[01],\s*\(void \*\)h_\w+")
+            .Select(m => defs[m.Groups[1].Value]).ToList();
+        Assert.Equal(10, rows.Count);                                          // core 5, b2 2, b3 3
+        foreach (var rva in rows)
+            Assert.Matches(new Regex(@"\{\s*0x" + rva.ToString("X", CultureInfo.InvariantCulture) + @"\s*,\s*0x28\s*\}"), b);
+        Assert.Equal(HnsHooks().Count, Regex.Matches(Native("trace_targets.h").Split("CNR_TRACE_FORBIDDEN_RVAS[] =")[1].Split(';')[0], @"0x[0-9A-F]+ULL").Count);
+    }
+
+    [Fact]
     public void The_w1_sites_are_encrypted_on_disk_and_the_clear_helpers_match_the_players_libil2cpp()
     {
         var lib = ReadLibIl2cpp();

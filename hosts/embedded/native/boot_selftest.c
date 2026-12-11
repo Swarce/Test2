@@ -6,6 +6,20 @@
 #include <string.h>
 #include "stub.h"
 
+// Dummy handlers: trace_targets.h only needs their addresses (the real ones live in mapsel.c / boot.c / hns.c / browser.c).
+static uintptr_t ms_h_join(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e; }
+static uintptr_t ms_h_press(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 1; }
+static uintptr_t ms_h_navload(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 2; }
+static uintptr_t ms_h_initai(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 3; }
+static uintptr_t ms_h_createroom(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 4; }
+static uintptr_t gs_h_state(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 5; }
+static uintptr_t gs_h_pause(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 6; }
+static uintptr_t hns_h_phase(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 7; }
+static uintptr_t br_h_fill(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 9; }
+static uintptr_t br_h_join(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 10; }
+
+#include "trace_targets.h"   // TRACE_TARGETS and CNR_TRACE_FORBIDDEN_RVAS: the slab window test counts the real rows
+
 static int check(int ret_val, uint32_t w0, uint32_t w1) {
     uint32_t out[2];
     cnr_encode_return_stub(out, ret_val);
@@ -33,50 +47,49 @@ static int g_slab_bad;
 
 // The device launch of 10_12-08-12 had 12 free pages just below libil2cpp; with one page per stub they ran out after
 // 9 trace stubs and 39 hooks were refused (the mapsel guard, the battle-start reset and the scene-change signal among
-// them). Every hook the gate thread installs must fit in that window, sharing pages.
+// them). Every hook the gate thread installs must fit in that window, sharing pages. The worst case is cnr_diag on:
+// every TRACE_TARGETS row (read from the real table, so a new row is counted here without a copy), the spawn and
+// warehouse trampolines (whunlisten included, as with files/cnr_wh_forcehook) and every Tier 3 slot: the core / b2 / b3
+// sites (checked against ai_hooks.c's hook rows by the C# HideAndSeekLoaderTests) and the hns group, whose sites are the
+// forbidden first words of trace_targets.h (diag_selftest checks those against hns_pure.h): H_ROLE's 0x30 role slot
+// first, then 0x28 slots.
 static void slab_device_window(void) {
     const uint64_t base = 0x6e2d400000ULL, ps = 4096;
     const uint64_t gap_lo = base - 12 * ps;          // [gap_lo, base): the free window of that launch
     uint64_t next = base;                            // alloc_exec_b_range takes the end of the gap nearest the site
     cnr_slab_page_t pages[16]; int n = 0, hooks = 0;
-    // entry-trace sites (lowest and highest RVA of TRACE_TARGETS and the refused ones of that launch), then the
-    // spawn / warehouse trampolines and the Tier 3 slots
-    static const uint64_t trace_rvas[] = {
-        0x2BC1BB8, 0x2BC1CEC, 0x2BC1CF4, 0x2C3E0A0, 0x2EEBCB8, 0x2EEF11C, 0x2EF0DEC, 0x2EF2894, 0x2EF2B34, 0x2EF2BA4,
-        0x2EF3C8C, 0x2EF52E8, 0x2EF58B8, 0x3022E78, 0x30E6A0C, 0x315CD74, 0x315E234, 0x315E608, 0x315FA98, 0x3160364,
-        0x3161254, 0x326BC8C, 0x33096E0, 0x3309AE4, 0x330A644, 0x330A77C, 0x330AED8, 0x330B204, 0x330B2E8, 0x330C7F4,
-        0x333F830, 0x3338AF8, 0x34AFA7C, 0x350EB0C, 0x35F71E0, 0x37A3254, 0x3E985DC, 0x3EA9AF4, 0x3F3C2B4, 0x3F427AC,
-        0x3FAB9D8, 0x3FAEA54, 0x3FAEDE0, 0x3FB5E90, 0x43F8504, 0x43FE914, 0x48DB7F4, 0x6C68CEC, 0x6C983B8,
-        0x33528CC,              // hide-and-seek W0: set_CurPhase
-    };
     static const struct { uint64_t rva; uint32_t size; } other[] = {
         { 0x32FCCC8, 0x1C }, { 0x4550EF4, 0x14 }, { 0x45510C0, 0x5C },
         { 0x32FCCE0, 0x1C }, { 0x32FCCEC, 0x1C }, { 0x32FCCF8, 0x1C },   // hide-and-seek W0: spawn fallbacks 4/5/6
+        // Tier 3 groups core, b2, b3 (ai_hooks.c; generic 0x28 slots)
         { 0x4140ECC, 0x28 }, { 0x322F070, 0x28 }, { 0x322E5A8, 0x28 }, { 0x32A7240, 0x28 }, { 0x322E270, 0x28 },
         { 0x3231318, 0x28 }, { 0x32317F4, 0x28 }, { 0x3230A58, 0x28 }, { 0x38787F0, 0x28 }, { 0x3878904, 0x28 },
-        // hide-and-seek W1 (group hns): H_ROLE's role slot (0x30, `mov x4, sp` first), the four getters and H_HBX (0x28)
-        { 0x331FB3C, 0x30 }, { 0x32AABEC, 0x28 }, { 0x32AACC0, 0x28 }, { 0x32AADAC, 0x28 }, { 0x32AAE80, 0x28 }, { 0x320D840, 0x28 },
-        { 0x322EA68, 0x28 },    // hide-and-seek W2 (group hns): H_FAR on AILogic::FindFarTarget
     };
-    for (int i = 0; i < (int)(sizeof(trace_rvas) / sizeof(trace_rvas[0])) + (int)(sizeof(other) / sizeof(other[0])); i++) {
-        int is_trace = i < (int)(sizeof(trace_rvas) / sizeof(trace_rvas[0]));
-        uint64_t site = base + (is_trace ? trace_rvas[i] : other[i - (int)(sizeof(trace_rvas) / sizeof(trace_rvas[0]))].rva);
-        uint32_t size = is_trace ? 0x38 : other[i - (int)(sizeof(trace_rvas) / sizeof(trace_rvas[0]))].size;
+    const int n_other = (int)(sizeof(other) / sizeof(other[0]));
+    const int total = N_TRACE_TARGETS + n_other + N_CNR_TRACE_FORBIDDEN;
+    SLAB_CHECK(CNR_TRACE_FORBIDDEN_RVAS[0] == 0x331FB3CULL, "the first forbidden rva is not H_ROLE (its slot is 0x30)");
+    for (int i = 0; i < total; i++) {
+        uint64_t rva; uint32_t size;
+        if (i < N_TRACE_TARGETS) { rva = TRACE_TARGETS[i].rva; size = 0x38; }          // boot.c: slab_alloc(site, 14 * 4)
+        else if (i < N_TRACE_TARGETS + n_other) { rva = other[i - N_TRACE_TARGETS].rva; size = other[i - N_TRACE_TARGETS].size; }
+        else { int k = i - N_TRACE_TARGETS - n_other; rva = CNR_TRACE_FORBIDDEN_RVAS[k]; size = k == 0 ? 0x30 : 0x28; }
+        uint64_t site = base + rva;
         uint64_t s = cnr_slab_take(pages, n, (uint32_t)ps, site, size);
         if (!s && next > gap_lo && n < 16) {         // map one more page from the window
             next -= ps;
             pages[n].base = next; pages[n].used = 0; n++;
             s = cnr_slab_take(pages, n, (uint32_t)ps, site, size);
         }
-        SLAB_CHECK(s != 0, "hook %d (site rva %#llx) got no slot", i, (unsigned long long)(site - base));
+        SLAB_CHECK(s != 0, "hook %d (site rva %#llx) got no slot", i, (unsigned long long)rva);
         if (!s) continue;
         SLAB_CHECK((s & (CNR_SLAB_ALIGN - 1)) == 0, "slot %#llx not 16-byte aligned", (unsigned long long)s);
-        SLAB_CHECK(cnr_encode_branch(site, s) != 0, "b site->slot not encodable for rva %#llx", (unsigned long long)(site - base));
+        SLAB_CHECK(cnr_encode_branch(site, s) != 0, "b site->slot not encodable for rva %#llx", (unsigned long long)rva);
         SLAB_CHECK(cnr_encode_branch(s + size - 4, site + 4) != 0, "b slot->site+4 not encodable");
         hooks++;
     }
     SLAB_CHECK(n <= 2, "%d pages used for %d hooks (want at most 2)", n, hooks);
-    printf("ok   slab: %d hooks in %d page(s) of the 12-page window\n", hooks, n);
+    printf("ok   slab: %d hooks (%d entry traces from TRACE_TARGETS) in %d page(s) of the 12-page window\n",
+           hooks, N_TRACE_TARGETS, n);
 }
 
 // The list-2 fallback (embMATCH5) as boot.c wrote it by hand before the encoder was shared with the hide-and-seek lists:

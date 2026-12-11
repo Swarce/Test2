@@ -423,11 +423,18 @@ K6/K7.8), map 32 first, with the accepted caveat that a team match later in the 
   the dropped components explained (step, slope, radius, jump gaps) and off-mesh links; adding 0x800A (wait) to the
   generator's anchors.
 - **Research: unloading the old nav mesh** (would remove the one-map-per-session rule for every mode, the room list
-  included). In this build's managed API `NavMesh::AddNavMeshData` 0x6C68CEC is present but `RemoveNavMeshData` is
-  stripped. Candidate (expected only, not built): resolve the engine icall
-  `UnityEngine.AI.NavMesh::RemoveNavMeshDataInternal(System.Int32)` with `il2cpp_resolve_icall`, record the instance id
-  the hooked AddNavMeshData returns, and remove the previous mesh at the next LoadNavMeshScenes. Needs a device test of
-  the icall name and of what the old scene's NavMeshDataInstance holds.
+  included). In this build's managed API `NavMesh::AddNavMeshData` 0x6C68CEC (and `AddNavMeshDataInternal` 0x6C68DC4,
+  `NavMeshDataInstance::set_id` 0x6C68C80) are present but `RemoveNavMeshData` is stripped. The checker's candidate was
+  to resolve the engine icall `UnityEngine.AI.NavMesh::RemoveNavMeshDataInternal(System.Int32)` with
+  `il2cpp_resolve_icall`. **Checked against the player's libunity.so (embROOM1, through CNR_XAPK, config split
+  `lib/arm64-v8a/libunity.so`): that icall is not registered in this build.** Its name string is absent; the only
+  `UnityEngine.AI.NavMesh::` icall string is `AddNavMeshDataInternal`, next to the eight `UnityEngine.AI.NavMeshData::`
+  ones (`Internal_Create`, the position / rotation / bounds / build-settings accessors, `get_hasHeightMeshData`), so
+  engine-code stripping removed the remove path together with its managed caller, and `il2cpp_resolve_icall` would
+  return null. The candidate is refuted. Remaining ideas, none checked yet: call the engine's native remove function
+  directly (it has no symbol; it would have to be found by code shape in libunity, as fragile as it is for any engine
+  internal), or `Object.Destroy` on the old `NavMeshData` (expected to drop its instances in the engine; to be checked
+  first in libunity, then on a device). Until one of them is shown to work the one-map-per-session rule stays.
 - **Respawns:** bots that die as hiders respawn at all_Spawn (the embMATCH5 GetSpawnPosition words send teams other than
   2/3 there), which on 32 is the seeker and hider births on the one island; the design's "team 4 -> list 4" respawn
   trampoline is not built (not needed for 32).

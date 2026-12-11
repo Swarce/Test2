@@ -1,16 +1,17 @@
 # Status
 
 <a id="current-state"></a>
-## Current state (2026-12-10)
+## Current state (2026-12-11)
 
 A short summary; the full record is below (Build 01, then the M2 history, oldest first).
 
-**Current delivered build: embLIVE3** ([build entry](#emblive3-build)). The config split
-`cnr-b01embLIVE3-config.arm64_v8a.apk` (libcnrsrv.so `b25098b8…`, libcnrboot.so `d658989f…`) installed with the
-unchanged no-PAD base `cnr-b01embONL1b-base.apk` (embNAV1 base with the Play-Asset-Delivery runtime off); signer
-`bfa12fc0…c43928` (v1/v2/v3). The server runs inside the app: `libcnrsrv.so` (NativeAOT) loaded by `libcnrboot.so`,
-which `libmain.so` loads through `DT_NEEDED`; no PC is needed. Later commits on the branch (the [polish pass](#polish-pass)) are not
-in a delivered build yet. `build-srv13.sh` / `build-srv.sh`, named in the history, are local scripts for the steps in
+**Current delivered build: embPOL1** ([build entry](#embpol1)): the embLIVE3 config split
+([embLIVE3](#emblive3-build): libcnrsrv.so `b25098b8…`, libcnrboot.so `d658989f…`) with both libraries replaced by the
+[polish pass](#polish-pass) (libcnrsrv.so `584d2531…`, libcnrboot.so `fce97f85…`), installed with the unchanged no-PAD
+base `cnr-b01embONL1b-base.apk` (embNAV1 base with the Play-Asset-Delivery runtime off); signer `bfa12fc0…c43928`
+(v1/v2/v3). The server runs inside the app: `libcnrsrv.so` (NativeAOT) loaded by `libcnrboot.so`, which `libmain.so`
+loads through `DT_NEEDED`; no PC is needed. Later commits on the branch ([embROOM1](#embroom1-build)) are not in a
+delivered build yet. `build-srv13.sh` / `build-srv.sh`, named in the history, are local scripts for the steps in
 [DEV-LOOP.md](DEV-LOOP.md#embedded-build); packaging into a config split is manual and outside the repo.
 
 **Device-confirmed** (each with its device-result entry):
@@ -38,11 +39,16 @@ Expected; to be confirmed on a device.
   cap and the 60 s settle window are estimates); embLIVE3 leftovers: one official suit preview took 8 s to come back
   404, and the own creator icon 10000001 was requested three times (404 each). The official servers close on
   16 January 2027; the live workshop sends nothing after 1 February 2027.
-- The embMATCH8b follow-up (drop the redundant WarehouseWindow forcehook), hide-and-seek W0, W1 (bot roles, disguise,
-  death rule), W2 (basic hider and seeker behaviour) and W3 (the real HnS map 32) and the room list (local bot rooms, Create, create-room redirects) are done
-  on the branch, not delivered yet: [embROOM1 work in progress](#embroom1-wip). Known limit (user decision): after a
-  Hide and Seek match on map 32 every other mode in the same run plays on map 33 without bots until the game restarts
-  (also on the status page).
+- **embROOM1** is complete on the branch, not delivered yet ([build content](#embroom1-build), device checklist
+  [here](#embroom1-checklist)): polish tier 1 (official suits, recharge tiers, crafting-VIP daily reward, version
+  history, the inventory double run, quiet logs with a status-page diagnostics switch), the room list (local bot rooms,
+  Join, Create, recent rooms) and hide and seek W0-W3 (countdown, bot roles and disguise, basic hider and seeker
+  behaviour, the real map 32). Expected; to be confirmed on a device. Accepted caveats (user decisions): after a Hide
+  and Seek match on map 32 every other mode in the same run plays on map 33 without bots until the game restarts (also
+  on the status page; unloading the old nav mesh through the engine icall is ruled out for this build, see
+  [hide-and-seek.md](design/hide-and-seek.md)); Peace and Parkour rooms start, but their bots may be idle or missing.
+- Matchmaking-only mode buttons still have no offline route and are left as they are (user default 2026-12-10) until
+  the modes wave routes each one to bots: Abyss single start, Boss, SpecialBoss, NutsWars, MatchBattle and GuildWar.
 - PLAYER-SETUP step 3 (copying `ff_late` from the phone) still has no tested method; adding the embedded split to a
   patched build is manual.
 
@@ -1723,9 +1729,12 @@ confirmed on a device. What to look for in the next log:
 - the live workshop behaves as in embLIVE3 (held session, ticks acked, idle close after leaving, no NREs);
 - no new errors from the save, UGC or official-client paths.
 
-<a id="embroom1-wip"></a>**embROOM1 work in progress (2026-12-11)** — polish tier 1, the room list and hide and seek
-(design: research note DESIGN_browser_hns_polish.md, outside the repo; user decisions of 2026-12-10). Not in a delivered
-build yet; expected; to be confirmed on a device.
+<a id="embroom1-wip"></a><a id="embroom1-build"></a>**embROOM1 build content (2026-12-11)** — polish tier 1, the room list
+and hide and seek (design: research note DESIGN_browser_hns_polish.md, outside the repo; user decisions of 2026-12-10).
+Not delivered yet; expected; to be confirmed on a device. The [summary for the player, the accepted caveats, the device
+checklist, tests and hashes](#embroom1-summary) are at the end of this entry; the per-stage "what the next device log
+should show" lists below are kept as history and are **superseded** by that [checklist](#embroom1-checklist) (their
+hook counts and the HnS row on 33 with `src=keep` are out of date).
 
 *Stage S1: polish tier 1, diagnostics switch, log hygiene* (checker K5 scope: tier 2 stays in the backlog).
 - **Official suits (A1).** A suit's `config` (ShareFileData 23, SuitConfig items) now carries mapped item ids (other
@@ -2121,3 +2130,125 @@ confirmed on a device.
   - The next device log (expected; to be confirmed on a device): bots facing their walking direction during W2 walks,
     more `hns: spot bot=..` lines after a `stuck walking to` line late in the hide phase, fewer `where it stood` hides,
     and fewer sweep stucks right after a fight.
+
+*Final review (one critic of the whole of embROOM1; each finding checked against the code first).*
+- **C1 (held):** the per-stage device lists contradicted each other and the final code (10 of 51, 12 functional, 6
+  hooks / 18 sentinels, the HnS row on 33 with `src=keep`). One consolidated [checklist](#embroom1-checklist) below
+  replaces them; the stage lists are marked superseded at the top of this entry.
+- **C2 (held):** design/server-browser.md now says 11 functional (1 hide-and-seek, 2 room list) + 43 diagnostic = 54,
+  that the host test joins a Peace (KEEP) and an HnS (pool 32) row, and device item 5 gives the HnS row's three cases
+  (fresh 32 `src=pending`, after a 33 session 33 `src=session`, no nav bundle 33 `src=fallback`); design/embedded-server.md
+  says 11 functional entry-trace hooks.
+- **C3 (held):** `boot_selftest`'s slab window no longer copies the trace sites: it includes `trace_targets.h` (dummy
+  handlers, as diag_selftest does), gives every `TRACE_TARGETS` row a 0x38 slot and takes the hns group's sites from
+  the table's forbidden first words (H_ROLE's 0x30 slot first). It now prints `77 hooks (54 entry traces from
+  TRACE_TARGETS) in 2 page(s)` (was 73: the four S3 rows were missing). The core / b2 / b3 Tier 3 sites stay listed in
+  the test, and the new C# test `The_slab_window_test_counts_every_trace_row_and_every_tier3_slot` checks each hook row
+  of ai_hooks.c (outside the hns group and the default-off `T3_ENABLE_HOP` block) against that list.
+- **C4 (held):** the dead matchmaking buttons are now an Open item in the Current-state block.
+- **C5 (held, research):** the checker's candidate for unloading the old nav mesh is refuted for this build: the
+  player's libunity.so (config split, read through CNR_XAPK) has no `UnityEngine.AI.NavMesh::RemoveNavMeshDataInternal`
+  icall string; the only `UnityEngine.AI.NavMesh::` icall left is `AddNavMeshDataInternal` (engine-code stripping
+  removed the remove path with its managed caller), so `il2cpp_resolve_icall` would return null. Recorded with the
+  remaining unchecked ideas in design/hide-and-seek.md; the one-map-per-session rule stays.
+- **C6 (held, nit, documented):** with the developer marker `files/cnr_no_hns` the room list still lists Hide and Seek
+  (on 33) and it starts the stock mode 7; written into design/server-browser.md (device item 5). No code change: the
+  marker is developer-only.
+- No loader code changed (libcnrboot.so is byte-identical to the S5 review-fix build) and no server code changed.
+
+<a id="embroom1-summary"></a>*embROOM1 in short.* What each part does for the player (all expected; to be confirmed on a
+device):
+- **Polish tier 1 (S1):** official workshop suits preview and can be used; the cumulative recharge tiers 900 / 1600 /
+  2800 / 3888 pay their frame, spray, background frame and armor; the crafting-VIP daily reward can be claimed once a
+  day; the version panel lists versions; an inventory tap acts once instead of twice; the log is quiet by default, and
+  `/cnr/status` has "Switch diagnostics on/off" (counts from the next start) for bug reports.
+- **Room list (S3):** "back to room list" in the classic lobby shows local bot rooms the map picker really plays (14 on
+  a fresh run: Team on 1, 3, 5, 28, 33, 55; FFA, ArmRace, Ghost, Peace, Parkour on 33; Hide and Seek on 32; PartyWars on
+  1 and 59), with map names, tabs and search. Join starts exactly that room through the short matching screen; Create
+  opens the create-room window, whose Match, Create and HnS Match start a bot room of the chosen mode; the last rooms
+  played (up to 8) are listed first, also after a restart.
+- **Hide and seek (S2, S4, S5):** the wait label counts down from 30 instead of "waiting for players 1/10"; players
+  start at birth points; the stock draw gives the bots roles (3 seekers, 9 hiders with the player); bot hiders pick
+  spread-out spots away from the seekers, walk there and turn into blocks, and flee when found or hit; bot seekers wait
+  frozen at the seeker births during the hide phase, then sweep their own part of the map, look while patrolling and
+  shoot hiders they see; a hider who dies comes back as a seeker; every block of ours is removed at the round end;
+  Hide and Seek plays on its real map 32.
+
+**Accepted caveats** (user decisions of 2026-12-10):
+- After a Hide and Seek match on map 32, every other mode in the same run plays on map 33 without bots until the game
+  is restarted, and the room list shows only the HnS row (the status page says "Restart the game before a team match").
+  Unloading the old nav mesh, which would end this, has no route in this build (C5).
+- Modes without working bots (Peace, Parkour) start rooms of their mode; their bots may be idle or missing.
+- Not built: the human flush-out fallback (waits for the T4b answer), hider wandering before the hide phase, warping a
+  human seeker on map 33; the nav mesh of 32 covers 16 % of its floor (bots stay on the island with the births).
+
+<a id="embroom1-checklist"></a>**Device checklist (embROOM1, final code; expected; to be confirmed on a device).**
+Replaces the per-stage lists above. Do the first start with diagnostics off (the player default), then switch
+diagnostics on at `/cnr/status`, restart the game fully and do the rest with diagnostics on (the DEV-LOOP rule for test
+runs). The `t3:`, `hns:`, `browser:`, `mapsel:` and `gate:` word lines appear with or without `files/cnr_diag`; per-hit
+`trace:` lines, the two diagnostic room traces and the logger words need it.
+1. **Start, diagnostics off:** `switches: diagnostics off (files/cnr_diag), warehouse forcehook pair off
+   (files/cnr_wh_forcehook), hide-and-seek W0 on (files/cnr_no_hns), room list on (files/cnr_no_rooms)`; `diag: quiet log
+   (files/cnr_diag absent; status page switch): 11 of 54 entry-trace hooks, logger words off`; exactly 11 `trace:
+   hooked` lines (MatchingJoinRoom, PressMathingButton, LobbyManager::CreateRoom, ChangeGameStateTo, OnApplicationPause,
+   NetworkLogic::Start, LoadNavMeshScenes, InitAllAIPlayer, HideNSeekMode::set_CurPhase, LobbyRoomWindow::OnEnable,
+   LobbyRoomCtrl::JoinRoomAndStart); no per-hit `trace: ... #n` lines and no `gate: Logger::` lines; `warehouse: stock
+   listener lifecycle`, no `forcehook:` / `whunlisten:` lines; CNR: `loader diagnostics marker absent: quiet log`; after
+   about 3 s no stock `E Unity` LogError lines.
+2. **Start words and groups (both modes):** `browser: room list on: ...` and the six room-list word lines (`gate:
+   LobbyRoomWindow::Update ...` x4, `LobbyCreateRoomWindow::OnCreateRoomBtnClick ...`, `LobbyMatchCtrl::RandomMatchRoom
+   ...`); `hns: W0 on: ...`, `gate: MutiplayHideNSeekWindow::RefreshWaitStartLabel: ... 5400030d -> 14000018` and three
+   `spawnfb: OnlinePlayerSpawn(4|5|6) ... -> all_Spawn` lines next to the list-2 one; `t3: group hns installed (7 hooks,
+   22 sentinels)` with seven `t3: hooked` lines for its sites (AILogic::FindFarTarget among them); no refused hooks.
+3. **Diagnostics on (after the switch and a restart):** `switches: diagnostics ON`, `diag: files/cnr_diag present, full
+   diagnostics: 54 of 54 entry-trace hooks, logger words on`, both `gate: Logger::` lines, per-hit trace lines; no
+   `trace: HideNSeekMode::set_CurPhase #n` lines; with the room list open `trace: LobbyRoomWindow::GetAllSortedRoomList`
+   about once a second, and `trace: LobbyCreateRoomCtrl::Enter` on Create.
+4. **Room list, fresh run:** `browser: rows=14 session=0 lock=on recent=0 via=CreateRoom_Test [...]` with the HnS row on
+   32 (8 rows, all on 33, without the nav marker); rows with map names, Create and Join visible, no exception; tabs
+   filter, search by map name works, the full-room filter keeps the rows (11/12); the region / server-line widgets do
+   nothing harmful. If the factory's reflection is stripped: `CreateRoom_Test threw ... building the rest directly` and
+   `via=direct`.
+5. **Join:** a Team row on 3: `mapsel: mode=2 ... pick=3 src=pending`, `browser: join row=.. mode=2 map=3 pick=3
+   src=pending`, the short matching screen, the battle with moving bots, no room list over it; back in the list:
+   `browser: rows=1 session=3`; after a restart the last room is the top row (`recent=1 order=rows`) and the rows keep
+   the logged order on every refresh. Peace / Parkour rows start rooms of their mode (bots may be idle or missing).
+6. **Create:** the create-room window opens; each Match / Create logs `mapsel: create-room Match mode=M:
+   mSearchGameModeTag 2 -> M, IsMatch = IsClickQuickStart = 1`; Create behaves as Match (no "not connected" popup, no
+   `time: ...` Disconnect popup); HnS Match logs `mapsel: CreateRoom ... mode(w4)=7` and starts a mode-7 bot room.
+7. **Hide and Seek on 32 (fresh run, room-list row or tab):** `mapsel: mode=7 pool=hns{32} pick=32 src=pool|pending`,
+   `LoadNavMeshScenes map=32`, no NavMesh errors, `hns: births on this map: 12 seeker, 14 hider`.
+   - W0: the HUD counts down from 30, the player starts at a birth point; `hns: phase 0->1 ...`.
+   - W1 at the draw: 12 `hns: role rpc` lines and 11 `hns: role nc=.. pid=.. ai=1 seeker|hider block=..` lines, the HUD
+     shows 3 seekers / 9 hiders, `hns: N disguise block id(s) on this map`; `hns: seeker bot=.. placed at .. (seeker
+     birth) and frozen for the hide phase`; some `hns: hider bot=.. stood by seeker birth .. -> moved to hider birth ..`.
+   - W2 hide phase: `hns: W2 points on this map: ..`, one `hns: spot bot=.. -> ..` per bot hider (spread out, away from
+     the seekers), the bots walk there facing their path and hide (`hns: hide bot=.. ok=1 at=spot`); a few `stuck
+     walking` / `where it stood` lines are acceptable.
+   - Seek phase: `hns: sweep: 2|3 bot seeker(s) ..`, seekers covering different parts of the map; `hns: detect
+     seeker=.. hider=..` then `hns: flee bot=.. why=found`, `why=damaged` after a hit that does not kill, occasionally
+     `why=nervous`, re-hides `at=flee point`; `t3: learned klass PatrolState` once; `hns: unhide bot=.. why=death`,
+     `hns: bot=.. is a seeker now`. As a seeker, shooting a bot block: `hns: T4a disguise hit ... hp a->b` and the bot
+     dies. As a hidden human near a bot seeker: possibly one `hns: T4b: ...` verdict (it decides the flush-out fallback).
+   - Round end: seekers win when every hider is out, hiders win on time; `hns: unhide cell=.. why=cleanup (round end)`,
+     `hns: W1 round end: ...`, `hns: W2 round end: ...` (spots and arrivals near the bot-hider count, `patrol
+     acquisitions=` above 0 in most rounds), no block left, the result screen and rewards, an unchanged frame time.
+     Look for a respawned seeker bot still carrying a block.
+8. **Team after HnS on 32, same run:** the room list shows only the HnS row; a Team match from the tab logs `mapsel:
+   mode=2 ... pick=33 src=session ... botless=hns-session ... restart the game`, the player at a team spawn on 33, no
+   bots. After a restart Team has bots again. Team matches otherwise show no `hns:` lines and unchanged bots.
+9. **Polish tier 1:** one `mDetailToggle` line per inventory tap (weapon, armor and character tabs, then the store and
+   its armor tab) and no NRE; an official suit preview logs `BatchDownloadShareFiles -> n of n snapshot(s)` (also when
+   the Suit tab is the first workshop list after a restart) and "use" copies the items; the recharge tiers 900 / 1600 /
+   2800 / 3888 claim and give frame 169, spray 67, background frame 17 and armor 446; with the crafting VIP active the
+   daily reward (task 7001) claims once and is greyed until the next day; the version panel lists versions for an own
+   and an official item; one `[req]` line per official GET, `[status]` silent while idle, no `api.fallback` for
+   GetBannedBattleSeasonWeapons.
+
+**Tests and binaries.** Tests: 1101 (+1 over S5: the slab-window check in `HideAndSeekLoaderTests`); with the real-game
+variables 1100 pass and 1 is skipped, without them 1075 pass and 26 are skipped. build-boot.sh: all host self-tests pass
+(`boot_selftest`: 77 hooks in 2 pages). libcnrboot.so (build-boot.sh) sha256
+`72b967dd764c186fa2eaf729fb00280c095cba97c4d4b665ca840e41df7fcbfa`; exports `cnrboot_https_init` / `_request` / `_free` /
+`_state` / `_transport`. libcnrsrv.so (build-srv13.sh; generators OK: 615 weapon grades, baked tables, 464 armors, 129
+endpoints) sha256 `a6eb23963a46218fe5f2293396b7cc148fa781a68e2dbb6d79ec9a96e1e30ab0`; exports `cnr_start`, `cnr_stop`,
+`cnr_set_native_transport`, `cnr_game_state` (unchanged). Not delivered yet; expected; to be confirmed on a device.
