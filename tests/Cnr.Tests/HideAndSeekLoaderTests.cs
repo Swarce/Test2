@@ -177,6 +177,11 @@ public sealed partial class HideAndSeekLoaderTests
         Assert.Equal(0xF9457108u, Word(lib, 0x4140E58UL));   // ldr x8,[x8,#0xae0]
         Assert.Equal(0xB9001808u, Word(lib, 0x4140E74UL));   // str w8,[x0,#0x18]
         Assert.Equal(0x1401912Cu, Word(lib, 0x2BC1CDCUL));   // b Object::New
+        // the live words the look decodes (stock on disk; the loader's Tier 1/2 rows rewrite 0x4140E3C and 0x4140E68)
+        Assert.Equal(0x52A84908u, Word(lib, 0x4140E3CUL));   // mov w8,#50.0 (SearchState CheckEnemy angle)
+        Assert.Equal(0x529999A8u, Word(lib, 0x4140E64UL));   // mov w8,#0xcccd
+        Assert.Equal(0x72A7C988u, Word(lib, 0x4140E68UL));   // movk w8,#0x3e4c,lsl #16 (delay 0.2)
+        Assert.Equal(0x52A86908u, Word(lib, 0x4141570UL));   // mov w8,#200.0 (PatrolState SetAngleSpeed, HNS_ANGLE_SPD)
     }
 
     [GeneratedRegex(@"\{\s*""([^""]+)"",\s*([^,]+),\s*([^,]+),\s*1,\s*\(void \*\)(\w+),\s*\(void \*\)&o_\w+,\s*0,\s*0,\s*([01])\s*\}")]

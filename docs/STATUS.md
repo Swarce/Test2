@@ -2083,7 +2083,8 @@ confirmed on a device.
   damage counts; 4 and 10 must stay passive) would reuse `hns_chk`'s loop over a once-a-second character list and needs
   the battle's mode kept from `LobbyManager::CreateRoom`; written up in the design doc, not built in this stage.
 - Not in W2 (basic): the seekers' pet-weapon hint, hider wandering in phases 0/1, facing a wall while frozen, the
-  neighbouring-block disguise, profile-scaled detection, the human flush-out fallback.
+  neighbouring-block disguise, profile-scaled detection, the human flush-out fallback, the design's step 10 (warping and
+  freezing a human seeker on map 33, which has no cage).
 - Tests: 1100 (unchanged count; `HideAndSeekLoaderTests` extended: the H_FAR row, the H_CLOSE / H_FAR / PatrolState
   wiring, and with the real game the three clear words of the PatrolState look); with the real-game variables 1099 pass
   and 1 is skipped, without them 1074 pass and 26 are skipped. build-boot.sh: all host self-tests pass (extended:
@@ -2098,3 +2099,25 @@ confirmed on a device.
   occasionally `why=nervous`, re-hides `at=flee point`; possibly one `hns: T4b: ...` verdict as a hidden human; at the
   round end `hns: W2 round end: ...` (spots and arrivals near the bot-hider count, `patrol acquisitions=` > 0 on most
   rounds) and an unchanged frame time.
+- **Review fixes (two reviews of S5):**
+  - S5-1: the controller's walks no longer go through Tier 3's `pk_go`, which set the agent's turning speed to 0 (it
+    relies on RotateToTarget, called only by IdleState and AttackState). `hns_go` now calls SetDestination, SetSpeed and
+    `SetAngleSpeed(200)`, the value stock PatrolState / SearchState set (0x4141570 `52A86908`, 0x4140DEC), so a walking
+    bot turns toward its path and a seeker's look cone points where it walks.
+  - S5-2: the PatrolState look decodes SearchState's live words (`hns_movw8_f32`: 0x4140E3C, 0x4140E64/68) for the cone
+    angle and the AttackState delay, so it matches SearchState with the loader's Tier 1/2 rows applied (70 degrees,
+    0.6125 s) and the stock 50 / 0.2 otherwise.
+  - S5-3: a seeker back from a fight starts a fresh stuck window on its sweep walk (it was flagged stuck on the first
+    tick, its point marked visited unreached).
+  - S5-R1: a hider whose walk gets stuck after the 10 s mark now picks a new spot (3 at most) instead of hiding where
+    it stands: `hns_hider_hide_due` counts a pick still due as a pending goal (selftest cases for stucks at t2+5, +13,
+    +17, no pick left, no AILogic, the deadline).
+  - S5-R2: the design's C.3 step 10 (on map 33, warp and freeze a human seeker away from the hiders) is not built; it is
+    now listed under "Not in W2" with the reason (32 with its cage is the default HnS map; moving the human needs an
+    untried teleport path).
+  - Tests: 1100 (with the real-game variables 1099 pass, 1 skipped; without, 1074 pass, 26 skipped;
+    `HideAndSeekLoaderTests` also checks the four live words on disk). build-boot.sh: all host self-tests pass.
+    libcnrboot.so sha256 72b967dd…; libcnrsrv.so unchanged (no server code changed).
+  - The next device log (expected; to be confirmed on a device): bots facing their walking direction during W2 walks,
+    more `hns: spot bot=..` lines after a `stuck walking to` line late in the hide phase, fewer `where it stood` hides,
+    and fewer sweep stucks right after a fight.

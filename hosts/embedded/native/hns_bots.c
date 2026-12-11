@@ -633,11 +633,15 @@ static int hns_choose_goal(hns_bot_t *b, void *ai, int kind) {
              g_hns_npts, strict ? "" : ", limits relaxed");
     return 1;
 }
-// SetDestination + SetSpeed toward the goal (a no-op while the agent is off: AILogic::SetDestination tests it first).
+// SetDestination + SetSpeed toward the goal (a no-op while the agent is off: AILogic::SetDestination tests it first),
+// then the turning speed the stock walking states set (HNS_ANGLE_SPD). Not pk_go: its angular speed 0 relies on
+// RotateToTarget, which only IdleState and AttackState call; on a W2 walk the agent itself turns the bot (review S5-1).
 static int hns_go(hns_bot_t *b, void *ai, float spd) {
     void *agent = T3_RD(void *, ai, AI_AGENT);
     if (!t3_alive(agent) || !(T3C(t3_fn_b, T3_RVA_ENABLED)(agent, 0) & 1)) return 0;
-    pk_go(ai, t3v(b->goal[0], b->goal[1], b->goal[2]), spd);
+    T3C(t3_fn_setd, T3_RVA_SETDEST)(ai, t3v(b->goal[0], b->goal[1], b->goal[2]), 0);
+    T3C(t3_fn_setf, T3_RVA_SETSPEED)(ai, spd, 0);
+    T3C(t3_fn_setf, T3_RVA_SETANGLE)(ai, HNS_ANGLE_SPD, 0);
     b->next_dest = g_hns_now + HNS_GOAL_REFRESH_S;
     g_hns_st_dest++;
     return 1;
@@ -659,8 +663,8 @@ static t3_v3 h_far(void *ai, int32_t addtive, const void *mi) {
     if (hns_goal_of(ai, &g)) return g;
     return o_far(ai, addtive, mi);
 }
-// A hider's walk: arrival, or a stuck walk (the spot is remembered as bad and dropped; the controller re-picks or hides
-// where the bot stands).
+// A hider's walk: arrival, or a stuck walk (the spot is remembered as bad and dropped; the controller re-picks while
+// hns_spot_due allows, else hides where the bot stands: hns_hider_hide_due).
 static void hns_walk_check(hns_bot_t *b, void *ai) {
     t3_v3 p = t3_pos(ai);
     float me[3] = { p.x, p.y, p.z };
@@ -701,7 +705,8 @@ static void hns_sweep_setup(void) {
          size[2], size[3]);
 }
 // A seeker in PatrolState (blind in stock: only SearchState and WarnningState call CheckEnemy) looks every 0.25 s with the
-// mode-7 acquisition; on a hit it enters AttackState the way SearchState does (0x4140E54..0x4140E9C).
+// mode-7 acquisition with SearchState's live cone; on a hit it enters AttackState the way SearchState does
+// (0x4140E54..0x4140E9C), with SearchState's live delay.
 typedef void *(*hns_fn_new)(void *klass);
 typedef void  (*hns_fn_chst)(void *ai, void *state, const void *mi);
 static void *hns_attack_klass(void) {
@@ -712,12 +717,19 @@ static void *hns_attack_klass(void) {
     g_hns_attack_klass = k;
     return (void *)k;
 }
+// SearchState's live cone angle and AttackState delay (the loader's Tier 1/2 rows may have changed them); the stock values
+// when a word does not decode.
+static float hns_live_f32(uint64_t rva, int n, float dflt) {
+    uint32_t w[2]; float f;
+    for (int i = 0; i < n; i++) if (read_word(g_t3_base + (uintptr_t)rva + 4u * (uintptr_t)i, &w[i]) != 0) return dflt;
+    return hns_movw8_f32(w, n, &f) == 0 && f > 0.f && f < 400.f ? f : dflt;
+}
 static void hns_patrol_look(void *ai) {
     void *k = hns_attack_klass();
-    if (!k || hns_chk(ai, HNS_CHK_ANGLE) != 1) return;   // hns_chk: SetTarget on a hit
+    if (!k || hns_chk(ai, hns_live_f32(HNS_RVA_SEARCH_FOV, 1, HNS_CHK_ANGLE)) != 1) return;   // hns_chk: SetTarget on a hit
     void *st = T3C(hns_fn_new, HNS_RVA_OBJNEW)(k);
     if (!st) return;
-    float delay = 0.2f;
+    float delay = hns_live_f32(HNS_RVA_SEARCH_DELAY, 2, HNS_ATTACK_DELAY_STOCK);
     memcpy((uint8_t *)st + HNS_ATTACK_DELAY, &delay, 4);   // a float field of a fresh object: no write barrier
     T3C(hns_fn_chst, HNS_RVA_CHANGESTATE)(ai, st, 0);
     g_hns_st_look++;
@@ -729,6 +741,8 @@ static void hns_sweep_step(hns_bot_t *b, void *ai, int *dests) {
     t3_v3 p = t3_pos(ai);
     float me[3] = { p.x, p.y, p.z };
     if (b->goal_kind == HNS_GOAL_SWEEP && !b->arrived) {
+        if (b->chase_until > b->chk_t) { b->chk_t = g_hns_now; b->chk_d = hns_dxz(b->goal, me); }   // back from a fight: a
+                                                     // fresh stuck window (the old one ran while the sweep was skipped)
         int r = hns_goal_step(hns_dxz(b->goal, me), b->goal[1] - me[1], g_hns_now, &b->chk_t, &b->chk_d, HNS_PATROL_ARRIVE_M);
         if (r == HNS_ARRIVED) { b->arrived = 1; hns_vis_set(b->vis, b->goal_ix); b->pause_until = g_hns_now + HNS_PAUSE_S; g_hns_st_swept++; }
         else if (r == HNS_STUCK) { hns_vis_set(b->vis, b->goal_ix); b->goal_kind = HNS_GOAL_NONE; g_hns_st_sweep_stuck++; }
@@ -911,7 +925,7 @@ static void hns_ctl_tick(int phase) {
             if (ai && b->goal_kind != HNS_GOAL_NONE && !b->arrived && !b->placed) hns_walk_check(b, ai);
             int has_goal = b->goal_kind != HNS_GOAL_NONE;
             if (budget > 0 && hns_can_hide(b, f) &&
-                (hns_hide_due_w2(phase, now, g_hns_t2, b->next_try, has_goal, b->arrived, b->flushed) ||
+                (hns_hider_hide_due(phase, now, g_hns_t2, b, ai != 0) ||
                  (b->flushed && (!has_goal || b->arrived) &&
                   hns_rehide_due(phase, now, b->unhide_t, hns_nearest_seeker(hns_nc_pos(b->nc)), b->next_try)))) {
                 budget--;

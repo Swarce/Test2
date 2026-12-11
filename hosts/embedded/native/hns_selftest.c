@@ -420,8 +420,23 @@ static void w2_walk(void) {
     b.placed = 1; CHECK(!hns_spot_due(2, 110.f, t2, &b), "not hidden"); b.placed = 0;
     b.spot_tries = HNS_SPOT_REPICKS; CHECK(hns_spot_due(2, 110.f, t2, &b), "re-picks left");
     b.spot_tries = HNS_SPOT_REPICKS + 1; CHECK(!hns_spot_due(2, 110.f, t2, &b), "at most %d spots", HNS_SPOT_REPICKS + 1);
+    // The controller's order (review S5-R1): a walk stuck after the 10 s mark drops its goal; with a pick left the hider
+    // picks again instead of hiding where it stands.
+    b.spot_tries = 1;                                 // one spot chosen at t2+1, its walk stuck at t2+5 / t2+13 / t2+17
+    CHECK(!hns_hider_hide_due(2, 105.f, t2, &b, 1) && hns_spot_due(2, 105.f, t2, &b), "stuck at t2+5: re-pick");
+    CHECK(!hns_hider_hide_due(2, 113.f, t2, &b, 1) && hns_spot_due(2, 113.f, t2, &b), "stuck at t2+13: re-pick, not hide");
+    CHECK(!hns_hider_hide_due(2, 117.f, t2, &b, 1), "stuck at t2+17: re-pick");
+    CHECK(hns_hider_hide_due(2, 113.f, t2, &b, 0), "no AILogic: W1's 10 s rule");
+    CHECK(hns_hider_hide_due(2, 130.f, t2, &b, 1), "deadline 30 s in");
+    b.spot_tries = HNS_SPOT_REPICKS + 1;
+    CHECK(hns_hider_hide_due(2, 113.f, t2, &b, 1) && !hns_hider_hide_due(2, 109.f, t2, &b, 1), "no pick left: W1's 10 s rule");
+    b.spot_tries = 1; b.goal_kind = HNS_GOAL_SPOT;
+    CHECK(!hns_hider_hide_due(2, 113.f, t2, &b, 1), "walking: not before arrival");
+    b.arrived = 1; CHECK(hns_hider_hide_due(2, 113.f, t2, &b, 1), "arrived: hide");
+    b.next_try = 115.f; CHECK(!hns_hider_hide_due(2, 113.f, t2, &b, 1), "retry wait");
+    b.goal_kind = 0; b.arrived = 0; b.next_try = 0.f; b.spot_tries = 0;
     printf("ok   W2 walk: arrival 1.5 m (same floor), stuck after 4 s with < 1 m gain, hide on arrival / W1 rule / 30 s deadline, "
-           "spot due 1..30 s, %d spots at most\n", HNS_SPOT_REPICKS + 1);
+           "spot due 1..30 s, %d spots at most, a stuck walk after 10 s re-picks\n", HNS_SPOT_REPICKS + 1);
 }
 
 // Flight triggers: the nervous roll, once per episode.
@@ -506,6 +521,26 @@ static void w2_t4b_far(void) {
     float fifty = HNS_CHK_ANGLE, two = 0.2f; uint32_t wf, wd;
     memcpy(&wf, &fifty, 4); memcpy(&wd, &two, 4);
     CHECK(wf == 0x42480000u && wd == 0x3E4CCCCDu && HNS_ATTACK_DELAY == 0x18 && HNS_LOOK_EVERY == 0.25f, "PatrolState look constants");
+    two = HNS_ATTACK_DELAY_STOCK; memcpy(&wd, &two, 4);
+    CHECK(wd == 0x3E4CCCCDu && HNS_RVA_SEARCH_FOV == 0x4140E3CULL && HNS_RVA_SEARCH_DELAY == 0x4140E64ULL, "stock fallbacks");
+    // The live words (review S5-2): stock and with the loader's rows (ai_hooks.c: 0x4140E3C 52A84908 -> 52A85188,
+    // 0x4140E68 72A7C988 -> 72A7E388); dg6: 0x4140E64 529999A8 `mov w8,#0xcccd`
+    {
+        float f = 0.f;
+        uint32_t fov0[1] = { 0x52A84908u }, fov1[1] = { 0x52A85188u };
+        uint32_t d0[2] = { 0x529999A8u, 0x72A7C988u }, d1[2] = { 0x529999A8u, 0x72A7E388u };
+        CHECK(hns_movw8_f32(fov0, 1, &f) == 0 && f == 50.f, "stock FOV word -> 50");
+        CHECK(hns_movw8_f32(fov1, 1, &f) == 0 && f == 70.f, "retuned FOV word -> 70");
+        CHECK(hns_movw8_f32(d0, 2, &f) == 0 && f == 0.2f, "stock delay words -> 0.2");
+        CHECK(hns_movw8_f32(d1, 2, &f) == 0 && fabsf(f - 0.6125f) < 1e-6f, "retuned delay words -> 0.6125");
+        uint32_t bad0[1] = { 0x14000000u }, bad1[2] = { 0x529999A8u, 0x52A7C988u }, bad2[1] = { 0x52A84909u };
+        uint32_t bad3[1] = { 0xD2A84908u };
+        CHECK(hns_movw8_f32(bad0, 1, &f) && hns_movw8_f32(bad1, 2, &f) && hns_movw8_f32(bad2, 1, &f) &&
+              hns_movw8_f32(bad3, 1, &f) && hns_movw8_f32(d0, 0, &f), "a branch / a second movz / w9 / x8 / no words: refused");
+        CHECK(HNS_ANGLE_SPD == 200.f, "walk turning speed: the stock PatrolState / SearchState 200 (0x4141570 52A86908)");
+        uint32_t ang[1] = { 0x52A86908u };
+        CHECK(hns_movw8_f32(ang, 1, &f) == 0 && f == HNS_ANGLE_SPD, "0x4141570 word -> 200");
+    }
     CHECK(HNS_RVA_CHANGESTATE >= 0x2CC6000ULL && HNS_RVA_CHANGESTATE < 0x36C6000ULL && HNS_RVA_OBJNEW < 0x2CC6000ULL &&
           (HNS_W_OBJNEW >> 26) == 0x05, "ChangeState encrypted, object_new a plain `b` thunk");
     printf("ok   W2 T4b verdict (damage / %.0f s without), H_FAR site 0x322EA68 D102C3FF, PatrolState look constants\n", HNS_T4B_WAIT_S);

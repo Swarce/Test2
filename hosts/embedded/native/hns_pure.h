@@ -552,10 +552,20 @@ static inline int hns_exec_skip(const hns_bot_t *b) { return b && b->used && (hn
 // Only SearchState (0x4140E4C) and WarnningState (0x4141224) call CheckEnemy (xref), so a seeker the stock machine put in
 // PatrolState walks its sweep blind (it switches state with chance 2/10 per 3-5 s tick). W2 looks for it: every
 // HNS_LOOK_EVERY a seeker in PatrolState runs the mode-7 acquisition (hns_chk) and, on a hit, enters AttackState exactly as
-// SearchState does (0x4140E54..0x4140E9C): new AttackState (klass from the slot SearchState loads), delay +0x18 = 0.2,
-// AILogic::ChangeState.
+// SearchState does (0x4140E54..0x4140E9C): new AttackState (klass from the slot SearchState loads), delay +0x18,
+// AILogic::ChangeState. The cone angle and the delay are read from SearchState's live words (hns_movw8_f32), so the look
+// follows the loader's Tier 1/2 rows when they are applied (FOV 50 -> 70 at 0x4140E3C, delay 0.2 -> 0.6125 at
+// 0x4140E68) and the stock values otherwise (review S5-2).
 #define HNS_LOOK_EVERY     0.25f
-#define HNS_CHK_ANGLE      50.0f          // SearchState's CheckEnemy argument (0x4140E3C mov w8,#0x42480000)
+#define HNS_CHK_ANGLE      50.0f          // stock SearchState CheckEnemy argument (0x4140E3C `mov w8,#0x42480000` 52A84908);
+                                          // only the fallback when the live word does not decode
+#define HNS_ATTACK_DELAY_STOCK 0.2f       // stock delay (0x4140E64/68 `mov w8,#0xcccd` 529999A8 + `movk w8,#0x3e4c,lsl#16`
+                                          // 72A7C988 = 0x3E4CCCCD); the fallback the same way
+#define HNS_RVA_SEARCH_FOV   0x4140E3CULL // clear code (not in the encrypted range): read at run time
+#define HNS_RVA_SEARCH_DELAY 0x4140E64ULL // two words: movz w8 (low half) + movk w8 (high half)
+// Turning speed for a W2 walk (hns_go): the value the stock walking states give AILogic::SetAngleSpeed (PatrolState
+// 0x4141570 `mov w8,#0x43480000` 52A86908; SearchState 0x4140DEC the same, 240 in one branch at 0x4140E08).
+#define HNS_ANGLE_SPD      200.0f
 #define HNS_RVA_CHANGESTATE 0x322CB68ULL  // AILogic::ChangeState(AIState), enc, decoded `str x30,[sp,#-0x20]!`
 #define HNS_W_CHANGESTATE  0xF81E0FFEu
 #define HNS_RVA_OBJNEW     0x2BC1CDCULL   // the codegen object_new thunk generated code calls (`b` Object::New), clear
@@ -566,6 +576,22 @@ static inline int hns_exec_skip(const hns_bot_t *b) { return b && b->used && (hn
 #define HNS_SPD_FLEE       6.5f
 #define HNS_SPD_SWEEP      4.5f
 enum { HNS_GOAL_NONE = 0, HNS_GOAL_SPOT, HNS_GOAL_FLEE, HNS_GOAL_SWEEP };
+// The float a run of `mov w8,#imm16{,lsl #16}` (movz) / `movk w8,...` words builds: the first must be a 32-bit movz into
+// w8, the rest 32-bit movk into w8. 0 = *out set, -1 = some word is not of that form (a hook or another patch there).
+static inline int hns_movw8_f32(const uint32_t *w, int n, float *out) {
+    uint32_t v = 0;
+    if (n < 1) return -1;
+    for (int i = 0; i < n; i++) {
+        uint32_t op = w[i] & 0xFF80001Fu;            // sf=0, opc, 100101, hw<2 checked below, Rd
+        if (op != (i == 0 ? 0x52800008u : 0x72800008u)) return -1;
+        uint32_t hw = (w[i] >> 21) & 3u, imm = (w[i] >> 5) & 0xFFFFu;
+        if (hw > 1) return -1;
+        if (i == 0) v = imm << (16 * hw);
+        else v = (v & ~(0xFFFFu << (16 * hw))) | (imm << (16 * hw));
+    }
+    memcpy(out, &v, 4);
+    return 0;
+}
 enum { HNS_FLEE_DAMAGED = 1, HNS_FLEE_FOUND, HNS_FLEE_NERVOUS };
 static inline const char *hns_flee_name(int w) {
     return w == HNS_FLEE_DAMAGED ? "damaged" : w == HNS_FLEE_FOUND ? "found" : w == HNS_FLEE_NERVOUS ? "nervous" : "?";
@@ -658,6 +684,14 @@ static inline int hns_hide_due_w2(int phase, float now, float t2, float next_try
 static inline int hns_spot_due(int phase, float now, float t2, const hns_bot_t *b) {
     return phase == 2 && t2 > 0.f && now >= t2 + HNS_SPOT_AFTER_S && now < t2 + HNS_HIDE_DEADLINE_S && b->warped && !b->placed &&
            b->goal_kind == HNS_GOAL_NONE && b->spot_tries <= HNS_SPOT_REPICKS;
+}
+// The controller's hide test for a hider (W2): hns_hide_due_w2 where "no goal" counts as "goal pending" while a spot
+// pick is still due (has_ai: the AILogic is known, so the pick can run). A walk that got stuck after the 10 s mark thus
+// picks a new spot (3 at most) instead of hiding where the bot stands; with no pick left, no AILogic or at the 30 s
+// deadline the W1 rule applies as before (review S5-R1).
+static inline int hns_hider_hide_due(int phase, float now, float t2, const hns_bot_t *b, int has_ai) {
+    int pick_left = has_ai && hns_spot_due(phase, now, t2, b);
+    return hns_hide_due_w2(phase, now, t2, b->next_try, b->goal_kind != HNS_GOAL_NONE || pick_left, b->arrived, b->flushed);
 }
 
 // ---- flee triggers -----------------------------------------------------------------------------------------------------

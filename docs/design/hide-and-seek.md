@@ -269,13 +269,19 @@ W2 therefore needs one new hook, one look for patrolling seekers, and no new sta
   else runs stock.
 - **H_CLOSE** (core, FindClosetTarget 0x322E5A8) asks `hns_goal_of` first, with the same answer.
 - The controller also calls `SetDestination` + `SetSpeed` itself when a goal changes and every 2 s while the bot walks
-  (at most 3 per frame), because a hider that the stock OnDamaged switched to AttackState never runs SearchState again
+  (at most 3 per frame), followed by `SetAngleSpeed(200)`, the turning speed stock PatrolState and SearchState set
+  (0x4141570 / 0x4140DEC; not Tier 3's `pk_go`, whose 0 relies on RotateToTarget, which only IdleState and AttackState
+  call: with 0 a walking bot would keep its old facing and a seeker's look cone would point the wrong way; review S5-1), because a hider that the stock OnDamaged switched to AttackState never runs SearchState again
   (H_EXEC skips AttackState for hiders), and `AILogic::SetDestination` is a no-op while the agent is off (0x32302B8), so
   hidden and frozen bots stay put.
 - **PatrolState look:** every 0.25 s a seeker in PatrolState runs the mode-7 acquisition (`hns_chk` with SearchState's
-  50 degrees) and, on a hit, enters AttackState exactly as SearchState does: the AttackState klass from the slot
-  SearchState loads (0x7304AE0 via 0x4140E58, name checked), the codegen object_new thunk 0x2BC1CDC, delay +0x18 = 0.2,
+  cone angle) and, on a hit, enters AttackState exactly as SearchState does: the AttackState klass from the slot
+  SearchState loads (0x7304AE0 via 0x4140E58, name checked), the codegen object_new thunk 0x2BC1CDC, SearchState's delay
+  at +0x18,
   `AILogic::ChangeState` 0x322CB68 (encrypted, decoded `F81E0FFE`). Four new group sentinels pin these (22 in all).
+  The angle and the delay are decoded from SearchState's live words (`hns_movw8_f32`: 0x4140E3C, and 0x4140E64/68), so
+  they follow the loader's Tier 1/2 rows when applied (70 degrees, delay 0.6125) and are the stock 50 / 0.2 otherwise
+  (review S5-2).
 - A seeker in AttackState is left to the stock AttackState (and Tier 3's peek machine); its goal is not answered while
   it fights and for 8 s after (`HNS_CHASE_S`), so Tier 3's last-seen search runs then.
 - `trace_targets.h` lists 0x322EA68 as a first word no trace row may take (diag_selftest).
@@ -293,7 +299,8 @@ W2 therefore needs one new hook, one look for patrolling seekers, and no new sta
   seeker s m, cover yes|no|not tested; k of n candidates)`).
 - **Walk and hide:** the bot walks there (speed 5); arrival is 1.5 m in x/z on the same floor. On arrival it hides with
   W1's cell rule (ties-to-even cell, CanHide, the four neighbours and the cell above). A walk that gains less than 1 m in
-  4 s is stuck: the spot is remembered as bad and the bot picks again (at most 3 spots), else it hides where it stands; a
+  4 s is stuck: the spot is remembered as bad and the bot picks again (at most 3 spots, at any time before the 30 s
+  deadline: `hns_hider_hide_due` counts a pick still due as a pending goal, review S5-R1), else it hides where it stands; a
   spot whose hide is refused three times is dropped the same way. At the latest 30 s into the 45 s hide phase it hides
   where it stands; with no spot at all W1's rule applies (10 s in, where it stands). `hns: hide bot=.. ... ok=1 at=spot|
   where it stands|flee point`.
@@ -310,7 +317,8 @@ W2 therefore needs one new hook, one look for patrolling seekers, and no new sta
   angular sector per bot seeker alive then (`hns_sectors`: sorted by angle around the centroid, cut into runs that
   differ by at most one point; `hns: sweep: k bot seeker(s), n point(s), k sector(s) of a/b/c...`). Each seeker walks
   (speed 4.5) to the nearest unvisited point of its sector, looks around 1.5 s there, and starts the sector over when it
-  is done; a stuck walk marks the point visited. Hiders that die and come back as seekers take the sectors in turn.
+  is done; a stuck walk marks the point visited (the stuck window starts afresh when the seeker comes back from a
+  fight, review S5-3). Hiders that die and come back as seekers take the sectors in turn.
 - **Engage:** acquisition stays W1's H_CHK (a visible hider in the view cone with a clear line, 25 m) and the stock
   AttackState shoots. A hider found by detection now runs (above) and the seeker walks to where it was, so H_CHK picks it
   up as soon as it is in view.
@@ -329,7 +337,12 @@ W2 therefore needs one new hook, one look for patrolling seekers, and no new sta
 
 Not in W2 (basic): the pet-weapon hint (512) for seekers, hider wandering in phases 0/1 (the stock state machine
 wanders anyway), facing a wall during the frozen hide phase, the disguise picked from the neighbouring blocks, bot
-profiles scaling the detection chance, and the human flush-out fallback for T4b.
+profiles scaling the detection chance, the human flush-out fallback for T4b, and the design's C.3 step 10 (on map 33,
+which has no cage, warp a human seeker away from the hiders' goals and freeze it in the hide phase). Step 10 is left out
+because map 32 (with its seeker cage) is now the default HnS map, and moving the human player needs a teleport path
+(its CharacterController and the Photon position sync) that nothing in the loader has tried yet. HnS still plays on 33
+after a team-session start, with `cnr_no_hns`, or when 32 is not nav-ready; there a human seeker can watch the bot
+hiders walk to their spots (review S5-R2).
 
 ### No-team passivity (polish item A12), looked at with W2 (design section 0, shared piece 4)
 
@@ -355,7 +368,9 @@ profiles scaling the detection chance, and the human flush-out fallback for T4b.
 minimum, top-4 order), walking (arrival on the same floor, stuck rule, hide on arrival / W1 rule / 30 s deadline, spot
 due window and the 3-spot cap), the nervous roll (once per episode, reset), sectors (every point once, balanced,
 contiguous in angle, 1..8, clamps), the sweep order (nearest unvisited, start over, lone-sector fallback), the T4b
-verdicts, the H_FAR site and the PatrolState look's constants (50 degrees, delay 0.2f at +0x18). `diag_selftest.c`: 0x322EA68 is forbidden to trace rows. `boot_selftest.c`: the H_FAR slot
+verdicts, the H_FAR site and the PatrolState look's constants (stock 50 degrees / delay 0.2f at +0x18, the live-word
+decoder on the stock and retuned words, the 200 turning speed), and the controller's hide test (`hns_hider_hide_due`:
+a walk stuck after the 10 s mark re-picks while a pick is left). `diag_selftest.c`: 0x322EA68 is forbidden to trace rows. `boot_selftest.c`: the H_FAR slot
 in the slab window (73 hooks in 2 pages). `HideAndSeekLoaderTests` (C#): the hook row, the H_CLOSE / H_FAR and
 PatrolState wiring, and (real game) that 0x322EA68 is encrypted on disk and the clear words of the PatrolState look
 (0x4140E58, 0x4140E74, 0x2BC1CDC) match.
