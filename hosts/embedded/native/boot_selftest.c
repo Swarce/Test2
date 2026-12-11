@@ -56,6 +56,7 @@ static void slab_device_window(void) {
         { 0x3231318, 0x28 }, { 0x32317F4, 0x28 }, { 0x3230A58, 0x28 }, { 0x38787F0, 0x28 }, { 0x3878904, 0x28 },
         // hide-and-seek W1 (group hns): H_ROLE's role slot (0x30, `mov x4, sp` first), the four getters and H_HBX (0x28)
         { 0x331FB3C, 0x30 }, { 0x32AABEC, 0x28 }, { 0x32AACC0, 0x28 }, { 0x32AADAC, 0x28 }, { 0x32AAE80, 0x28 }, { 0x320D840, 0x28 },
+        { 0x322EA68, 0x28 },    // hide-and-seek W2 (group hns): H_FAR on AILogic::FindFarTarget
     };
     for (int i = 0; i < (int)(sizeof(trace_rvas) / sizeof(trace_rvas[0])) + (int)(sizeof(other) / sizeof(other[0])); i++) {
         int is_trace = i < (int)(sizeof(trace_rvas) / sizeof(trace_rvas[0]));

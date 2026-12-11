@@ -1,9 +1,9 @@
 # Hide and seek (GameMode 7) offline
 
-Status: **W0, W1 and W3 in the loader** (embROOM1 work in progress, 2026-12-11). Not in a delivered build yet; everything
-below about device behaviour is expected; to be confirmed on a device. W2 (hider spot choice, seeker sweep, flee) is
-planned in the research design (`DESIGN_browser_hns_polish.md` Part C with the checker's K3/K4 and the user
-decisions of 2026-12-10, outside the repo). RVAs are libil2cpp.so 18.6.0 arm64; no game code is copied here.
+Status: **W0, W1, W2 (basic) and W3 in the loader** (embROOM1 work in progress, 2026-12-11). Not in a delivered build
+yet; everything below about device behaviour is expected; to be confirmed on a device. The research design is
+`DESIGN_browser_hns_polish.md` Part C with the checker's K3/K4 and the user decisions of 2026-12-10 (outside the repo).
+RVAs are libil2cpp.so 18.6.0 arm64; no game code is copied here.
 
 ## How the mode runs offline
 
@@ -233,7 +233,8 @@ only acquire hiders that are not hidden); it comes with W2's detection of the hu
 
 ### What the next device log should show (W1; expected, to be confirmed on a device)
 
-1. At start: `t3: group hns installed (6 hooks, 18 sentinels)` and six `t3: hooked ...` lines for the hns sites.
+1. At start: `t3: group hns installed (6 hooks, 18 sentinels)` and six `t3: hooked ...` lines for the hns sites (7 hooks
+   since W2, below).
 2. Hide and Seek: at the draw 12 `hns: role rpc` lines and 11 `hns: role nc=.. pid=.. ai=1 seeker|hider block=..`
    lines (expected 3 seekers in all, the human included), the HUD head icons show 3 seekers / 9 hiders;
    `hns: N disguise block id(s) on this map`.
@@ -246,6 +247,134 @@ only acquire hiders that are not hidden); it comes with W2's detection of the hu
    time.
 5. Round end: `hns: unhide cell=.. why=cleanup (round end)` for each remaining block, `hns: W1 round end: ...`, no block
    left in the map; after quitting mid-round, `hns: W1 table reset at the battle start ...` at the next match.
+
+## W2: hider and seeker behaviour, basic (loader: `hns_pure.h` "W2", `hns_bots.c`, `ai_hooks.c`)
+
+Design Part C W2 (C.2 "Behaviour", C.3 step 9; research hide_and_seek.md 6.2 / 6.3), a basic but complete version on
+top of W1. No server change. The decision rules are platform-free in `hns_pure.h` and host-tested by `hns_selftest.c`;
+`hns_bots.c` is the device glue, driven by the same per-frame controller tick as W1.
+
+### How a bot is steered (checked with dg6)
+
+The stock state machine already walks a bot to a point it asks for: `SearchState::Execute` calls
+`AILogic::FindClosetTarget(addtive)` (0x4140C9C) and `PatrolState::Execute` calls `AILogic::FindFarTarget(addtive)`
+(0x4141418), each then `SetDestination` (0x4140D3C / 0x41414B4) and `SetSpeed`, every 1-3 s / 3-5 s, and with chance
+2/10 per tick they hand over to another state (`Random(0,10) > 7` -> ChangeState). Only SearchState (0x4140E4C) and
+WarnningState (0x4141224) call `CheckEnemy` (xref); SearchState then enters `AttackState` (new object, delay 0.2,
+`ChangeState`, 0x4140E54..0x4140E9C). **PatrolState never looks** (its Execute ends after SetAngleSpeed, 0x4141584), so a
+bot in PatrolState is blind for its whole stay (the research note's "detection every 0.5 s" assumed every state looks).
+W2 therefore needs one new hook, one look for patrolling seekers, and no new state:
+- **H_FAR** `AILogic::FindFarTarget` 0x322EA68 (encrypted; decoded first word `D102C3FF` `sub sp,sp,#0xb0`, the same
+  shape as FindClosetTarget, PC-independent), group `hns`: a tracked mode-7 bot with a goal answers its goal, anything
+  else runs stock.
+- **H_CLOSE** (core, FindClosetTarget 0x322E5A8) asks `hns_goal_of` first, with the same answer.
+- The controller also calls `SetDestination` + `SetSpeed` itself when a goal changes and every 2 s while the bot walks
+  (at most 3 per frame), because a hider that the stock OnDamaged switched to AttackState never runs SearchState again
+  (H_EXEC skips AttackState for hiders), and `AILogic::SetDestination` is a no-op while the agent is off (0x32302B8), so
+  hidden and frozen bots stay put.
+- **PatrolState look:** every 0.25 s a seeker in PatrolState runs the mode-7 acquisition (`hns_chk` with SearchState's
+  50 degrees) and, on a hit, enters AttackState exactly as SearchState does: the AttackState klass from the slot
+  SearchState loads (0x7304AE0 via 0x4140E58, name checked), the codegen object_new thunk 0x2BC1CDC, delay +0x18 = 0.2,
+  `AILogic::ChangeState` 0x322CB68 (encrypted, decoded `F81E0FFE`). Four new group sentinels pin these (22 in all).
+- A seeker in AttackState is left to the stock AttackState (and Tier 3's peek machine); its goal is not answered while
+  it fights and for 8 s after (`HNS_CHASE_S`), so Tier 3's last-seen search runs then.
+- `trace_targets.h` lists 0x322EA68 as a first word no trace row may take (diag_selftest).
+
+### Hiders
+
+- **Spot** (hide phase, 1 s in, after W1 placed the seekers and moved hiders off seeker births): candidates are the nav
+  points (`NetworkLogic.navPoints`, generated on the nav mesh, so reachable on the walkable part) plus, on real maps, the
+  hider births (list 5), read once per match (`hns: W2 points on this map: N nav point(s) + M hider birth(s)`).
+  `hns_spot_score`: rejected within 8 m of any seeker (bots and the human seeker), within 6 m of another hider's spot or
+  farther than 45 m (these two are relaxed when nothing else is left); score = distance to the nearest seeker (capped at
+  30 m) + 10 if covered + 4 for a hider birth - 0.15 per metre of walk. The best four are tested for cover with one
+  Linecast each (eye line from the spot to the nearest seeker, `~enemyLayer` as the stock code), out of the shared 4 per
+  frame budget, and the best score with cover wins (`hns: spot bot=.. -> x,y,z (nav point|hider birth, d m away, nearest
+  seeker s m, cover yes|no|not tested; k of n candidates)`).
+- **Walk and hide:** the bot walks there (speed 5); arrival is 1.5 m in x/z on the same floor. On arrival it hides with
+  W1's cell rule (ties-to-even cell, CanHide, the four neighbours and the cell above). A walk that gains less than 1 m in
+  4 s is stuck: the spot is remembered as bad and the bot picks again (at most 3 spots), else it hides where it stands; a
+  spot whose hide is refused three times is dropped the same way. At the latest 30 s into the 45 s hide phase it hides
+  where it stands; with no spot at all W1's rule applies (10 s in, where it stands). `hns: hide bot=.. ... ok=1 at=spot|
+  where it stands|flee point`.
+- **Seek phase:** a hidden hider stays still (agent off). It **flees** (`hns: flee bot=.. why=damaged|found|nervous`) when
+  it is damaged and survives (`hns_pre_dmg`), when a seeker finds it (W1 detection; it used to stand still after the
+  flush-out), or, once per episode with chance 0.4, when a seeker stays within 3 m for 1.5 s (checked every 0.25 s):
+  unhide, agent on, a flee point >= 5 m away from it and >= 8 m from every seeker (same scoring, no cover test), speed
+  6.5, then W1's re-hide rule (8 s after the unhide, no seeker within 6 m) once it arrived. A hider that never hid (all
+  refused) keeps trying on arrival or where it stands.
+
+### Seekers
+
+- **Sweep** (seek phase): at the edge into phase 3 the points (nav points + hider births) are split into one balanced
+  angular sector per bot seeker alive then (`hns_sectors`: sorted by angle around the centroid, cut into runs that
+  differ by at most one point; `hns: sweep: k bot seeker(s), n point(s), k sector(s) of a/b/c...`). Each seeker walks
+  (speed 4.5) to the nearest unvisited point of its sector, looks around 1.5 s there, and starts the sector over when it
+  is done; a stuck walk marks the point visited. Hiders that die and come back as seekers take the sectors in turn.
+- **Engage:** acquisition stays W1's H_CHK (a visible hider in the view cone with a clear line, 25 m) and the stock
+  AttackState shoots. A hider found by detection now runs (above) and the seeker walks to where it was, so H_CHK picks it
+  up as soon as it is in view.
+- **The hidden human (risk T4b):** detection now also covers the human while a hider and hidden (`GetHideNSeekState`
+  = 1 through the stock getter), with the same chance and line rule. The finding seeker then targets the human (H_CHK
+  answers true for that seeker while the episode runs, so SearchState switches to AttackState), and the controller reads
+  the human's HP (`NetworkCharacter::GetHP` 0x32A735C) for 6 s: `hns: T4b: the hidden human took damage ...` or `hns:
+  T4b: no damage to the hidden human in 6 s ...; left alone for 15 s`. The stock AttackState leaves a target behind an
+  obstacle to SearchState with some chance (CheckObstacleWithTarget at 0x4141038), so after a "no damage" verdict the
+  seeker drops back to the sweep by itself. What the shots do is a device answer (expected: the human's own voxel blocks
+  the eye line, so probably "no damage"); the flush-out fallback for the human (`set_hideNSeekState(0)` 0x327ED40 +
+  `HiderBecomePlayer`) is not built until a log shows which verdict it is.
+- **Round end summary:** `hns: W2 round end: spots=.. arrived=.. stuck=.. hid at spot=.. where it stood=.. flights
+  damaged=.. found=.. nervous=.. sweep points=.. goal answers=.. SetDestination=.. patrol acquisitions=.. human
+  detections=.. T4b hit=.. no-damage=..` next to W1's line.
+
+Not in W2 (basic): the pet-weapon hint (512) for seekers, hider wandering in phases 0/1 (the stock state machine
+wanders anyway), facing a wall during the frozen hide phase, the disguise picked from the neighbouring blocks, bot
+profiles scaling the detection chance, and the human flush-out fallback for T4b.
+
+### No-team passivity (polish item A12), looked at with W2 (design section 0, shared piece 4)
+
+- What W2 confirms: `AILogic::RandomPlayer` 0x322EF24 fills the enemy list (+0x30) with
+  `GetCurrentTurnTeamPlayers(myTeam == cop ? robber : cop)`, so in every no-team mode (3 FFA, 14 ArmRace, 4/10, 7 HnS,
+  8, 13) that list is empty and the stock `CheckEnemy` never acquires; SearchState's `CheckEnemy(50)` is the only way into
+  AttackState. Mode 7 no longer depends on it: H_CHK answers every tracked mode-7 bot itself (W1 targeting, W2's T4b
+  case), and the W2 goals replace the stock wandering.
+- What an FFA fix would take (not built here; it changes modes that are passive today and wants its own device test):
+  H_CHK for a bot whose enemy list is empty, in modes 3 and 14 only (where `NetworkLogic::CheckIfInOneTeam` 0x330E0C0
+  says "never the same team", so damage counts; modes 4 and 10 are "always the same team" and must stay passive), runs
+  the same nearest-in-cone-with-line-of-sight loop as `hns_chk` over a character list cached once a second
+  (`NetworkCharacter::GetAllCharacters`, as hns.c reads it), and the battle's mode, which the loader would have to keep
+  from `LobbyManager::CreateRoom` (mapsel's `ms_h_createroom` sees it, but its value is consumed by the recent rooms).
+  Team modes stay untouched because their enemy list is never empty.
+- Found on the way, for every mode: stock PatrolState never calls CheckEnemy, so team-mode bots are blind while
+  patrolling too (stock behaviour since the start; Tier 3 did not change it). W2's look is limited to tracked mode-7
+  seekers; extending it to team modes would change their difficulty and is left for a bot-tuning pass.
+
+### Tests (W2)
+
+`hns_selftest.c`: spot scoring and ranking (seeker distance, spread and reach strict then relaxed, cover, births, flee
+minimum, top-4 order), walking (arrival on the same floor, stuck rule, hide on arrival / W1 rule / 30 s deadline, spot
+due window and the 3-spot cap), the nervous roll (once per episode, reset), sectors (every point once, balanced,
+contiguous in angle, 1..8, clamps), the sweep order (nearest unvisited, start over, lone-sector fallback), the T4b
+verdicts, the H_FAR site and the PatrolState look's constants (50 degrees, delay 0.2f at +0x18). `diag_selftest.c`: 0x322EA68 is forbidden to trace rows. `boot_selftest.c`: the H_FAR slot
+in the slab window (73 hooks in 2 pages). `HideAndSeekLoaderTests` (C#): the hook row, the H_CLOSE / H_FAR and
+PatrolState wiring, and (real game) that 0x322EA68 is encrypted on disk and the clear words of the PatrolState look
+(0x4140E58, 0x4140E74, 0x2BC1CDC) match.
+
+### What the next device log should show (W2; expected, to be confirmed on a device)
+
+1. At start: `t3: group hns installed (7 hooks, 22 sentinels)` and `t3: hooked AILogic::FindFarTarget`.
+2. Hide phase: `hns: W2 points on this map: ..`, then for each bot hider `hns: spot bot=.. -> ..` (spread out, away from
+   the seekers; `cover yes` for some), the bots walk there (not to random points) and `hns: hide bot=.. ok=1 at=spot` for
+   most; a few `stuck walking` / `at=where it stands` lines are acceptable. Bot seekers stay frozen as in W1.
+3. Seek phase: `hns: sweep: 2|3 bot seeker(s), ..`; bot seekers walk through different parts of the map (not all to the
+   same place) and pause at points; `hns: detect seeker=.. hider=..` is followed by `hns: flee bot=.. why=found` and a
+   chase; shooting a bot block that survives gives `why=damaged`; standing next to a hidden bot for a while sometimes
+   gives `why=nervous`; fled bots re-hide (`at=flee point`); `patrol acquisitions=` in the round-end line counts seekers
+   that saw a hider while the stock machine had them patrolling (`t3: learned klass PatrolState` once).
+4. As a hider, hidden near a bot seeker: possibly `hns: detect seeker=.. human ..` and one T4b verdict line (the answer
+   decides the human flush-out fallback).
+5. Round end: `hns: W2 round end: ...` with spots and arrivals close to the number of bot hiders, frame time unchanged
+   (at most 4 Linecasts and 3 SetDestination calls per frame from W2).
 
 ## W3: the real hide-and-seek map 32 (loader: `mapsel_pure.h`)
 

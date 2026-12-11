@@ -196,8 +196,9 @@ static const cnr_word_patch_t DIAG_WORD_PATCHES[] = {
 #define N_DIAG_WORD_PATCHES ((int)(sizeof(DIAG_WORD_PATCHES) / sizeof(DIAG_WORD_PATCHES[0])))
 
 // First words owned by a Tier 3 hook (ai_hooks.c): a trace row on one of them would replace the word the Tier 3 group
-// expects. W1's H_ROLE (hns_pure.h HNS_ROLE_RVA) and H_HBX, and the four getters.
-static const uint64_t CNR_TRACE_FORBIDDEN_RVAS[] = { 0x331FB3CULL, 0x320D840ULL, 0x32AABECULL, 0x32AACC0ULL, 0x32AADACULL, 0x32AAE80ULL };
+// expects. W1's H_ROLE (hns_pure.h HNS_ROLE_RVA) and H_HBX, W2's H_FAR (HNS_RVA_FARTARGET), and the four getters.
+static const uint64_t CNR_TRACE_FORBIDDEN_RVAS[] = { 0x331FB3CULL, 0x320D840ULL, 0x322EA68ULL,
+                                                     0x32AABECULL, 0x32AACC0ULL, 0x32AADACULL, 0x32AAE80ULL };
 #define N_CNR_TRACE_FORBIDDEN ((int)(sizeof(CNR_TRACE_FORBIDDEN_RVAS) / sizeof(CNR_TRACE_FORBIDDEN_RVAS[0])))
 // 1 when the entry carries exactly one of TF_FUNC / TF_DIAG and TF_FUNC matches what it does (a handler or TF_ARMER).
 // TF_HNS goes only with a handler-carrying TF_FUNC entry (a hide-and-seek hook is never a diagnostic trace).

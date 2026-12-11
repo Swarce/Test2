@@ -1,4 +1,4 @@
-// Host self-test for hns_pure.h (hide and seek W0; design C.3 step 2, checker K3.3/K3.4). Run by build-boot.sh.
+// Host self-test for hns_pure.h (hide and seek W0/W1/W2; design C.3 steps 2, 5 and 9, checker K3). Run by build-boot.sh.
 // Checks the wait-label word against the branch encoder, the three spawn-fallback trampolines (cases 4/5/6) and their
 // list fields, the phase-change rule, the character-list summary (human present / missing, the id collision of K3.6),
 // the draw's seeker count, the round-end reading, the role-RPC counters and the character-list line.
@@ -353,6 +353,164 @@ static void w1_off_restore(void) {
     printf("ok   W1 off at run time: restore when an agent is frozen or a voxel placed, once\n");
 }
 
+// ---- W2 ---------------------------------------------------------------------------------------------------------------
+// Hiding spots: away from the seekers, spread from the other hiders' spots, reachable, cover and hider births count.
+static void w2_spots(void) {
+    const float sk[1][3] = { { 0, 0, 0 } }, gl[1][3] = { { 30, 0, 30 } }, me[3] = { 20, 0, 20 };
+    const float c[5][3] = { { 4, 0, 4 }, { 31, 0, 31 }, { 25, 0, -20 }, { 15, 0, 25 }, { 80, 0, 80 } };
+    const uint8_t birth[5] = { 0, 0, 1, 0, 0 };
+    hns_spot_ctx_t x = { sk, 1, gl, 1, HNS_SPOT_REACH_M, 0.f };
+    CHECK(hns_spot_score(&x, c[0], me, 0, 0, 1) < 0.f, "a spot 5.7 m from a seeker");
+    CHECK(hns_spot_score(&x, c[1], me, 0, 0, 1) < 0.f && hns_spot_score(&x, c[1], me, 0, 0, 0) > 0.f, "spread is strict only");
+    CHECK(hns_spot_score(&x, c[4], me, 0, 0, 1) < 0.f && hns_spot_score(&x, c[4], me, 0, 0, 0) > 0.f, "reach is strict only");
+    float sC = hns_spot_score(&x, c[2], me, 1, 0, 1), sD = hns_spot_score(&x, c[3], me, 0, 0, 1);
+    CHECK(sD > sC && sC > 27.9f && sC < 28.0f && sD > 28.0f && sD < 28.2f, "scores C %.2f D %.2f", sC, sD);
+    int idx[HNS_SPOT_TOPK], strict = -1;
+    int m = hns_spot_rank(&x, c, birth, 5, me, idx, HNS_SPOT_TOPK, &strict);
+    CHECK(m == 2 && idx[0] == 3 && idx[1] == 2 && strict == 1, "rank m=%d %d %d strict %d", m, idx[0], idx[1], strict);
+    const uint8_t cov_none[2] = { 0, 0 }, cov_c[2] = { 0, 1 };
+    CHECK(hns_spot_final(&x, c, birth, idx, cov_none, m, me, strict) == 3, "no cover: the best ranked");
+    CHECK(hns_spot_final(&x, c, birth, idx, cov_c, m, me, strict) == 2, "cover (+10) wins");
+    CHECK(hns_spot_final(&x, c, birth, idx, 0, 0, me, strict) == -1, "nothing tested, nothing ranked");
+    // only spots that break the strict limits: the relaxed pass still yields one
+    const float c2[2][3] = { { 31, 0, 31 }, { 80, 0, 80 } };
+    m = hns_spot_rank(&x, c2, 0, 2, me, idx, HNS_SPOT_TOPK, &strict);
+    CHECK(m == 2 && strict == 0 && idx[0] == 0, "relaxed: m=%d strict=%d first=%d", m, strict, idx[0]);
+    // every candidate next to a seeker: none at all
+    const float c3[2][3] = { { 1, 0, 1 }, { -3, 0, 2 } };
+    CHECK(hns_spot_rank(&x, c3, 0, 2, me, idx, HNS_SPOT_TOPK, &strict) == 0, "all by a seeker");
+    // a flight: at least HNS_FLEE_MIN_M from the hider
+    hns_spot_ctx_t f = { sk, 1, 0, 0, HNS_FLEE_REACH_M, HNS_FLEE_MIN_M };
+    const float near_me[3] = { 22, 0, 21 };
+    CHECK(hns_spot_score(&f, near_me, me, 0, 0, 1) < 0.f && hns_spot_score(&f, c[3], me, 0, 0, 1) > 0.f, "flee minimum move");
+    // no seeker known: distance term capped, still a score
+    hns_spot_ctx_t z = { 0, 0, 0, 0, HNS_SPOT_REACH_M, 0.f };
+    CHECK(hns_spot_score(&z, c[0], me, 0, 0, 1) > 0.f, "no seekers");
+    // top-k is capped and sorted best first
+    float many[12][3]; for (int i = 0; i < 12; i++) { many[i][0] = 10.f + (float)i; many[i][1] = 0; many[i][2] = 20.f; }
+    m = hns_spot_rank(&z, many, 0, 12, me, idx, 9, &strict);
+    CHECK(m == HNS_SPOT_TOPK, "top-k cap %d", m);
+    for (int j = 1; j < m; j++) CHECK(hns_spot_score(&z, many[idx[j - 1]], me, 0, 0, 1) >= hns_spot_score(&z, many[idx[j]], me, 0, 0, 1), "sorted");
+    printf("ok   W2 spots: >= 8 m from seekers, 6 m spread and 45 m reach (relaxed when nothing else), cover +10, births +4, "
+           "flee >= 5 m, top-%d sorted\n", HNS_SPOT_TOPK);
+}
+
+// Walking: arrival, stuck, and the hiding time with a goal.
+static void w2_walk(void) {
+    float t = 0.f, d = 10.f;
+    CHECK(hns_goal_step(1.4f, 0.5f, 1.f, &t, &d, HNS_ARRIVE_M) == HNS_ARRIVED, "arrived");
+    CHECK(hns_goal_step(1.4f, 3.0f, 1.f, &t, &d, HNS_ARRIVE_M) == HNS_WALK, "a floor above is not arrived");
+    CHECK(hns_goal_step(9.6f, 0.f, 3.9f, &t, &d, HNS_ARRIVE_M) == HNS_WALK && t == 0.f, "no check before %.0f s", HNS_STUCK_S);
+    CHECK(hns_goal_step(9.5f, 0.f, 4.0f, &t, &d, HNS_ARRIVE_M) == HNS_STUCK && t == 4.f && d == 9.5f, "0.5 m in 4 s: stuck");
+    CHECK(hns_goal_step(8.0f, 0.f, 8.0f, &t, &d, HNS_ARRIVE_M) == HNS_WALK && d == 8.f, "1.5 m in 4 s: walking");
+    float t2 = 100.f;
+    CHECK(!hns_hide_due_w2(2, 101.f, t2, 0.f, 1, 0, 0) && hns_hide_due_w2(2, 101.f, t2, 0.f, 1, 1, 0), "hide on arrival");
+    CHECK(!hns_hide_due_w2(2, 109.f, t2, 0.f, 0, 0, 0) && hns_hide_due_w2(2, 110.f, t2, 0.f, 0, 0, 0), "no goal: W1's 10 s rule");
+    CHECK(!hns_hide_due_w2(2, 129.f, t2, 0.f, 1, 0, 0) && hns_hide_due_w2(2, 130.f, t2, 0.f, 1, 0, 0), "deadline 30 s in");
+    CHECK(!hns_hide_due_w2(2, 101.f, t2, 102.f, 1, 1, 0) && !hns_hide_due_w2(2, 140.f, 0.f, 0.f, 1, 1, 0), "retry wait; no t2");
+    CHECK(hns_hide_due_w2(3, 150.f, t2, 0.f, 1, 1, 0) && hns_hide_due_w2(3, 150.f, t2, 0.f, 0, 0, 0) &&
+          !hns_hide_due_w2(3, 150.f, t2, 0.f, 1, 0, 0) && !hns_hide_due_w2(3, 150.f, t2, 0.f, 0, 0, 1) &&
+          !hns_hide_due_w2(1, 150.f, t2, 0.f, 0, 0, 0), "seek phase: a hider that never hid, on arrival or without a goal");
+    hns_bot_t b; memset(&b, 0, sizeof b);
+    b.used = 1; b.role = HNS_TEAM_HIDER; b.warped = 1;
+    CHECK(!hns_spot_due(2, 100.9f, t2, &b) && hns_spot_due(2, 101.f, t2, &b) && !hns_spot_due(2, 130.f, t2, &b) &&
+          !hns_spot_due(3, 110.f, t2, &b) && !hns_spot_due(2, 110.f, 0.f, &b), "spot due 1 s .. 30 s into the hide phase");
+    b.warped = 0; CHECK(!hns_spot_due(2, 110.f, t2, &b), "after the draw placement"); b.warped = 1;
+    b.goal_kind = HNS_GOAL_SPOT; CHECK(!hns_spot_due(2, 110.f, t2, &b), "not with a goal"); b.goal_kind = 0;
+    b.placed = 1; CHECK(!hns_spot_due(2, 110.f, t2, &b), "not hidden"); b.placed = 0;
+    b.spot_tries = HNS_SPOT_REPICKS; CHECK(hns_spot_due(2, 110.f, t2, &b), "re-picks left");
+    b.spot_tries = HNS_SPOT_REPICKS + 1; CHECK(!hns_spot_due(2, 110.f, t2, &b), "at most %d spots", HNS_SPOT_REPICKS + 1);
+    printf("ok   W2 walk: arrival 1.5 m (same floor), stuck after 4 s with < 1 m gain, hide on arrival / W1 rule / 30 s deadline, "
+           "spot due 1..30 s, %d spots at most\n", HNS_SPOT_REPICKS + 1);
+}
+
+// Flight triggers: the nervous roll, once per episode.
+static void w2_flee(void) {
+    float t0 = 0.f; uint8_t rolled = 0;
+    CHECK(!hns_nervous_step(1, 10.f, &t0, &rolled, 0.f) && t0 == 10.f, "episode starts");
+    CHECK(!hns_nervous_step(1, 11.4f, &t0, &rolled, 0.f) && !rolled, "before %.1f s", HNS_NEAR_S);
+    CHECK(hns_nervous_step(1, 11.5f, &t0, &rolled, 0.39f) && rolled, "roll below %.1f: flee", HNS_NERVOUS_CHANCE);
+    CHECK(!hns_nervous_step(1, 20.f, &t0, &rolled, 0.f), "one roll per episode");
+    CHECK(!hns_nervous_step(0, 21.f, &t0, &rolled, 0.f) && t0 == 0.f && !rolled, "the seeker steps away: episode over");
+    hns_nervous_step(1, 30.f, &t0, &rolled, 0.f);
+    CHECK(!hns_nervous_step(1, 31.6f, &t0, &rolled, 0.41f) && rolled, "roll above: stays");
+    t0 = 0.f; rolled = 0;
+    CHECK(!hns_nervous_step(1, 0.f, &t0, &rolled, 0.f) && t0 > 0.f, "an episode starting at time 0 still counts");
+    CHECK(!strcmp(hns_flee_name(HNS_FLEE_DAMAGED), "damaged") && !strcmp(hns_flee_name(HNS_FLEE_FOUND), "found") &&
+          !strcmp(hns_flee_name(HNS_FLEE_NERVOUS), "nervous"), "flee names");
+    printf("ok   W2 flee: a seeker within %.0f m for %.1f s -> one %.0f %% roll per episode\n", HNS_NEAR_M, HNS_NEAR_S, HNS_NERVOUS_CHANCE * 100.f);
+}
+
+// The sweep: balanced sectors (every point once), nearest-unvisited order, restart, fallbacks.
+static void w2_sweep(void) {
+    static float p[37][3];
+    for (int i = 0; i < 37; i++) {   // a ring of 30 plus 7 inner points, unevenly spaced
+        float a = (float)i * 0.37f + (i % 3) * 0.05f, r = i < 30 ? 40.f : 8.f;
+        p[i][0] = 100.f + r * cosf(a); p[i][1] = 3.f; p[i][2] = -50.f + r * sinf(a);
+    }
+    int16_t sec[37];
+    for (int k = 1; k <= 5; k++) {
+        int got = hns_sectors(p, 37, k, sec);
+        int cnt[8] = { 0 };
+        for (int i = 0; i < 37; i++) { CHECK(sec[i] >= 0 && sec[i] < got, "point %d sector %d of %d", i, sec[i], got); if (sec[i] >= 0 && sec[i] < 8) cnt[sec[i]]++; }
+        int lo = 99, hi = 0, sum = 0;
+        for (int j = 0; j < got; j++) { lo = cnt[j] < lo ? cnt[j] : lo; hi = cnt[j] > hi ? cnt[j] : hi; sum += cnt[j]; }
+        CHECK(got == k && sum == 37 && hi - lo <= 1, "k=%d: %d sectors, sizes %d..%d, sum %d", k, got, lo, hi, sum);
+        // contiguous in angle: sorted by angle, the sector never goes down
+        float cx = 0, cz = 0; for (int i = 0; i < 37; i++) { cx += p[i][0]; cz += p[i][2]; } cx /= 37.f; cz /= 37.f;
+        for (int i = 0; i < 37; i++) for (int j = 0; j < 37; j++)
+            if (atan2f(p[i][2] - cz, p[i][0] - cx) < atan2f(p[j][2] - cz, p[j][0] - cx)) CHECK(sec[i] <= sec[j], "k=%d: sectors not contiguous", k);
+    }
+    CHECK(hns_sectors(p, 3, 9, sec) == 3 && hns_sectors(p, 37, 0, sec) == 1 && hns_sectors(p, 0, 3, sec) == 0, "k clamps");
+    CHECK(hns_sectors(p, 37, 20, sec) == 8, "at most 8 sectors");
+    // nearest unvisited within the sector, then start over
+    static const float line[5][3] = { { 3, 0, 0 }, { 6, 0, 0 }, { 9, 0, 0 }, { 12, 0, 0 }, { -50, 0, 0 } };
+    const int16_t ls[5] = { 0, 0, 0, 0, 1 };
+    uint64_t vis[4] = { 0, 0, 0, 0 };
+    float me[3] = { 0, 0, 0 };
+    int order[4];
+    for (int s = 0; s < 4; s++) {
+        int i = hns_patrol_next(line, 5, ls, 0, vis, me);
+        order[s] = i;
+        if (i < 0) break;
+        hns_vis_set(vis, i); memcpy(me, line[i], sizeof me);
+    }
+    CHECK(order[0] == 0 && order[1] == 1 && order[2] == 2 && order[3] == 3, "sweep order %d %d %d %d", order[0], order[1], order[2], order[3]);
+    int again = hns_patrol_next(line, 5, ls, 0, vis, me);
+    CHECK(again == 2 && !hns_vis_get(vis, 0) && !hns_vis_get(vis, 3), "sector done: starts over at the nearest other point (%d)", again);
+    // a sector whose only point is where the seeker stands: any other point
+    uint64_t v2[4] = { 0, 0, 0, 0 };
+    float at50[3] = { -50, 0, 0 };
+    CHECK(hns_patrol_next(line, 5, ls, 1, v2, at50) == 0, "lone sector falls back to the nearest point elsewhere");
+    float on[3] = { 3, 0, 0 };
+    CHECK(hns_patrol_next(line, 1, ls, 0, v2, on) == -1, "nothing farther than %.0f m", HNS_PATROL_ARRIVE_M);
+    CHECK(!hns_vis_get(vis, -1) && !hns_vis_get(vis, HNS_PTS_MAX), "visited bits: range");
+    hns_vis_set(vis, -1); hns_vis_set(vis, HNS_PTS_MAX); hns_vis_set(vis, 255);
+    CHECK(hns_vis_get(vis, 255), "bit 255");
+    printf("ok   W2 sweep: balanced contiguous sectors (1..8), nearest unvisited, start over, lone-sector fallback\n");
+}
+
+// T4b verdict, H_FAR site.
+static void w2_t4b_far(void) {
+    CHECK(hns_t4b_verdict(100, 100, 10.f, 15.9f) == HNS_T4B_WAIT && hns_t4b_verdict(100, 100, 10.f, 16.f) == HNS_T4B_NONE &&
+          hns_t4b_verdict(100, 80, 10.f, 11.f) == HNS_T4B_HIT && hns_t4b_verdict(100, 0, 10.f, 11.f) == HNS_T4B_HIT &&
+          hns_t4b_verdict(-1, 50, 10.f, 11.f) == HNS_T4B_WAIT && hns_t4b_verdict(100, -1, 10.f, 17.f) == HNS_T4B_NONE,
+          "T4b verdicts");
+    // FindFarTarget: HTProtect-encrypted at rest, decoded `sub sp,sp,#0xb0` (dg6 + chk/w.py), the same first word as
+    // FindClosetTarget (core's H_CLOSE), PC-independent, so the generic slot runs it from the trampoline.
+    CHECK(HNS_RVA_FARTARGET == 0x322EA68ULL && HNS_FAR_W0 == 0xD102C3FFu, "H_FAR site");
+    CHECK(HNS_RVA_FARTARGET >= 0x2CC6000ULL && HNS_RVA_FARTARGET < 0x36C6000ULL, "H_FAR is in the encrypted range");
+    CHECK((HNS_FAR_W0 & 0xFF8003FFu) == 0xD10003FFu, "sub sp, sp, #imm");
+    // PatrolState look: SearchState's own constants (dg6): CheckEnemy(50.0) at 0x4140E3C (`mov w8,#0x42480000`), the new
+    // AttackState's delay 0.2f (0x4140E64/68 movz/movk 0x3E4CCCCD) stored at +0x18; ChangeState encrypted, object_new clear
+    float fifty = HNS_CHK_ANGLE, two = 0.2f; uint32_t wf, wd;
+    memcpy(&wf, &fifty, 4); memcpy(&wd, &two, 4);
+    CHECK(wf == 0x42480000u && wd == 0x3E4CCCCDu && HNS_ATTACK_DELAY == 0x18 && HNS_LOOK_EVERY == 0.25f, "PatrolState look constants");
+    CHECK(HNS_RVA_CHANGESTATE >= 0x2CC6000ULL && HNS_RVA_CHANGESTATE < 0x36C6000ULL && HNS_RVA_OBJNEW < 0x2CC6000ULL &&
+          (HNS_W_OBJNEW >> 26) == 0x05, "ChangeState encrypted, object_new a plain `b` thunk");
+    printf("ok   W2 T4b verdict (damage / %.0f s without), H_FAR site 0x322EA68 D102C3FF, PatrolState look constants\n", HNS_T4B_WAIT_S);
+}
+
 int main(void) {
     w0_switch();
     label_word();
@@ -371,6 +529,11 @@ int main(void) {
     w1_seekers();
     w1_hider_births();
     w1_off_restore();
+    w2_spots();
+    w2_walk();
+    w2_flee();
+    w2_sweep();
+    w2_t4b_far();
     if (g_bad) { printf("hns self-test FAILED\n"); return 1; }
     printf("hns self-test passed\n");
     return 0;

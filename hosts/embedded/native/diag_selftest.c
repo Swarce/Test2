@@ -52,11 +52,12 @@ static void table_tags(void) {
         for (int k = 0; k < N_CNR_TRACE_FORBIDDEN; k++)
             CHECK(CNR_TRACE_FORBIDDEN_RVAS[k] != t->rva, "%s hooks a first word a Tier 3 group owns (hns W1)", t->name);
     }
-    // the forbidden list is exactly W1's hook sites (hns_pure.h)
-    CHECK(N_CNR_TRACE_FORBIDDEN == 2 + HNS_GETTERS && CNR_TRACE_FORBIDDEN_RVAS[0] == HNS_ROLE_RVA &&
-          CNR_TRACE_FORBIDDEN_RVAS[1] == HNS_HBX_RVA, "forbidden rvas are not H_ROLE / H_HBX first");
+    // the forbidden list is exactly the hns group's hook sites (hns_pure.h): W1's H_ROLE, H_HBX, W2's H_FAR, the getters
+    CHECK(N_CNR_TRACE_FORBIDDEN == 3 + HNS_GETTERS && CNR_TRACE_FORBIDDEN_RVAS[0] == HNS_ROLE_RVA &&
+          CNR_TRACE_FORBIDDEN_RVAS[1] == HNS_HBX_RVA && CNR_TRACE_FORBIDDEN_RVAS[2] == HNS_RVA_FARTARGET,
+          "forbidden rvas are not H_ROLE / H_HBX / H_FAR first");
     for (int k = 0; k < HNS_GETTERS; k++)
-        CHECK(CNR_TRACE_FORBIDDEN_RVAS[2 + k] == HNS_GETTER_SITES[k].rva, "forbidden rva %d is not getter %s", 2 + k, HNS_GETTER_SITES[k].name);
+        CHECK(CNR_TRACE_FORBIDDEN_RVAS[3 + k] == HNS_GETTER_SITES[k].rva, "forbidden rva %d is not getter %s", 3 + k, HNS_GETTER_SITES[k].name);
     CHECK(nf == CNR_TRACE_FUNC_EXPECTED, "%d functional entries, the build expects %d", nf, CNR_TRACE_FUNC_EXPECTED);
     CHECK(nd == CNR_TRACE_DIAG_EXPECTED, "%d diagnostic entries, the build expects %d", nd, CNR_TRACE_DIAG_EXPECTED);
     CHECK(nf + nd == N_TRACE_TARGETS, "%d tagged of %d", nf + nd, N_TRACE_TARGETS);

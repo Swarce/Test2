@@ -252,6 +252,26 @@ typedef struct {
     float next_onmesh;               // seeker: next "still on the nav mesh" check (K4 mitigation on map 32)
     uint8_t offmesh_n;               // seeker: off-mesh moves this match (K4 mitigation; at most HNS_OFFMESH_MAX)
     uintptr_t pos_arr; uint32_t pos_gch;   // the bot's byte[3] for GetHideNSeekBlockPosition (strong GC handle)
+    // W2 (hns_pure.h "W2" below): the walking goal (a hiding spot, a flee point or a sweep point), its progress, the
+    // seeker's sector and visited points, the hider's flee triggers.
+    float goal[3];                   // where the bot walks (answered by FindClosetTarget / FindFarTarget, set with SetDestination)
+    uint8_t goal_kind;               // HNS_GOAL_* (0 = none)
+    uint8_t arrived;                 // reached the goal (it stays the answer, so stock does not walk the bot away)
+    uint8_t spot_tries;              // hiding spots chosen this match (the first + re-picks after a stuck walk)
+    uint8_t flee_req;                // hider: flee at the next tick (damaged, found, nervous)
+    uint8_t flee_why;                // HNS_FLEE_* of the pending / last flee
+    uint8_t rolled;                  // hider: the nervous roll of the current "seeker close" episode was made
+    int16_t sector;                  // seeker: its sweep sector (-1 = not assigned yet)
+    int16_t goal_ix;                 // seeker: the point index of the current sweep goal (-1 = none)
+    float chk_t, chk_d;              // goal progress: last check time and distance (hns_goal_step)
+    float next_dest;                 // next SetDestination refresh
+    float near_t0;                   // hider: when the current "seeker within HNS_NEAR_M" episode began (0 = none)
+    float chase_until;               // seeker: no sweep goal until then (it is fighting / searching a target)
+    float pause_until;               // seeker: looks around at a reached sweep point until then
+    float next_look;                 // seeker: next acquisition check while the stock machine has it in PatrolState
+    uint64_t vis[4];                 // seeker: visited sweep points (bit i = point i, HNS_PTS_MAX = 256)
+    float bad_goal[3]; uint8_t has_bad;   // hider: the last spot it got stuck walking to (avoided like another hider's spot)
+    uint8_t hide_fails;              // hider: refused hides at the reached spot (HNS_SPOT_HIDE_FAILS drops the spot)
 } hns_bot_t;
 typedef struct { hns_bot_t b[HNS_MAX_BOTS]; int n; } hns_tab_t;
 
@@ -269,6 +289,7 @@ static inline int hns_tab_role(hns_tab_t *t, uintptr_t nc, uintptr_t native, int
         if (i < 0) return -1;
         memset(&t->b[i], 0, sizeof t->b[i]);
         t->b[i].used = 1; t->n++;
+        t->b[i].sector = -1; t->b[i].goal_ix = -1;
     }
     hns_bot_t *b = &t->b[i];
     b->nc = nc; b->nc_native = native; b->pid = pid; b->role = (uint8_t)role;
@@ -478,6 +499,230 @@ static inline int hns_offmesh_may_move(const hns_bot_t *b) { return b->offmesh_n
 // AttackState::Execute (H_EXEC): skipped for a hider (hiders never shoot; a hider that stock OnDamaged retargeted stays
 // still) and for a seeker frozen in the hide phase. CheckEnemy (H_CHK): -1 = not ours (stock), else the hns answer.
 static inline int hns_exec_skip(const hns_bot_t *b) { return b && b->used && (hns_is_hider(b) || b->frozen); }
+
+// =====================================================================================================================
+// W2: hider and seeker behaviour, basic (design Part C W2 / C.3 step 9; research hide_and_seek.md 6.2 / 6.3). The device
+// glue is in hns_bots.c; every decision rule is here and host-tested by hns_selftest.c.
+//
+// Walking: the stock state machine walks a bot to whatever AILogic::FindClosetTarget (SearchState) or FindFarTarget
+// (PatrolState) answers, re-asking every 1-5 s (SearchState::Execute 0x4140C9C / PatrolState::Execute 0x4141418, then
+// SetDestination). For a tracked mode-7 bot with a goal both answer the goal (H_CLOSE in core, H_FAR new in group hns),
+// and the controller also calls SetDestination itself when the goal changes and every HNS_GOAL_REFRESH_S (a hider whose
+// stock OnDamaged switched it to AttackState never runs SearchState again: H_EXEC skips AttackState for hiders).
+//   hider, hide phase: 1 s in (the seekers are placed by then) it picks a hiding spot (nav points and, on real maps,
+//          hider births; reachable within the hide phase, >= 8 m from every seeker, >= 6 m from other hiders' spots,
+//          far from the seekers, covered from the nearest seeker by one Linecast for the best HNS_SPOT_TOPK), walks there
+//          and hides on arrival; a walk that makes no progress for HNS_STUCK_S re-picks once or twice, then the bot
+//          hides where it stands; at the latest HNS_HIDE_DEADLINE_S into the hide phase it hides where it stands.
+//   hider, seek phase: stays still (agent off). It flees when damaged, when found by a seeker (W1 detection) or, with
+//          chance HNS_NERVOUS_CHANCE once per episode, when a seeker stays within HNS_NEAR_M for HNS_NEAR_S: unhide, run
+//          to a point away from the seekers, re-hide there once no seeker is within 6 m (W1's re-hide rule).
+//   seeker, seek phase: the sweep points (nav points + hider births) are split into one balanced angular sector per bot
+//          seeker at the edge into phase 3; each seeker walks to the nearest unvisited point of its sector, looks around
+//          HNS_PAUSE_S there, and starts over when the sector is done. Acquisition (H_CHK) and detection (W1, now also
+//          the hidden human: risk T4b) interrupt the sweep for HNS_CHASE_S; the stock AttackState does the shooting.
+// =====================================================================================================================
+#define HNS_RVA_FARTARGET  0x322EA68ULL   // AILogic::FindFarTarget(Int32) : Vector3 (PatrolState's goal), enc
+#define HNS_FAR_W0         0xD102C3FFu    // sub sp,sp,#0xb0 (decoded; same shape as FindClosetTarget 0x322E5A8)
+#define HNS_PTS_MAX        256            // sweep / spot candidates (nav points + hider births)
+#define HNS_SPOT_AFTER_S   1.0f           // the spot is chosen 1 s into the hide phase (the seekers are placed first)
+#define HNS_HIDE_DEADLINE_S 30.0f         // hide where it stands at the latest 30 s into the 45 s hide phase
+#define HNS_SPOT_SEEKER_MIN_M 8.0f        // a spot is never this close to a seeker
+#define HNS_SPOT_SPREAD_M  6.0f           // ... nor this close to another hider's spot (relaxed when nothing else is left)
+#define HNS_SPOT_REACH_M   45.0f          // ... nor farther than this from the hider (relaxed likewise)
+#define HNS_SPOT_TOPK      4              // the best candidates whose cover is tested (one Linecast each)
+#define HNS_SPOT_REPICKS   2              // re-picks after a stuck walk or a refused spot (3 spots in all)
+#define HNS_SPOT_HIDE_FAILS 3             // refused hides at a reached spot before it is dropped like a stuck one
+#define HNS_NEAR_EVERY     0.25f          // a hidden hider checks for a close seeker this often
+#define HNS_FLEE_REACH_M   40.0f
+#define HNS_FLEE_MIN_M     5.0f           // a flee point is at least this far from the hider
+#define HNS_ARRIVE_M       1.5f           // x/z distance that counts as arrived (and |dy| < HNS_ARRIVE_DY)
+#define HNS_ARRIVE_DY      2.5f
+#define HNS_PATROL_ARRIVE_M 2.0f
+#define HNS_STUCK_S        4.0f           // progress check period of a walk
+#define HNS_STUCK_GAIN_M   1.0f           // less gain than this over one period = stuck
+#define HNS_GOAL_REFRESH_S 2.0f
+#define HNS_NEAR_M         3.0f
+#define HNS_NEAR_S         1.5f
+#define HNS_NERVOUS_CHANCE 0.4f
+#define HNS_CHASE_S        8.0f
+#define HNS_PAUSE_S        1.5f
+#define HNS_T4B_WAIT_S     6.0f           // a hidden human a bot seeker targets: damage within this, or "no damage"
+#define HNS_T4B_COOLDOWN_S 15.0f          // after "no damage": the human is not detected again for this long
+// Only SearchState (0x4140E4C) and WarnningState (0x4141224) call CheckEnemy (xref), so a seeker the stock machine put in
+// PatrolState walks its sweep blind (it switches state with chance 2/10 per 3-5 s tick). W2 looks for it: every
+// HNS_LOOK_EVERY a seeker in PatrolState runs the mode-7 acquisition (hns_chk) and, on a hit, enters AttackState exactly as
+// SearchState does (0x4140E54..0x4140E9C): new AttackState (klass from the slot SearchState loads), delay +0x18 = 0.2,
+// AILogic::ChangeState.
+#define HNS_LOOK_EVERY     0.25f
+#define HNS_CHK_ANGLE      50.0f          // SearchState's CheckEnemy argument (0x4140E3C mov w8,#0x42480000)
+#define HNS_RVA_CHANGESTATE 0x322CB68ULL  // AILogic::ChangeState(AIState), enc, decoded `str x30,[sp,#-0x20]!`
+#define HNS_W_CHANGESTATE  0xF81E0FFEu
+#define HNS_RVA_OBJNEW     0x2BC1CDCULL   // the codegen object_new thunk generated code calls (`b` Object::New), clear
+#define HNS_W_OBJNEW       0x1401912Cu
+#define HNS_RVA_GOT_ATTACK 0x7304AE0ULL   // the AttackState klass slot (SearchState 0x4140E58 `ldr x8,[x8,#0xae0]`)
+#define HNS_ATTACK_DELAY   0x18           // AttackState.delay (0x4140E74 `str w8,[x0,#0x18]`, w8 = 0.2f)
+#define HNS_SPD_WALK       5.0f           // SetSpeed values (stock SearchState / PatrolState use 3 .. 6.5)
+#define HNS_SPD_FLEE       6.5f
+#define HNS_SPD_SWEEP      4.5f
+enum { HNS_GOAL_NONE = 0, HNS_GOAL_SPOT, HNS_GOAL_FLEE, HNS_GOAL_SWEEP };
+enum { HNS_FLEE_DAMAGED = 1, HNS_FLEE_FOUND, HNS_FLEE_NERVOUS };
+static inline const char *hns_flee_name(int w) {
+    return w == HNS_FLEE_DAMAGED ? "damaged" : w == HNS_FLEE_FOUND ? "found" : w == HNS_FLEE_NERVOUS ? "nervous" : "?";
+}
+static inline float hns_dxz(const float a[3], const float b[3]) {
+    float dx = a[0] - b[0], dz = a[2] - b[2];
+    return sqrtf(dx * dx + dz * dz);
+}
+
+// ---- hiding spots and flee points ---------------------------------------------------------------------------------------
+// Score of candidate p for a hider at `me`; < 0 = rejected. Threats are the seekers (bots and the human seeker), `goals`
+// the other hiders' spots. strict: also the spread and reach limits (the second pass drops them, so a crowded or small
+// map still yields a spot). The score prefers far from the seekers (capped at 30 m), covered (+10), hider births (+4)
+// and close to the hider (-0.15 per m).
+typedef struct {
+    const float (*sk)[3]; int ns;        // threats
+    const float (*goals)[3]; int ng;     // other hiders' spots
+    float reach, min_move;               // max / min x/z distance from the hider
+} hns_spot_ctx_t;
+static inline float hns_spot_score(const hns_spot_ctx_t *x, const float p[3], const float me[3], int birth, int covered, int strict) {
+    float dseek = 60.f;
+    for (int i = 0; i < x->ns; i++) { float d = hns_dxz(p, x->sk[i]); if (d < dseek) dseek = d; }
+    if (x->ns > 0 && dseek < HNS_SPOT_SEEKER_MIN_M) return -1.f;
+    float dme = hns_dxz(p, me);
+    if (dme < x->min_move) return -1.f;
+    if (strict) {
+        if (dme > x->reach) return -1.f;
+        for (int i = 0; i < x->ng; i++) if (hns_dxz(p, x->goals[i]) < HNS_SPOT_SPREAD_M) return -1.f;
+    }
+    float s = (dseek < 30.f ? dseek : 30.f) + (covered ? 10.f : 0.f) + (birth ? 4.f : 0.f) - 0.15f * dme;
+    return s > 0.001f ? s : 0.001f;
+}
+// The best k candidates by score without cover (best first) into out; returns how many. *strict_out: 1 when the strict
+// pass found any, 0 when they come from the relaxed pass.
+static inline int hns_spot_rank(const hns_spot_ctx_t *x, const float (*c)[3], const uint8_t *birth, int n, const float me[3],
+                                int *out, int k, int *strict_out) {
+    if (k > HNS_SPOT_TOPK) k = HNS_SPOT_TOPK;
+    for (int pass = 1; pass >= 0; pass--) {
+        float sc[HNS_SPOT_TOPK]; int m = 0;
+        for (int i = 0; i < n; i++) {
+            float s = hns_spot_score(x, c[i], me, birth ? birth[i] : 0, 0, pass);
+            if (s < 0.f) continue;
+            int j = m < k ? m++ : k;                 // insertion into the sorted top-k
+            if (j == k) { if (s <= sc[k - 1]) continue; j = k - 1; }
+            while (j > 0 && sc[j - 1] < s) { sc[j] = sc[j - 1]; out[j] = out[j - 1]; j--; }
+            sc[j] = s; out[j] = i;
+        }
+        if (m > 0) { if (strict_out) *strict_out = pass; return m; }
+    }
+    if (strict_out) *strict_out = 0;
+    return 0;
+}
+// After the device tested cover for the ranked candidates: the index (into c) with the best score including cover, -1
+// when m is 0. Ties keep the earlier (better ranked) one.
+static inline int hns_spot_final(const hns_spot_ctx_t *x, const float (*c)[3], const uint8_t *birth, const int *idx,
+                                 const uint8_t *covered, int m, const float me[3], int strict) {
+    int best = -1; float bs = -1.f;
+    for (int j = 0; j < m; j++) {
+        float s = hns_spot_score(x, c[idx[j]], me, birth ? birth[idx[j]] : 0, covered ? covered[j] : 0, strict);
+        if (s > bs) { bs = s; best = idx[j]; }
+    }
+    return best;
+}
+
+// ---- walking: arrival and stuck --------------------------------------------------------------------------------------
+enum { HNS_WALK = 0, HNS_ARRIVED, HNS_STUCK };
+// One progress step: arrived within arrive_m (x/z) and |dy| < HNS_ARRIVE_DY; stuck when one HNS_STUCK_S period gained
+// less than HNS_STUCK_GAIN_M. *chk_t / *chk_d: the last check (set them to now / the start distance at the goal).
+static inline int hns_goal_step(float dxz, float dy, float now, float *chk_t, float *chk_d, float arrive_m) {
+    if (dxz <= arrive_m && fabsf(dy) < HNS_ARRIVE_DY) return HNS_ARRIVED;
+    if (now - *chk_t >= HNS_STUCK_S) {
+        int stuck = *chk_d - dxz < HNS_STUCK_GAIN_M;
+        *chk_t = now; *chk_d = dxz;
+        if (stuck) return HNS_STUCK;
+    }
+    return HNS_WALK;
+}
+// W2's hiding time: in the hide phase on arrival, without a goal from HNS_HIDE_AFTER_S on (no spot found: W1's rule),
+// and at the latest HNS_HIDE_DEADLINE_S in; in the seek phase a hider that never hid (not flushed) hides on arrival or
+// without a goal. Retries wait for next_try.
+static inline int hns_hide_due_w2(int phase, float now, float t2, float next_try, int has_goal, int arrived, int flushed) {
+    if (now < next_try) return 0;
+    if (phase == 2)
+        return t2 > 0.f && (arrived || (!has_goal && now >= t2 + HNS_HIDE_AFTER_S) || now >= t2 + HNS_HIDE_DEADLINE_S);
+    if (phase == 3) return !flushed && (arrived || !has_goal);
+    return 0;
+}
+// The spot choice is due in the hide phase from HNS_SPOT_AFTER_S on (placed at the draw already, not hidden, no goal), at
+// most 1 + HNS_SPOT_REPICKS times per match (a stuck walk drops its goal and the next tick picks again).
+static inline int hns_spot_due(int phase, float now, float t2, const hns_bot_t *b) {
+    return phase == 2 && t2 > 0.f && now >= t2 + HNS_SPOT_AFTER_S && now < t2 + HNS_HIDE_DEADLINE_S && b->warped && !b->placed &&
+           b->goal_kind == HNS_GOAL_NONE && b->spot_tries <= HNS_SPOT_REPICKS;
+}
+
+// ---- flee triggers -----------------------------------------------------------------------------------------------------
+// A hidden hider with a seeker within HNS_NEAR_M: the episode starts at the first such tick; after HNS_NEAR_S one roll
+// against HNS_NERVOUS_CHANCE decides (once per episode); a seeker that steps away ends the episode. 1 = flee now.
+static inline int hns_nervous_step(int near, float now, float *t0, uint8_t *rolled, float roll) {
+    if (!near) { *t0 = 0.f; *rolled = 0; return 0; }
+    if (*t0 <= 0.f) { *t0 = now > 0.f ? now : 1e-3f; return 0; }
+    if (*rolled || now - *t0 < HNS_NEAR_S) return 0;
+    *rolled = 1;
+    return roll < HNS_NERVOUS_CHANCE;
+}
+
+// ---- the seekers' sweep ------------------------------------------------------------------------------------------------
+// Balanced angular sectors around the points' centroid: the points sorted by angle are cut into k runs whose sizes
+// differ by at most one; every point gets exactly one sector in 0..k-1 (k is clamped to 1..min(n, 8)).
+static inline int hns_sectors(const float (*p)[3], int n, int k, int16_t *sec) {
+    if (n <= 0) return 0;
+    if (n > HNS_PTS_MAX) n = HNS_PTS_MAX;
+    if (k < 1) k = 1;
+    if (k > 8) k = 8;
+    if (k > n) k = n;
+    float cx = 0.f, cz = 0.f;
+    for (int i = 0; i < n; i++) { cx += p[i][0]; cz += p[i][2]; }
+    cx /= (float)n; cz /= (float)n;
+    float ang[HNS_PTS_MAX]; int ord[HNS_PTS_MAX];
+    for (int i = 0; i < n; i++) {
+        ang[i] = atan2f(p[i][2] - cz, p[i][0] - cx);
+        int j = i;
+        while (j > 0 && ang[ord[j - 1]] > ang[i]) { ord[j] = ord[j - 1]; j--; }
+        ord[j] = i;
+    }
+    for (int r = 0; r < n; r++) sec[ord[r]] = (int16_t)(r * k / n);
+    return k;
+}
+static inline int hns_vis_get(const uint64_t v[4], int i) { return i >= 0 && i < HNS_PTS_MAX && ((v[i >> 6] >> (i & 63)) & 1u); }
+static inline void hns_vis_set(uint64_t v[4], int i) { if (i >= 0 && i < HNS_PTS_MAX) v[i >> 6] |= (uint64_t)1 << (i & 63); }
+// The next sweep point for a seeker at `me` in sector `my`: the nearest unvisited point of the sector farther than
+// HNS_PATROL_ARRIVE_M; when the sector is done its visited bits are cleared and it starts over; a sector with no other
+// point (the seeker stands on its only one) falls back to the nearest point of any sector (all bits cleared). -1 when
+// there is no point farther than HNS_PATROL_ARRIVE_M at all.
+static inline int hns_patrol_next(const float (*p)[3], int n, const int16_t *sec, int my, uint64_t vis[4], const float me[3]) {
+    if (n > HNS_PTS_MAX) n = HNS_PTS_MAX;
+    for (int round = 0; round < 3; round++) {
+        int best = -1; float bd = 1e30f;
+        for (int i = 0; i < n; i++) {
+            if (round < 2 && sec[i] != my) continue;
+            if (hns_vis_get(vis, i)) continue;
+            float d = hns_dxz(p[i], me);
+            if (d <= HNS_PATROL_ARRIVE_M || d >= bd) continue;
+            bd = d; best = i;
+        }
+        if (best >= 0) return best;
+        if (round == 0) for (int i = 0; i < n; i++) if (sec[i] == my) vis[i >> 6] &= ~((uint64_t)1 << (i & 63));
+        if (round == 1) memset(vis, 0, 4 * sizeof vis[0]);
+    }
+    return -1;
+}
+
+// ---- T4b: does a bot seeker's shot damage the hidden human? -------------------------------------------------------------
+enum { HNS_T4B_WAIT = 0, HNS_T4B_HIT, HNS_T4B_NONE };
+static inline int hns_t4b_verdict(int32_t hp0, int32_t hp, float t0, float now) {
+    if (hp >= 0 && hp0 > 0 && hp < hp0) return HNS_T4B_HIT;
+    return now - t0 >= HNS_T4B_WAIT_S ? HNS_T4B_NONE : HNS_T4B_WAIT;
+}
 
 // ---- switches -------------------------------------------------------------------------------------------------------
 // files/cnr_no_hns turns W1 off together with W0 (the "hns" group is not installed; at run time its hooks forward to stock

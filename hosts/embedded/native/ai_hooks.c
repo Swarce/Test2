@@ -934,6 +934,7 @@ static void pk_heal(void *self) {
 static int hns_exec_skip_ai(void *ai);
 static int hns_chk(void *ai, float angle);
 static void hns_pre_dmg(void *ai, const uint8_t *a);
+static int hns_goal_of(void *ai, t3_v3 *out);
 static void h_exec(void *self, void *ai, const void *mi) {
     g_st_exec++;
     if (hns_exec_skip_ai(ai)) return;            // hide and seek: hiders never shoot, seekers frozen in the hide phase
@@ -986,6 +987,7 @@ static t3_v3 h_hide(void *ai, const void *mi) {  // mi is GARBAGE (callers set o
 #define LK_GOOD_R   4.0f
 static t3_v3 h_closest(void *ai, int32_t addtive, const void *mi) {
     g_st_close++;
+    { t3_v3 g; if (hns_goal_of(ai, &g)) return g; }   // hide and seek W2: a tracked bot walks to its own goal
     t3_bot_t *e = t3_enter(ai, &g_busy_close);
     if (!e) return o_closest(ai, addtive, mi);
     void *st = T3_RD(void *, ai, AI_STATE);      // the calling SearchState (only caller: 0x4140C9C)
@@ -1586,7 +1588,8 @@ static const t3_sentinel_t g_t3_sent_b5[] = {
     { 0x322F808u,         0x3941A668u, 1, "SetAttackState: ldrb w8,[x19,#0x69] (AILogic.isReloading)" },
 };
 
-// ---- group "hns": hide and seek W1 (hns_bots.c). Needs core, b2 (H_CHK targeting) and b3 (H_DMG); files/cnr_no_hns
+// ---- group "hns": hide and seek W1 + W2 (hns_bots.c). W2 adds H_FAR (PatrolState's goal; H_CLOSE in core answers the
+// same goal for SearchState). Needs core, b2 (H_CHK targeting) and b3 (H_DMG); files/cnr_no_hns
 // turns it off (together with W0). H_ROLE replaced W0's entry trace on the same first word (trace_targets.h has no row
 // for 0x331FB3C any more, or this expect word would never match). Every site is HTProtect-encrypted at rest: the expect
 // words are the decoded ones (dg6 + chk/w.py), and the install waits until they read back decoded.
@@ -1597,6 +1600,7 @@ static t3_hook_t g_t3_hooks_hns[] = {
     { "NetworkCharacter::GetHideNSeekBlockID",       0x32AADACu, 0xF81E0FFEu, 1, (void *)h_gid,  (void *)&o_gid,  0, 0, 0 },
     { "NetworkCharacter::GetHideNSeekHideTime",      0x32AAE80u, 0xF81E0FFEu, 1, (void *)h_ght,  (void *)&o_ght,  0, 0, 0 },
     { "HitBox_Player::TakeDamage",                   (uint32_t)HNS_HBX_RVA, HNS_HBX_W0, 1, (void *)h_hbx, (void *)&o_hbx, 0, 0, 0 },
+    { "AILogic::FindFarTarget",                      (uint32_t)HNS_RVA_FARTARGET, HNS_FAR_W0, 1, (void *)h_far, (void *)&o_far, 0, 0, 0 },
 };
 static const t3_sentinel_t g_t3_sent_hns[] = {
     { HNS_RVA_SETTEAM,      0xA9BE57FEu, 1, "NetworkCharacter::set_team" },
@@ -1611,6 +1615,11 @@ static const t3_sentinel_t g_t3_sent_hns[] = {
     { 0x3230DD8u,           0xF9401E60u, 1, "OnDamaged: ldr x0,[x19,#0x38] (AILogic.mNavMeshAgent)" },
     { HNS_RVA_GETTEAM,      HNS_W_GETTEAM, 1, "NetworkCharacter::GetTeam" },
     { HNS_RVA_GETPLAYER,    HNS_W_GETPLAYER, 1, "PhotonNetwork::get_player" },
+    // W2: a seeker in PatrolState enters AttackState as SearchState does (hns_patrol_look)
+    { (uint32_t)HNS_RVA_CHANGESTATE, HNS_W_CHANGESTATE, 1, "AILogic::ChangeState" },
+    { 0x4140E58u,           0xF9457108u, 0, "SearchState::Execute: ldr x8,[x8,#0xae0] (the AttackState klass slot)" },
+    { 0x4140E74u,           0xB9001808u, 0, "SearchState::Execute: str w8,[x0,#0x18] (AttackState.delay = 0.2)" },
+    { (uint32_t)HNS_RVA_OBJNEW, HNS_W_OBJNEW, 0, "il2cpp codegen object_new thunk" },
     // plain helpers and il2cpp exports: a mismatch means a different build (never ready; logged on timeout)
     { HNS_RVA_SETENABLED,   0xA9BE57FEu, 0, "Behaviour.set_enabled" },
     { HNS_RVA_SETPOS,       0xD100C3FFu, 0, "Transform.set_position" },

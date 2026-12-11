@@ -10,6 +10,8 @@
 //   H_GST / H_GPOS / H_GID / H_GHT  NetworkCharacter::GetHideNSeek{State,BlockPosition,BlockID,HideTime}  enc
 //           the bots' disguise interface (their PhotonPlayer properties do not exist); staged per hns_pure.h.
 //   H_HBX   HitBox_Player::TakeDamage 0x320D840  enc  a hit on a bot's disguise also reaches AILogic::OnDamaged (T4a).
+//   H_FAR   AILogic::FindFarTarget 0x322EA68  enc  (W2) PatrolState's goal: a tracked bot's own goal (H_CLOSE in core does
+//           the same for SearchState), so the stock state machine walks it to its hiding spot / flee point / sweep point.
 // And, inside the Tier 3 hooks (ai_hooks.c): H_EXEC skips AttackState for hiders and frozen seekers, H_CHK does the
 // mode-7 targeting (hns_chk), H_DMG re-enables a hidden hider's agent before a lethal hit (hns_pre_dmg) and counts hits on a
 // hidden bot's own hitbox (T4). The per-frame controller (hns_ctl_tick) runs from hns.c's set_CurPhase handler: the mode's
@@ -18,6 +20,12 @@
 // Managed calls happen only on the main thread, only on transitions (the role, a hide, an unhide, a death, a bot placed),
 // never per frame per bot, and only after their first word read its decoded value (group sentinels). Every log line starts
 // with `hns:`; they are functional (not behind cnr_diag) and rare. Expected; to be confirmed on a device.
+//
+// W2 (basic hider and seeker behaviour, hns_pure.h "W2"): hiders pick a covered spot away from the seekers, walk there
+// and hide on arrival (at the latest 30 s into the hide phase where they stand), flee when damaged, found or (sometimes)
+// when a seeker lingers close, and re-hide away from the seekers; bot seekers sweep the map in one sector each and
+// engage what H_CHK / detection finds with the stock AttackState. SetDestination / SetSpeed are the only extra managed
+// calls (on a goal change and every 2 s per walking bot, at most 3 per frame).
 
 // ---- game methods (decoded first words checked by the group's sentinels) ----------------------------------------------
 #define HNS_RVA_SETTEAM      0x32A1E6Cu   // NetworkCharacter::set_team(Team): +0xC8 = team, two EventCenter broadcasts
@@ -61,6 +69,7 @@ static hns_fn_role o_role;
 static hns_fn_geti o_gst, o_gid, o_ght;
 static hns_fn_getp o_gpos;
 static hns_fn_hbx  o_hbx;
+static t3_fn_closest o_far;              // H_FAR: AILogic::FindFarTarget (same prototype as FindClosetTarget)
 
 static volatile int g_hns_w1;            // group "hns" installed and not disabled (set by the group install)
 static hns_tab_t g_hns_tab;              // main thread only (H_ROLE, the controller, the hooks' lookups)
@@ -84,6 +93,22 @@ static int g_hns_cleaned;                // cleanup done for this match's round 
 static uint32_t g_hns_st_bots, g_hns_st_hide, g_hns_st_hide_fail, g_hns_st_found, g_hns_st_death, g_hns_st_t4fwd,
                 g_hns_st_t4body, g_hns_st_warp, g_hns_st_acq, g_hns_st_clean, g_hns_st_offmesh, g_hns_st_hmove;
 static int g_hns_once_noai, g_hns_lines_t4, g_hns_lines_body, g_hns_lines_offmesh;
+// W2: the candidate points (nav points + hider births, read once per match), the sweep sectors, T4b, counters
+static float g_hns_pts[HNS_PTS_MAX][3];
+static uint8_t g_hns_pts_birth[HNS_PTS_MAX];
+static int16_t g_hns_pts_sec[HNS_PTS_MAX];
+static int g_hns_npts = -1;              // -1 = not read this match
+static int g_hns_nsec;                   // sectors made at the edge into phase 3 (0 = not yet)
+static int g_hns_sweep_k;                // seekers given a sector so far (the next one gets k % nsec)
+static int g_hns_t4b_on;                 // a bot seeker targets the hidden human (risk T4b), waiting for the verdict
+static float g_hns_t4b_t0, g_hns_t4b_cool;
+static int32_t g_hns_t4b_hp0, g_hns_t4b_by;
+static uint32_t g_hns_st_spot, g_hns_st_nospot, g_hns_st_arrive, g_hns_st_stuck, g_hns_st_hid_spot, g_hns_st_hid_here,
+                g_hns_st_flee[4], g_hns_st_swept, g_hns_st_sweep_stuck, g_hns_st_hdet, g_hns_st_t4b_hit, g_hns_st_t4b_none,
+                g_hns_st_dest, g_hns_st_goal_ans, g_hns_st_look;
+static t3_klass_t K_PATROL = { "", "PatrolState", 0 };   // global namespace, as AttackState / SearchState
+static uintptr_t g_hns_attack_klass;
+static int g_hns_lines_spot, g_hns_lines_flee, g_hns_lines_stuck;
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------
 static inline int hns_main(void) { return g_t3_main_tid && gettid() == g_t3_main_tid; }
@@ -111,6 +136,7 @@ static void *hns_ai_of(hns_bot_t *b) {
     }
     return 0;
 }
+static uintptr_t hns_human_nc(void);           // W2 (below)
 static t3_v3 hns_nc_pos(uintptr_t nc) { return t3_alive((void *)nc) ? t3_pos((void *)nc) : t3v(0, 0, 0); }
 static void hns_set_team(hns_bot_t *b, int team) {
     T3C(hns_fn_setteam, HNS_RVA_SETTEAM)((void *)b->nc, (uint32_t)team, 0);
@@ -286,6 +312,9 @@ static void hns_pre_dmg(void *ai, const uint8_t *a) {
     }
     int32_t hp = T3_RD(int32_t, b->nc, NC_HP), dmg = T3_RD(int32_t, a, DEA_DMG);
     if (b->frozen && dmg > 0 && hp > 0 && hp - dmg <= 0) hns_agent(b, 1, "lethal hit");
+    if (hns_is_hider(b) && g_hns_ctl_phase == 3 && dmg > 0 && hp - dmg > 0 && !b->flee_req) {   // W2: run (next tick)
+        b->flee_req = 1; b->flee_why = HNS_FLEE_DAMAGED;
+    }
 }
 // H_CHK: -1 = not a tracked mode-7 bot (stock), else the answer (0/1). Seekers in the seek phase acquire the nearest hider
 // that is not hidden, in view and in line of sight (SetTarget + true: the caller switches to AttackState).
@@ -293,6 +322,13 @@ static int hns_chk(void *ai, float angle) {
     hns_bot_t *b = hns_entry_of_ai(ai);
     if (!b) return -1;
     if (hns_is_hider(b) || g_hns_ctl_phase != 3 || b->frozen || !hns_nc_ok(b)) return 0;
+    if (g_hns_t4b_on && g_hns_t4b_by == b->pid) {    // W2 / T4b: this seeker found the hidden human: engage it
+        uintptr_t hu = hns_human_nc();
+        if (hu && T3_RD(uint8_t, hu, NC_STATUS) != 3) {
+            T3C(t3_fn_settgt, T3_RVA_SETTARGET)(ai, (void *)hu, 0);
+            if (T3_RD(void *, ai, AI_TARGET) == (void *)hu) { g_hns_st_acq++; return 1; }
+        }
+    }
     t3_v3 me = t3_pos(ai);
     void *tr = T3C(t3_fn_tr, T3_RVA_GETTR)(ai, 0);
     if (!t3_alive(tr)) return 0;
@@ -333,6 +369,12 @@ static void hns_log_stats(const char *when) {
          "T4 body hits while hidden=%u cleanup cells=%u off-mesh moves=%u hiders moved off seeker births=%u", when, g_hns_st_bots,
          g_hns_st_hide, g_hns_st_hide_fail, g_hns_st_found, g_hns_st_death, g_hns_st_warp, g_hns_st_acq, g_hns_st_t4fwd,
          g_hns_st_t4body, g_hns_st_clean, g_hns_st_offmesh, g_hns_st_hmove);
+    LOGI("hns: W2 %s: spots=%u (none %u) arrived=%u stuck=%u hid at spot=%u where it stood=%u flights damaged=%u found=%u "
+         "nervous=%u sweep points=%u (stuck %u) goal answers=%u SetDestination=%u patrol acquisitions=%u human detections=%u "
+         "T4b hit=%u no-damage=%u",
+         when, g_hns_st_spot, g_hns_st_nospot, g_hns_st_arrive, g_hns_st_stuck, g_hns_st_hid_spot, g_hns_st_hid_here,
+         g_hns_st_flee[HNS_FLEE_DAMAGED], g_hns_st_flee[HNS_FLEE_FOUND], g_hns_st_flee[HNS_FLEE_NERVOUS], g_hns_st_swept,
+         g_hns_st_sweep_stuck, g_hns_st_goal_ans, g_hns_st_dest, g_hns_st_look, g_hns_st_hdet, g_hns_st_t4b_hit, g_hns_st_t4b_none);
 }
 static void hns_cleanup(const char *why) {
     int32_t cells[HNS_MAX_BOTS][3];
@@ -433,7 +475,7 @@ static void hns_place_hider(hns_bot_t *b) {
     g_hns_hide_k++; g_hns_st_hmove++;
     LOGI("hns: hider bot=%d stood by seeker birth %d -> moved to hider birth %d at %.1f,%.1f,%.1f", (int)b->pid, nb, j, at.x, at.y, at.z);
 }
-static int hns_try_hide(hns_bot_t *b) {
+static int hns_try_hide(hns_bot_t *b, const char *at) {
     void *ai = hns_ai_of(b);
     if (!ai || !b->pos_arr) return 0;
     t3_v3 p = t3_pos(ai), o = T3C(hns_fn_off, HNS_RVA_OFFX0Z)(0);
@@ -457,7 +499,7 @@ static int hns_try_hide(hns_bot_t *b) {
     hns_did_hide(b, cell, g_hns_frame);
     hns_agent(b, 0, "hidden");                       // K3.5: a hidden bot's agent is disabled
     g_hns_st_hide++;
-    LOGI("hns: hide bot=%d id=%d cell=%d,%d,%d ok=1", (int)b->pid, (int)b->block, (int)cell[0], (int)cell[1], (int)cell[2]);
+    LOGI("hns: hide bot=%d id=%d cell=%d,%d,%d ok=1 at=%s", (int)b->pid, (int)b->block, (int)cell[0], (int)cell[1], (int)cell[2], at);
     return 1;
 }
 static float hns_nearest_seeker(t3_v3 p) {
@@ -477,6 +519,253 @@ static float hns_nearest_seeker(t3_v3 p) {
         }
     }
     return best;
+}
+// ---- W2: goals, spots, flight, sweep ----------------------------------------------------------------------------------
+// The candidate points: the nav points (NetworkLogic.navPoints, generated on the nav mesh) and, on real maps, the hider
+// births; read once per match.
+static void hns_points(void) {
+    if (g_hns_npts >= 0) return;
+    g_hns_npts = 0;
+    int nnav = 0, nb = 0;
+    void *np = t3_nav_points();
+    if (np && !((uintptr_t)np & 7)) {
+        void *it = T3_RD(void *, np, 0x10); int32_t sz = T3_RD(int32_t, np, 0x18);
+        if (it) {
+            int32_t cap = (int32_t)T3_RD(uint64_t, it, 0x18);   // T[].max_length
+            if (sz > cap) sz = cap;
+            for (int32_t i = 0; i < sz && g_hns_npts < HNS_PTS_MAX - HNS_BIRTHS_MAX; i++) {
+                void *t = T3_RD(void *, it, 0x20 + 8 * (uintptr_t)i);
+                if (!t3_alive(t)) continue;
+                t3_v3 p = T3C(t3_fn_v3, T3_RVA_GETPOS)(t, 0);
+                g_hns_pts[g_hns_npts][0] = p.x; g_hns_pts[g_hns_npts][1] = p.y; g_hns_pts[g_hns_npts][2] = p.z;
+                g_hns_pts_birth[g_hns_npts++] = 0; nnav++;
+            }
+        }
+    }
+    hns_births();
+    for (int i = 0; i < g_hns_nhb && g_hns_npts < HNS_PTS_MAX; i++) {
+        memcpy(g_hns_pts[g_hns_npts], g_hns_hb[i], sizeof g_hns_pts[0]);
+        g_hns_pts_birth[g_hns_npts++] = 1; nb++;
+    }
+    LOGI("hns: W2 points on this map: %d nav point(s) + %d hider birth(s)", nnav, nb);
+}
+// The human's NetworkCharacter while it is still the one H_ROLE saw, else 0.
+static uintptr_t hns_human_nc(void) {
+    uintptr_t nat = 0, c = g_hns_human;
+    if (!c || safe_read(c + UO_CACHED, &nat, 8) || !nat || nat != g_hns_human_native) return 0;
+    return c;
+}
+static int hns_human_team(uintptr_t c) {
+    if (!c || !hns_fn_ready(HNS_RVA_GETTEAM, HNS_W_GETTEAM)) return -1;
+    return ((hns_fn_team)(g_t3_base + HNS_RVA_GETTEAM))((void *)c, 0);
+}
+// The seekers' positions (bot seekers alive, and the human while a seeker): the threats of a spot or a flight.
+static int hns_threats(float (*out)[3], int cap) {
+    int n = 0;
+    for (int i = 0; i < HNS_MAX_BOTS && n < cap; i++) {
+        hns_bot_t *s = &g_hns_tab.b[i];
+        if (!s->used || hns_is_hider(s) || !hns_nc_ok(s) || T3_RD(uint8_t, s->nc, NC_STATUS) == 3) continue;
+        t3_v3 p = hns_nc_pos(s->nc); out[n][0] = p.x; out[n][1] = p.y; out[n][2] = p.z; n++;
+    }
+    uintptr_t h = hns_human_nc();
+    if (h && n < cap && hns_human_team(h) == HNS_TEAM_SEEKER) {
+        t3_v3 p = hns_nc_pos(h); out[n][0] = p.x; out[n][1] = p.y; out[n][2] = p.z; n++;
+    }
+    return n;
+}
+// The other hiders' spots (their goal, or their cell's position while hidden) and this hider's last stuck spot.
+static int hns_other_goals(const hns_bot_t *me, float (*out)[3], int cap) {
+    int n = 0;
+    for (int i = 0; i < HNS_MAX_BOTS && n < cap; i++) {
+        hns_bot_t *h = &g_hns_tab.b[i];
+        if (h == me || !hns_is_hider(h) || !hns_nc_ok(h)) continue;
+        if (h->goal_kind == HNS_GOAL_SPOT || h->goal_kind == HNS_GOAL_FLEE) { memcpy(out[n++], h->goal, sizeof out[0]); continue; }
+        if (h->placed) { t3_v3 p = hns_nc_pos(h->nc); out[n][0] = p.x; out[n][1] = p.y; out[n][2] = p.z; n++; }
+    }
+    if (me->has_bad && n < cap) memcpy(out[n++], me->bad_goal, sizeof out[0]);
+    return n;
+}
+static void hns_set_goal(hns_bot_t *b, const float g[3], int kind, int ix, float d0) {
+    memcpy(b->goal, g, sizeof b->goal);
+    b->goal_kind = (uint8_t)kind; b->goal_ix = (int16_t)ix; b->arrived = 0;
+    b->chk_t = g_hns_now; b->chk_d = d0; b->next_dest = 0.f;   // SetDestination at the next refresh slot
+}
+// A hiding spot (kind SPOT) or a flee point (kind FLEE) for a hider: hns_spot_rank / hns_spot_final, with one Linecast per
+// ranked spot (cover from the nearest seeker, eye line) out of the shared per-frame budget. 1 = a goal was set.
+static int hns_choose_goal(hns_bot_t *b, void *ai, int kind) {
+    hns_points();
+    if (g_hns_npts <= 0) return 0;
+    float sk[HNS_MAX_BOTS + 1][3], gl[HNS_MAX_BOTS + 1][3];
+    int ns = hns_threats(sk, HNS_MAX_BOTS + 1), ng = hns_other_goals(b, gl, HNS_MAX_BOTS + 1);
+    t3_v3 p = t3_pos(ai);
+    float me[3] = { p.x, p.y, p.z };
+    hns_spot_ctx_t x = { (const float (*)[3])sk, ns, (const float (*)[3])gl, ng,
+                         kind == HNS_GOAL_FLEE ? HNS_FLEE_REACH_M : HNS_SPOT_REACH_M, kind == HNS_GOAL_FLEE ? HNS_FLEE_MIN_M : 0.f };
+    int idx[HNS_SPOT_TOPK], strict = 0;
+    int m = hns_spot_rank(&x, (const float (*)[3])g_hns_pts, g_hns_pts_birth, g_hns_npts, me, idx, HNS_SPOT_TOPK, &strict);
+    if (m <= 0) return 0;
+    uint8_t cov[HNS_SPOT_TOPK] = { 0 };
+    int tested = 0;
+    if (kind == HNS_GOAL_SPOT && ns > 0) {
+        int32_t mask = ~T3_RD(int32_t, ai, AI_ENEMYL);
+        for (int j = 0; j < m; j++) {
+            const float *c = g_hns_pts[idx[j]];
+            int k = -1;                              // the nearest seeker
+            float bd = 1e30f;
+            for (int t = 0; t < ns; t++) { float d = hns_dxz(c, sk[t]); if (d < bd) { bd = d; k = t; } }
+            if (k < 0 || !hns_lc_take(&g_hns_lc, g_hns_frame)) break;
+            cov[j] = (uint8_t)t3_lc_blocked_h(t3v(c[0], c[1], c[2]), t3v(sk[k][0], sk[k][1], sk[k][2]), CV_EYE_H, mask);
+            tested++;
+        }
+    }
+    int best = hns_spot_final(&x, (const float (*)[3])g_hns_pts, g_hns_pts_birth, idx, cov, tested, me, strict);
+    if (best < 0) best = idx[0];
+    int bcov = 0;
+    for (int j = 0; j < tested; j++) if (idx[j] == best) bcov = cov[j];
+    float d0 = hns_dxz(g_hns_pts[best], me), dseek = 1e9f;
+    for (int t = 0; t < ns; t++) { float d = hns_dxz(g_hns_pts[best], sk[t]); if (d < dseek) dseek = d; }
+    hns_set_goal(b, g_hns_pts[best], kind, best, d0);
+    if (kind == HNS_GOAL_SPOT) b->spot_tries++;
+    if (++g_hns_lines_spot <= 24)
+        LOGI("hns: %s bot=%d -> %.1f,%.1f,%.1f (%s, %.0f m away, nearest seeker %.0f m, cover %s; %d of %d candidates%s)",
+             kind == HNS_GOAL_FLEE ? "flee to" : "spot", (int)b->pid, g_hns_pts[best][0], g_hns_pts[best][1], g_hns_pts[best][2],
+             g_hns_pts_birth[best] ? "hider birth" : "nav point", d0, dseek, tested ? (bcov ? "yes" : "no") : "not tested", m,
+             g_hns_npts, strict ? "" : ", limits relaxed");
+    return 1;
+}
+// SetDestination + SetSpeed toward the goal (a no-op while the agent is off: AILogic::SetDestination tests it first).
+static int hns_go(hns_bot_t *b, void *ai, float spd) {
+    void *agent = T3_RD(void *, ai, AI_AGENT);
+    if (!t3_alive(agent) || !(T3C(t3_fn_b, T3_RVA_ENABLED)(agent, 0) & 1)) return 0;
+    pk_go(ai, t3v(b->goal[0], b->goal[1], b->goal[2]), spd);
+    b->next_dest = g_hns_now + HNS_GOAL_REFRESH_S;
+    g_hns_st_dest++;
+    return 1;
+}
+// FindClosetTarget (H_CLOSE, core) and FindFarTarget (H_FAR): a tracked mode-7 bot with a goal answers it, so the stock
+// SearchState / PatrolState walk it there. Seekers only outside a fight (AttackState and HNS_CHASE_S after it: the t3
+// last-seen search answers then) and not while frozen. 1 = *out set.
+static int hns_goal_of(void *ai, t3_v3 *out) {
+    hns_bot_t *b = hns_entry_of_ai(ai);
+    if (!b || b->goal_kind == HNS_GOAL_NONE || g_hns_ctl_phase < 2 || g_hns_ctl_phase > 3) return 0;
+    if (!hns_is_hider(b) && (b->frozen || g_hns_now < b->chase_until)) return 0;
+    *out = t3v(b->goal[0], b->goal[1], b->goal[2]);
+    if (t3_is_zero(*out)) out->y += 0.01f;           // never the stock "no destination" sentinel
+    g_hns_st_goal_ans++;
+    return 1;
+}
+static t3_v3 h_far(void *ai, int32_t addtive, const void *mi) {
+    t3_v3 g;
+    if (hns_goal_of(ai, &g)) return g;
+    return o_far(ai, addtive, mi);
+}
+// A hider's walk: arrival, or a stuck walk (the spot is remembered as bad and dropped; the controller re-picks or hides
+// where the bot stands).
+static void hns_walk_check(hns_bot_t *b, void *ai) {
+    t3_v3 p = t3_pos(ai);
+    float me[3] = { p.x, p.y, p.z };
+    int r = hns_goal_step(hns_dxz(b->goal, me), b->goal[1] - me[1], g_hns_now, &b->chk_t, &b->chk_d, HNS_ARRIVE_M);
+    if (r == HNS_ARRIVED) { b->arrived = 1; g_hns_st_arrive++; return; }
+    if (r != HNS_STUCK) return;
+    g_hns_st_stuck++;
+    if (++g_hns_lines_stuck <= 12)
+        LOGI("hns: bot=%d stuck walking to %.1f,%.1f,%.1f (%s, %.1f m left)", (int)b->pid, b->goal[0], b->goal[1], b->goal[2],
+             b->goal_kind == HNS_GOAL_FLEE ? "flee point" : "spot", hns_dxz(b->goal, me));
+    memcpy(b->bad_goal, b->goal, sizeof b->bad_goal); b->has_bad = 1;
+    b->goal_kind = HNS_GOAL_NONE; b->goal_ix = -1;
+}
+// A flight (seek phase): unhide if hidden, agent on, a flee point away from the seekers; re-hide later (W1's rule).
+static void hns_flee(hns_bot_t *b, void *ai) {
+    int why = b->flee_why ? b->flee_why : HNS_FLEE_DAMAGED;
+    b->flee_req = 0;
+    if (b->placed) hns_do_unhide(b, HNS_UNHIDE_FLUSH);
+    else { b->flushed = 1; b->unhide_t = g_hns_now; }
+    if (b->frozen) hns_agent(b, 1, "flee");
+    b->goal_kind = HNS_GOAL_NONE; b->near_t0 = 0.f; b->rolled = 0;
+    int ok = hns_choose_goal(b, ai, HNS_GOAL_FLEE);
+    if (ok) hns_go(b, ai, HNS_SPD_FLEE);
+    if (b->next_try < g_hns_now + HNS_REHIDE_AFTER_S) b->next_try = g_hns_now + HNS_REHIDE_AFTER_S;
+    if (why >= 1 && why <= 3) g_hns_st_flee[why]++;
+    if (++g_hns_lines_flee <= 16)
+        LOGI("hns: flee bot=%d why=%s%s", (int)b->pid, hns_flee_name(why), ok ? "" : " (no flee point: stays and re-hides later)");
+}
+// The sweep sectors at the edge into phase 3: one per bot seeker alive then (hiders that die later join in turn).
+static void hns_sweep_setup(void) {
+    hns_points();
+    int k = 0;
+    for (int i = 0; i < HNS_MAX_BOTS; i++) { hns_bot_t *s = &g_hns_tab.b[i]; if (s->used && !hns_is_hider(s) && hns_nc_ok(s)) k++; }
+    g_hns_nsec = g_hns_npts > 0 && k > 0 ? hns_sectors((const float (*)[3])g_hns_pts, g_hns_npts, k, g_hns_pts_sec) : 0;
+    int size[8] = { 0 };
+    for (int i = 0; i < g_hns_npts && g_hns_nsec > 0; i++) if (g_hns_pts_sec[i] >= 0 && g_hns_pts_sec[i] < 8) size[g_hns_pts_sec[i]]++;
+    LOGI("hns: sweep: %d bot seeker(s), %d point(s), %d sector(s) of %d/%d/%d/%d...", k, g_hns_npts, g_hns_nsec, size[0], size[1],
+         size[2], size[3]);
+}
+// A seeker in PatrolState (blind in stock: only SearchState and WarnningState call CheckEnemy) looks every 0.25 s with the
+// mode-7 acquisition; on a hit it enters AttackState the way SearchState does (0x4140E54..0x4140E9C).
+typedef void *(*hns_fn_new)(void *klass);
+typedef void  (*hns_fn_chst)(void *ai, void *state, const void *mi);
+static void *hns_attack_klass(void) {
+    if (g_hns_attack_klass) return (void *)g_hns_attack_klass;
+    uintptr_t var = 0, k = 0, np = 0, nsp = 0;
+    if (hns_ptr(g_t3_base + HNS_RVA_GOT_ATTACK, &var) || hns_ptr(var, &k) || !k || (k & 7) || k < 0x10000) return 0;   // odd: not initialised
+    if (safe_read(k + 0x10, &np, 8) || safe_read(k + 0x18, &nsp, 8) || !t3_str_eq(np, "AttackState") || !t3_str_eq(nsp, "")) return 0;
+    g_hns_attack_klass = k;
+    return (void *)k;
+}
+static void hns_patrol_look(void *ai) {
+    void *k = hns_attack_klass();
+    if (!k || hns_chk(ai, HNS_CHK_ANGLE) != 1) return;   // hns_chk: SetTarget on a hit
+    void *st = T3C(hns_fn_new, HNS_RVA_OBJNEW)(k);
+    if (!st) return;
+    float delay = 0.2f;
+    memcpy((uint8_t *)st + HNS_ATTACK_DELAY, &delay, 4);   // a float field of a fresh object: no write barrier
+    T3C(hns_fn_chst, HNS_RVA_CHANGESTATE)(ai, st, 0);
+    g_hns_st_look++;
+}
+// One seeker tick outside a fight: progress toward the sweep point, look around there, then the next point.
+static void hns_sweep_step(hns_bot_t *b, void *ai, int *dests) {
+    if (g_hns_npts <= 0) return;
+    if (b->sector < 0) b->sector = (int16_t)(g_hns_nsec > 0 ? g_hns_sweep_k++ % g_hns_nsec : 0);
+    t3_v3 p = t3_pos(ai);
+    float me[3] = { p.x, p.y, p.z };
+    if (b->goal_kind == HNS_GOAL_SWEEP && !b->arrived) {
+        int r = hns_goal_step(hns_dxz(b->goal, me), b->goal[1] - me[1], g_hns_now, &b->chk_t, &b->chk_d, HNS_PATROL_ARRIVE_M);
+        if (r == HNS_ARRIVED) { b->arrived = 1; hns_vis_set(b->vis, b->goal_ix); b->pause_until = g_hns_now + HNS_PAUSE_S; g_hns_st_swept++; }
+        else if (r == HNS_STUCK) { hns_vis_set(b->vis, b->goal_ix); b->goal_kind = HNS_GOAL_NONE; g_hns_st_sweep_stuck++; }
+    }
+    if (b->goal_kind != HNS_GOAL_SWEEP || (b->arrived && g_hns_now >= b->pause_until)) {
+        int i = hns_patrol_next((const float (*)[3])g_hns_pts, g_hns_npts, g_hns_pts_sec, b->sector, b->vis, me);
+        if (i < 0) { b->goal_kind = HNS_GOAL_NONE; return; }
+        hns_set_goal(b, g_hns_pts[i], HNS_GOAL_SWEEP, i, hns_dxz(g_hns_pts[i], me));
+    }
+    if (!b->arrived && g_hns_now >= b->next_dest && *dests > 0) { (*dests)--; hns_go(b, ai, HNS_SPD_SWEEP); }
+}
+// Risk T4b: a bot seeker found the hidden human and targets it; the verdict comes from the human's HP within
+// HNS_T4B_WAIT_S. Without damage the human is left alone for HNS_T4B_COOLDOWN_S (a device answer decides the fallback).
+static void hns_t4b_tick(int phase) {
+    if (!g_hns_t4b_on) return;
+    uintptr_t h = hns_human_nc();
+    if (phase != 3 || !h) { g_hns_t4b_on = 0; return; }
+    if (o_gst((void *)h, 0) == 0) {
+        g_hns_t4b_on = 0;
+        LOGI("hns: T4b: the human left the disguise before a verdict (normal targeting takes over)");
+        return;
+    }
+    int32_t hp = hns_fn_ready(T3_RVA_GETHP, 0x6DBD23E9u) ? ((t3_fn_iid)(g_t3_base + T3_RVA_GETHP))((void *)h, 0) : -1;
+    int v = hns_t4b_verdict(g_hns_t4b_hp0, hp, g_hns_t4b_t0, g_hns_now);
+    if (v == HNS_T4B_WAIT) return;
+    g_hns_t4b_on = 0;
+    if (v == HNS_T4B_HIT) {
+        g_hns_st_t4b_hit++;
+        LOGI("hns: T4b: the hidden human took damage from bot seeker %d (hp %d->%d): bot shots reach a disguised player",
+             (int)g_hns_t4b_by, (int)g_hns_t4b_hp0, (int)hp);
+    } else {
+        g_hns_st_t4b_none++;
+        g_hns_t4b_cool = g_hns_now + HNS_T4B_COOLDOWN_S;
+        LOGI("hns: T4b: no damage to the hidden human in %.0f s of bot seeker %d's attack (hp %d->%d); left alone for %.0f s "
+             "(device answer: needs the flush-out fallback)", HNS_T4B_WAIT_S, (int)g_hns_t4b_by, (int)g_hns_t4b_hp0, (int)hp,
+             HNS_T4B_COOLDOWN_S);
+    }
 }
 // K4 mitigation (map 32 keeps only 16 % of its floor in the nav mesh): a seeker whose agent is back on but not on the mesh
 // (a seeker birth or respawn point off the kept part) is moved to the nearest nav point, the way AILogic::Respawn moves a
@@ -532,7 +821,28 @@ static void hns_detect(hns_bot_t *s) {
         LOGI("hns: detect seeker=%d hider=%d d=%.1f", (int)s->pid, (int)h->pid, d);
         hns_do_unhide(h, HNS_UNHIDE_FLUSH);
         h->next_try = g_hns_now + HNS_REHIDE_AFTER_S;
+        h->flee_req = 1; h->flee_why = HNS_FLEE_FOUND;   // W2: the found hider runs; the seeker walks at it (H_CHK then acquires)
+        float hpf[3] = { hp.x, hp.y, hp.z };
+        hns_set_goal(s, hpf, HNS_GOAL_SWEEP, -1, d);
     }
+    // W2, risk T4b: the hidden human, by the same rule (its stock getters work). The seeker then targets it (H_CHK answers
+    // for that seeker while the episode runs) and hns_t4b_tick reads whether the shots do damage.
+    uintptr_t hu = hns_human_nc();
+    if (g_hns_t4b_on || g_hns_now < g_hns_t4b_cool || !hu || T3_RD(uint8_t, hu, NC_STATUS) == 3) return;
+    if (hns_human_team(hu) != HNS_TEAM_HIDER || o_gst((void *)hu, 0) != 1) return;
+    t3_v3 hp = hns_nc_pos(hu);
+    float d = t3_dxz(hp, me), ch = hns_detect_chance(d);
+    if (ch <= 0.f) return;
+    float dx = me.x - hp.x, dz = me.z - hp.z, l = sqrtf(dx * dx + dz * dz);
+    t3_v3 front = l > 0.01f ? t3v(hp.x + dx / l * 0.6f, hp.y, hp.z + dz / l * 0.6f) : hp;
+    if (!hns_lc_take(&g_hns_lc, g_hns_frame) || t3_lc_blocked_h(me, front, CV_EYE_H, mask)) return;
+    if (t3_rand(0.f, 1.f) >= ch) return;
+    g_hns_st_hdet++;
+    g_hns_t4b_on = 1; g_hns_t4b_t0 = g_hns_now; g_hns_t4b_by = s->pid;
+    g_hns_t4b_hp0 = hns_fn_ready(T3_RVA_GETHP, 0x6DBD23E9u) ? ((t3_fn_iid)(g_t3_base + T3_RVA_GETHP))((void *)hu, 0) : -1;
+    s->chase_until = g_hns_now + HNS_CHASE_S;
+    LOGI("hns: detect seeker=%d human d=%.1f hp=%d (T4b: does a bot's shot damage a hidden player? verdict in %.0f s)", (int)s->pid, d,
+         (int)g_hns_t4b_hp0, HNS_T4B_WAIT_S);
 }
 static void hns_ctl_tick(int phase) {
     if (!g_hns_tab.n || !hns_main() || !g_t3_base) return;   // idle: no draw this match (every non-HnS match)
@@ -555,18 +865,22 @@ static void hns_ctl_tick(int phase) {
     // table has an entry: the hide clock starts at the first tick that sees phase 2 with roles handed out.
     if (phase == 2 && g_hns_t2 == 0.f) g_hns_t2 = now;
     if (phase != g_hns_ctl_phase) {
-        if (phase == 3)
+        if (phase == 3) {
             for (int i = 0; i < HNS_MAX_BOTS; i++) {
                 hns_bot_t *b = &g_hns_tab.b[i];
                 if (!b->used || !hns_nc_ok(b)) continue;
                 if (!hns_is_hider(b) && b->frozen) hns_agent(b, 1, "seek phase");
                 hns_hidetime_start(b, now);
             }
+            hns_sweep_setup();                               // W2: one sweep sector per bot seeker
+        }
         if (phase == 4 && !g_hns_cleaned) { g_hns_cleaned = 1; hns_cleanup("round end"); hns_log_stats("round end"); }
         g_hns_ctl_phase = phase;
     }
     if (phase == 4) return;
-    int budget = 1;                                          // at most one managed hide or seeker move per frame
+    hns_t4b_tick(phase);
+    int budget = 1;                                          // at most one managed hide, move, spot or flight per frame
+    int dests = 3;                                           // and at most three SetDestination refreshes (W2)
     for (int i = 0; i < HNS_MAX_BOTS; i++) {
         hns_bot_t *b = &g_hns_tab.b[i];
         if (!b->used) continue;
@@ -581,16 +895,48 @@ static void hns_ctl_tick(int phase) {
                 b->frozen = 0;                               // the stock death path disabled the agent; Respawn enables it
                 g_hns_st_death++;
                 hns_do_unhide(b, HNS_UNHIDE_DEATH);
+                b->goal_kind = HNS_GOAL_NONE; b->flee_req = 0;
                 continue;
             }
+            void *ai = hns_ai_of(b);
+            if (phase == 3 && ai) {                          // W2 flee triggers: damaged / found (set by the hooks), nervous
+                if (b->placed && !b->flee_req && now >= b->next_detect) {   // (next_detect: a seeker field, free for hiders)
+                    b->next_detect = now + HNS_NEAR_EVERY;
+                    if (hns_nervous_step(hns_nearest_seeker(hns_nc_pos(b->nc)) < HNS_NEAR_M, now, &b->near_t0, &b->rolled, t3_rand(0.f, 1.f))) {
+                        b->flee_req = 1; b->flee_why = HNS_FLEE_NERVOUS;
+                    }
+                }
+                if (b->flee_req && budget > 0) { budget--; hns_flee(b, ai); continue; }
+            }
+            if (ai && b->goal_kind != HNS_GOAL_NONE && !b->arrived && !b->placed) hns_walk_check(b, ai);
+            int has_goal = b->goal_kind != HNS_GOAL_NONE;
             if (budget > 0 && hns_can_hide(b, f) &&
-                (hns_hide_due(phase, now, g_hns_t2, b->next_try) ||
-                 (b->flushed && hns_rehide_due(phase, now, b->unhide_t, hns_nearest_seeker(hns_nc_pos(b->nc)), b->next_try)))) {
+                (hns_hide_due_w2(phase, now, g_hns_t2, b->next_try, has_goal, b->arrived, b->flushed) ||
+                 (b->flushed && (!has_goal || b->arrived) &&
+                  hns_rehide_due(phase, now, b->unhide_t, hns_nearest_seeker(hns_nc_pos(b->nc)), b->next_try)))) {
                 budget--;
-                if (!hns_try_hide(b)) b->next_try = now + HNS_HIDE_RETRY_S;
+                int at_spot = has_goal && b->arrived;
+                if (hns_try_hide(b, at_spot ? (b->goal_kind == HNS_GOAL_FLEE ? "flee point" : "spot") : "where it stands")) {
+                    if (at_spot) g_hns_st_hid_spot++; else g_hns_st_hid_here++;
+                    b->goal_kind = HNS_GOAL_NONE; b->hide_fails = 0;
+                } else {
+                    b->next_try = now + HNS_HIDE_RETRY_S;
+                    if (at_spot && ++b->hide_fails >= HNS_SPOT_HIDE_FAILS) {   // the spot refuses: drop it like a stuck one
+                        memcpy(b->bad_goal, b->goal, sizeof b->bad_goal); b->has_bad = 1;
+                        b->goal_kind = HNS_GOAL_NONE; b->hide_fails = 0;
+                    }
+                }
             } else if (phase == 2 && !b->warped && !b->placed && budget > 0) {
                 budget--;
                 hns_place_hider(b);
+            } else if (ai && budget > 0 && hns_spot_due(phase, now, g_hns_t2, b)) {
+                budget--;
+                if (hns_choose_goal(b, ai, HNS_GOAL_SPOT)) g_hns_st_spot++;
+                else { b->spot_tries = HNS_SPOT_REPICKS + 1; g_hns_st_nospot++; }   // no candidate: W1's rule (hide where it stands)
+            }
+            if (ai && has_goal && b->goal_kind != HNS_GOAL_NONE && !b->arrived && !b->placed && now >= b->next_dest && dests > 0) {
+                dests--;
+                hns_go(b, ai, b->goal_kind == HNS_GOAL_FLEE ? HNS_SPD_FLEE : HNS_SPD_WALK);
             }
         } else if (phase == 2 && !b->warped && !b->dead && budget > 0) {
             budget--;
@@ -598,6 +944,17 @@ static void hns_ctl_tick(int phase) {
         } else if (phase == 3 && !b->frozen && T3_RD(uint8_t, b->nc, NC_STATUS) != 3) {
             if (now >= b->next_detect) { b->next_detect = now + HNS_DETECT_EVERY; hns_detect(b); }
             if (now >= b->next_onmesh) { b->next_onmesh = now + HNS_ONMESH_EVERY; hns_onmesh_check(b); }
+            void *ai = hns_ai_of(b);                         // W2: the sweep, outside a fight
+            if (!ai) continue;
+            void *stt = T3_RD(void *, ai, AI_STATE);
+            if (stt && t3_is(stt, &K_ATTACK)) { b->chase_until = now + HNS_CHASE_S; continue; }
+            if (stt && t3_is(stt, &K_PATROL) && now >= b->next_look) {   // blind in stock PatrolState: look ourselves
+                b->next_look = now + HNS_LOOK_EVERY;
+                hns_patrol_look(ai);
+                if (T3_RD(void *, ai, AI_STATE) != stt) { b->chase_until = now + HNS_CHASE_S; continue; }
+            }
+            if (now < b->chase_until) continue;
+            hns_sweep_step(b, ai, &dests);
         }
     }
 }
@@ -619,4 +976,10 @@ static void hns_w1_reset(void) {
     g_hns_st_bots = g_hns_st_hide = g_hns_st_hide_fail = g_hns_st_found = g_hns_st_death = g_hns_st_t4fwd = 0;
     g_hns_st_t4body = g_hns_st_warp = g_hns_st_acq = g_hns_st_clean = g_hns_st_offmesh = g_hns_st_hmove = 0;
     g_hns_once_noai = g_hns_lines_t4 = g_hns_lines_body = g_hns_lines_offmesh = 0;
+    g_hns_npts = -1; g_hns_nsec = 0; g_hns_sweep_k = 0;
+    g_hns_t4b_on = 0; g_hns_t4b_t0 = g_hns_t4b_cool = 0.f; g_hns_t4b_hp0 = g_hns_t4b_by = 0;
+    g_hns_st_spot = g_hns_st_nospot = g_hns_st_arrive = g_hns_st_stuck = g_hns_st_hid_spot = g_hns_st_hid_here = 0;
+    memset(g_hns_st_flee, 0, sizeof g_hns_st_flee);
+    g_hns_st_swept = g_hns_st_sweep_stuck = g_hns_st_hdet = g_hns_st_t4b_hit = g_hns_st_t4b_none = g_hns_st_dest = g_hns_st_goal_ans = g_hns_st_look = 0;
+    g_hns_lines_spot = g_hns_lines_flee = g_hns_lines_stuck = 0;
 }

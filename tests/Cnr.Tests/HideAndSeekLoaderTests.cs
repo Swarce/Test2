@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 
 namespace Cnr.Tests;
 
-/// <summary>Hide and seek W0 and W1 in the loader (docs/design/hide-and-seek.md): the tables of
+/// <summary>Hide and seek W0, W1 and W2 in the loader (docs/design/hide-and-seek.md): the tables of
 /// hosts/embedded/native/hns_pure.h and the two TF_HNS rows of trace_targets.h, read as text so the C side and these
 /// checks cannot drift; plus one real-game test that checks the clear-at-rest words against the player's own
 /// libil2cpp.so (CNR_XAPK; reads four words in memory, writes nothing, skips without it).</summary>
@@ -125,7 +125,7 @@ public sealed partial class HideAndSeekLoaderTests
     }
 
     [Fact]
-    public void The_w1_group_hooks_the_role_rpc_the_four_getters_and_the_disguise_hitbox()
+    public void The_hns_group_hooks_the_role_rpc_the_four_getters_the_disguise_hitbox_and_the_patrol_goal()
     {
         var hooks = HnsHooks();
         Assert.Equal(
@@ -136,6 +136,7 @@ public sealed partial class HideAndSeekLoaderTests
             ("NetworkCharacter::GetHideNSeekBlockID", 0x32AADACUL, 0xF81E0FFEu, "h_gid", 0),
             ("NetworkCharacter::GetHideNSeekHideTime", 0x32AAE80UL, 0xF81E0FFEu, "h_ght", 0),
             ("HitBox_Player::TakeDamage", 0x320D840UL, 0xD106C3FFu, "h_hbx", 0),
+            ("AILogic::FindFarTarget", 0x322EA68UL, 0xD102C3FFu, "h_far", 0),            // W2: PatrolState's goal
         ], hooks);
         Assert.All(hooks, h => Assert.InRange(h.Rva, EncLo, EncHi - 1));      // decoded words: the install waits for them
         var a = Native("ai_hooks.c");
@@ -150,6 +151,14 @@ public sealed partial class HideAndSeekLoaderTests
         Assert.Matches(new Regex(@"hns_pre_dmg\(\s*ai\s*,\s*a\s*\)"), a);
         // the controller runs from the per-frame set_CurPhase handler
         Assert.Matches(new Regex(@"hns_ctl_tick\(\s*np\s*\)"), Native("hns.c"));
+        // W2: SearchState's FindClosetTarget (core's H_CLOSE) answers a tracked bot's goal first, as H_FAR does
+        Assert.Matches(new Regex(@"h_closest\([^)]*\)\s*\{\s*g_st_close\+\+;\s*\{\s*t3_v3\s+g;\s*if\s*\(\s*hns_goal_of\(\s*ai\s*,\s*&g\s*\)\s*\)\s*return\s+g;"), a);
+        Assert.Matches(new Regex(@"static\s+t3_v3\s+h_far\([^)]*\)\s*\{\s*t3_v3\s+g;\s*if\s*\(\s*hns_goal_of\(\s*ai\s*,\s*&g\s*\)\s*\)\s*return\s+g;\s*return\s+o_far\("), Native("hns_bots.c"));
+        // W2: a seeker in PatrolState (blind in stock) runs the mode-7 acquisition and enters AttackState itself
+        Assert.Matches(new Regex(@"t3_is\(\s*stt\s*,\s*&K_PATROL\s*\)"), Native("hns_bots.c"));
+        Assert.Matches(new Regex(@"#define\s+HNS_RVA_GOT_ATTACK\s+0x7304AE0ULL"), Native("hns_pure.h"));
+        // the W2 site is one a trace row may never take (trace_targets.h forbidden list)
+        Assert.Contains("0x322EA68ULL", Native("trace_targets.h"), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -164,6 +173,10 @@ public sealed partial class HideAndSeekLoaderTests
         Assert.Equal(0x12000021u, Word(lib, 0x2BF4C2CUL));   // il2cpp_gchandle_new
         Assert.Equal(0x14002F44u, Word(lib, 0x2BF4454UL));   // il2cpp_get_corlib
         Assert.Equal(0x14007DABu, Word(lib, 0x2BF44C4UL));   // il2cpp_class_from_name
+        // W2's PatrolState look enters AttackState as SearchState does: the klass slot load, the delay store, object_new
+        Assert.Equal(0xF9457108u, Word(lib, 0x4140E58UL));   // ldr x8,[x8,#0xae0]
+        Assert.Equal(0xB9001808u, Word(lib, 0x4140E74UL));   // str w8,[x0,#0x18]
+        Assert.Equal(0x1401912Cu, Word(lib, 0x2BC1CDCUL));   // b Object::New
     }
 
     [GeneratedRegex(@"\{\s*""([^""]+)"",\s*([^,]+),\s*([^,]+),\s*1,\s*\(void \*\)(\w+),\s*\(void \*\)&o_\w+,\s*0,\s*0,\s*([01])\s*\}")]
