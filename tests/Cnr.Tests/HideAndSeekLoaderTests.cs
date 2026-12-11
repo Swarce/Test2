@@ -1,0 +1,152 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.IO.Compression;
+using System.Text.RegularExpressions;
+
+namespace Cnr.Tests;
+
+/// <summary>Hide and seek W0 in the loader (docs/design/hide-and-seek.md): the tables of
+/// hosts/embedded/native/hns_pure.h and the two TF_HNS rows of trace_targets.h, read as text so the C side and these
+/// checks cannot drift; plus one real-game test that checks the clear-at-rest words against the player's own
+/// libil2cpp.so (CNR_XAPK; reads four words in memory, writes nothing, skips without it).</summary>
+public sealed partial class HideAndSeekLoaderTests
+{
+    private const ulong EncLo = 0x2CC6000, EncHi = 0x36C6000;   // HTProtect-encrypted at rest (decoded words in the tables)
+
+    private static string Native(string file) => File.ReadAllText(LoaderPools.RepoFile("hosts", "embedded", "native", file));
+
+    private static uint Hex(string s) => uint.Parse(s.AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+    private static ulong Hex64(string s) => ulong.Parse(s.AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+
+    private static (ulong Rva, uint Expect, uint Word) LabelRow()
+    {
+        var m = LabelRx().Match(Native("hns_pure.h"));
+        Assert.True(m.Success, "HNS_WORD_PATCHES row not found");
+        return (0x44C7D34UL, Hex(m.Groups[1].Value), Hex(m.Groups[2].Value));
+    }
+
+    private static List<(int List, ulong Rva, uint Expect)> SpawnRows() =>
+        SpawnRx().Matches(Native("hns_pure.h"))
+            .Select(m => (int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture), Hex64(m.Groups[2].Value), Hex(m.Groups[3].Value)))
+            .ToList();
+
+    private static uint B(ulong from, ulong to) => 0x14000000u | (uint)(((long)(to - from) >> 2) & 0x03FFFFFF);
+
+    [Fact]
+    public void The_wait_label_word_turns_the_b_le_into_a_b_to_the_countdown_block()
+    {
+        var (rva, expect, word) = LabelRow();
+        Assert.Contains("#define HNS_LABEL_RVA       0x44C7D34ULL", Native("hns_pure.h"));
+        Assert.Equal(0x5400030Du, expect);                                    // b.le 0x44C7D94
+        Assert.Equal(0xDu, expect & 0xF);                                      // cond le
+        Assert.Equal(0x44C7D94UL, rva + ((expect >> 5) & 0x7FFFF) * 4);
+        Assert.Equal(B(rva, 0x44C7D94UL), word);                               // b 0x44C7D94 (user decision: countdown)
+        Assert.True(rva >= EncHi, "the label site is clear at rest");
+    }
+
+    [Fact]
+    public void The_spawn_fallbacks_cover_the_seeker_hider_and_wait_lists()
+    {
+        var rows = SpawnRows();
+        Assert.Equal([4, 5, 6], rows.Select(r => r.List));
+        foreach (var (list, rva, expect) in rows)
+        {
+            Assert.Equal(0xF9400261u, expect & 0xFFC003FFu);                    // ldr x1, [x19, #imm]
+            var field = ((expect >> 10) & 0xFFF) * 8;
+            Assert.Equal(0x78u + 8u * (uint)(list - 4), field);                // seeker_Spawn +0x78, hider +0x80, wait +0x88
+            Assert.Equal(0x32FCCC8UL + 0x0CUL * (ulong)(list - 2), rva);        // the switch cases are 12 bytes apart
+            Assert.InRange(rva, EncLo, EncHi - 1);                              // decoded words; the loader waits for them
+        }
+    }
+
+    [Fact]
+    public void The_hide_and_seek_log_hooks_are_functional_and_switchable()
+    {
+        var t = Native("trace_targets.h");
+        Assert.Contains("{ \"HideNSeekMode::set_CurPhase\",                  0x33528CCULL, 0xA9BE57FEu, TF_FUNC | TF_HNS, hns_h_phase },", t);
+        Assert.Contains("{ \"NetworkLogic::SendHideNSeekModeAllocRoleRPC\",  0x331FB3CULL, 0xD10103FFu, TF_FUNC | TF_HNS, hns_h_role },", t);
+        Assert.Contains("#define CNR_TRACE_HNS_EXPECTED  2", t);
+        Assert.Contains("#define CNR_MARKER_NO_HNS       \"cnr_no_hns\"", t);
+        // never behind cnr_diag: no TF_DIAG row carries TF_HNS
+        Assert.DoesNotMatch(new Regex(@"TF_DIAG[^}\n]*TF_HNS|TF_HNS[^}\n]*TF_DIAG"), t[t.IndexOf("TRACE_TARGETS[] = {", StringComparison.Ordinal)..]);
+        var boot = Native("boot.c");
+        Assert.Contains("cnr_trace_wanted(TRACE_TARGETS[i].flags, g_diag, g_no_hns)", boot);
+        Assert.Contains("apply_early_words(HNS_WORD_PATCHES, N_HNS_WORD_PATCHES, hwdone, tick)", boot);
+        Assert.Contains("#include \"hns.c\"", boot);
+    }
+
+    [Fact]
+    public void The_clear_words_match_the_players_libil2cpp()
+    {
+        var lib = ReadLibIl2cpp();
+        var (rva, expect, _) = LabelRow();
+        Assert.Equal(0x71004E9Fu, Word(lib, rva - 4));                          // cmp w20, #0x13
+        Assert.Equal(expect, Word(lib, rva));                                   // b.le 0x44C7D94
+        Assert.Equal(0x900174A8u, Word(lib, 0x44C7D94UL));                      // adrp x8 (the countdown block's key load)
+        // the encrypted sites must NOT read their decoded words on disk (else the range note above is wrong)
+        foreach (var (_, srva, sexpect) in SpawnRows()) Assert.NotEqual(sexpect, Word(lib, srva));
+    }
+
+    // ---- the player's own copy ---------------------------------------------------------------------------------------
+    private static byte[] ReadLibIl2cpp()
+    {
+        const string so = "lib/arm64-v8a/libil2cpp.so";
+        var path = Environment.GetEnvironmentVariable("CNR_XAPK");
+        if (string.IsNullOrEmpty(path) || !(File.Exists(path) || Directory.Exists(path))) Assert.Skip("CNR_XAPK not set");
+        IEnumerable<Stream> Apks()
+        {
+            if (Directory.Exists(path))
+            {
+                foreach (var f in Directory.EnumerateFiles(path!, "*.apk")) yield return File.OpenRead(f);
+                yield break;
+            }
+            if (path!.EndsWith(".apk", StringComparison.OrdinalIgnoreCase)) { yield return File.OpenRead(path); yield break; }
+            using var outer = ZipFile.OpenRead(path);
+            foreach (var e in outer.Entries.Where(e => e.FullName.EndsWith(".apk", StringComparison.OrdinalIgnoreCase)))
+            {
+                var ms = new MemoryStream();
+                using (var s = e.Open()) s.CopyTo(ms);
+                ms.Position = 0;
+                yield return ms;
+            }
+        }
+        foreach (var apk in Apks())
+        {
+            using (apk)
+            using (var z = new ZipArchive(apk, ZipArchiveMode.Read))
+            {
+                var e = z.GetEntry(so);
+                if (e is null) continue;
+                var buf = new byte[e.Length];
+                using var s = e.Open();
+                s.ReadExactly(buf);
+                return buf;
+            }
+        }
+        Assert.Skip($"{so} not in the game copy");
+        return [];
+    }
+
+    // RVA -> file offset through the PT_LOAD headers (ELF64 little endian).
+    private static uint Word(byte[] elf, ulong rva)
+    {
+        var phoff = BinaryPrimitives.ReadUInt64LittleEndian(elf.AsSpan(0x20));
+        var phnum = BinaryPrimitives.ReadUInt16LittleEndian(elf.AsSpan(0x38));
+        for (var i = 0; i < phnum; i++)
+        {
+            var h = elf.AsSpan((int)phoff + i * 56);
+            if (BinaryPrimitives.ReadUInt32LittleEndian(h) != 1) continue;
+            var off = BinaryPrimitives.ReadUInt64LittleEndian(h[8..]);
+            var va = BinaryPrimitives.ReadUInt64LittleEndian(h[16..]);
+            var fsz = BinaryPrimitives.ReadUInt64LittleEndian(h[32..]);
+            if (rva >= va && rva + 4 <= va + fsz) return BinaryPrimitives.ReadUInt32LittleEndian(elf.AsSpan((int)(off + rva - va)));
+        }
+        throw new InvalidDataException($"rva {rva:X} not in a PT_LOAD segment");
+    }
+
+    [GeneratedRegex(@"HNS_LABEL_RVA, (0x[0-9A-F]+)u, (0x[0-9A-F]+)u \}")]
+    private static partial Regex LabelRx();
+
+    [GeneratedRegex(@"\{ (\d), (0x[0-9A-F]+)ULL, (0x[0-9A-F]+)u, ""\w+"" \}")]
+    private static partial Regex SpawnRx();
+}

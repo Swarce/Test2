@@ -6,7 +6,8 @@
 # The host self-tests always run (no NDK needed) and fail the build if the stub / branch encoding or the shared
 # hook-slot slab (stub.h), the entry-trace table and its diagnostics switch (trace_targets.h: tags, counts, the
 # cnr_diag gate, the logger words, the warehouse pair), the platform-free AI helpers (ai_pure.h: profile assignment,
-# quaternion math), the map selection rules (mapsel_pure.h: pools, picker, guard, nav-ready marker; mapsel_apk.h:
+# quaternion math), the hide-and-seek W0 rules (hns_pure.h: the wait-label word, the spawn fallbacks 4/5/6, the phase /
+# draw / round-end log rules; hns.c's handlers on fake il2cpp objects), the map selection rules (mapsel_pure.h: pools, picker, guard, nav-ready marker; mapsel_apk.h:
 # the APK reader) or the HTTPS bridge rules (https_pure.h: URL / header / body rules, clamps, caps, error table, the
 # request driver over a fake transport) are wrong. CNR_MAPSEL_APK=<a patched base.apk of your own copy> additionally reports what the loader
 # would read from it (read only).
@@ -34,6 +35,16 @@ fi
 echo "== host self-test (ai_pure.h: profiles, angles, quaternions) =="
 cc -O2 -Wall -Wextra -Werror "$here/ai_selftest.c" -o "$out/ai_selftest" -lm
 "$out/ai_selftest"
+
+echo "== host self-test (hns_pure.h: hide-and-seek W0 label word, spawn fallbacks 4/5/6, log rules) =="
+cc -O2 -Wall -Wextra -Werror "$here/hns_selftest.c" -o "$out/hns_selftest"
+"$out/hns_selftest"
+if [[ "$(uname -s)" == Linux ]]; then   # the handlers read through process_vm_readv, which is Linux-only
+  echo "== host test (hns.c handlers on fake il2cpp objects) =="
+  cc -O2 -Wall -Wextra -Werror "$here/hns_hosttest.c" -o "$out/hns_hosttest"
+  "$out/hns_hosttest" >"$out/hns_hosttest.log" || { cat "$out/hns_hosttest.log"; exit 1; }
+  tail -n 1 "$out/hns_hosttest.log"
+fi
 
 echo "== host self-test (mapsel_pure.h / mapsel_apk.h: map pools, picker, guard, nav-ready marker) =="
 cc -O2 -Wall -Wextra -Werror "$here/mapsel_selftest.c" -o "$out/mapsel_selftest"

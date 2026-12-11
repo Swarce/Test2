@@ -64,7 +64,8 @@ bridge, until the official servers close (nothing is sent after 1 February 2027)
     needed).
 - Marker files in `files/` (create an empty file, restart the app) switch loader features off: `cnr_no_mapsel` (map
   selection), `cnr_no_t3` (all player-like bot hooks), `cnr_no_b2` / `cnr_no_b3` / `cnr_no_b5` (single bot groups),
-  `cnr_no_live_workshop` (the live workshop; also read from the app's external files folder). Two markers switch
+  `cnr_no_live_workshop` (the live workshop; also read from the app's external files folder), `cnr_no_hns`
+  (hide-and-seek W0: countdown wait label, spawn fallbacks 4/5/6, the `hns:` log hooks; read once at start). Two markers switch
   loader features ON: `cnr_diag` (full diagnostics: the diagnostic entry traces, per-hit trace lines and the Unity
   logger words; written or deleted by the status page's diagnostics switch, read at the next start) and
   `cnr_wh_forcehook` (dev fallback: the old embINV WarehouseWindow listener pair).

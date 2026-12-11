@@ -379,6 +379,8 @@ OverlapSphere 0.45 and a tag check) and, for an empty list, returns its cached d
 everyone on team 1, which asks for list 2; the two maps with bot navigation data (33 and 1) have no solo blocks.
 Bots (AILogic::GetSpawnPosition) now take list 3 for any non-cop/robber team; the player's list-2 lookup falls
 back to list 3 only when list 2 is null or empty (trampoline on the list-2 case), so other maps are unaffected.
+Hide and seek W0 adds the same trampoline to the seeker / hider / wait cases (lists 4/5/6), which
+`Player_HideNSeek::GetSpawnPoint` uses ([hide-and-seek.md](hide-and-seek.md)).
 
 **Result screen.** MutiplayResultWindow::Update resends `CompetitionResultRequest` every 5 s (12 tries) until
 OnCompetitionResult runs (it sets isShow and ignores later answers). The response handler needs errorCode Success

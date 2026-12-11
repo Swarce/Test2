@@ -1788,3 +1788,41 @@ build yet; expected; to be confirmed on a device.
   first workshop list opened after a restart (one `GetShareFile` for the suit's items); recharge tiers 900 / 1600 / 2800 / 3888 claim and pay
   the frame, spray, background frame and armor; the crafting-VIP daily reward claims once a day; the version panel
   lists versions for own and official items; one log line per official GET and a silent `[status]` while idle.
+
+*Stage S2: hide and seek W0* (design Part C W0 with the checker's K3 corrections and the user decision "the wait label
+shows the countdown"; details in [design/hide-and-seek.md](design/hide-and-seek.md)). Loader only, no server change.
+Every RVA and expect word was read with dg6 from the decrypted dump (the clear one also from disk). Expected; to be
+confirmed on a device.
+- **Wait label.** `MutiplayHideNSeekWindow::RefreshWaitStartLabel` 0x44C7D34 `5400030D` (b.le after `cmp w20,#0x13`)
+  -> `14000018` (b 0x44C7D94): the HUD counts down from 30 instead of "waiting for players 1/10" (PlayerCount is 1
+  offline; both mode-7 device runs ended in those first 10 s). Clear at rest, applied at tick 0.
+- **Spawn fallbacks 4/5/6.** `OnlinePlayerSpawn` cases 0x32FCCE0 / 0x32FCCEC / 0x32FCCF8 (decoded `F9403E61` /
+  `F9404261` / `F9404661`: seeker / hider / wait lists +0x78/+0x80/+0x88) get the list-2 trampoline (embMATCH5): a null
+  or empty list falls back to all_Spawn, a filled one keeps the stock path. On map 33 the player no longer starts in the
+  (0,3,0) corner, and a human seeker is moved to a birth point, not back to the corner. The trampoline encoder moved to
+  `stub.h` (`cnr_encode_spawn_fallback`), shared with list 2 (boot_selftest: word-identical to the old list-2 code).
+- **Log lines** (`hns.c`; two `TF_FUNC | TF_HNS` rows, so not behind `cnr_diag`; both return 0 and change nothing):
+  `HideNSeekMode::set_CurPhase` 0x33528CC (`A9BE57FE`; called every frame by Update, so the no-change path is one atomic
+  exchange) logs each real phase change with the character list (N, bots, seekers, hiders, the human's team, the local
+  actor id, bots with the local id), the `hns: chars` line at the edges into 2 and 4, the draw summary into 2 and the
+  round end into 4. `NetworkLogic::SendHideNSeekModeAllocRoleRPC` 0x331FB3C (`D10103FF`) logs each role the draw sends.
+  The managed calls (GetAllCharacters, GetTeam, PhotonNetwork.player) run only on a real change, on the main thread,
+  each after its decoded first word is seen.
+- **Switch.** `files/cnr_no_hns` (read once at start) turns the label word, the three fallbacks and both hooks off.
+- **Corrections to the design:** a second log hook (the role RPC) was added: while bot roles go nowhere, the phase-2
+  team counts show only the player's own role, so the draw's seeker count needs the RPCs; W1 replaces it with the H_ROLE
+  stub (K3.1). `set_CurPhase` is called every frame (not only on changes): the handler filters on its last value and the
+  static. The trace table now expects 10 functional (2 hide-and-seek) + 41 diagnostic = 51 entries.
+- Tests: 1094 in total (+4 `HideAndSeekLoaderTests`: the label word, the spawn rows, the two hook rows, and a real-game
+  check of the clear words against the player's libil2cpp.so); with the real-game variables 1093 pass and 1 is skipped,
+  without them 1070 pass and 24 are skipped. build-boot.sh: all host self-tests pass (new: `hns_selftest`,
+  `hns_hosttest`; extended: `diag_selftest` with the `cnr_no_hns` rule, `boot_selftest` with the shared encoder and the
+  new slots in the slab window: 67 hooks in one page). libcnrboot.so sha256 ffddb153…; libcnrsrv.so unchanged (no
+  server code changed).
+- What the next device log should show (expected; to be confirmed on a device): at start `hide-and-seek W0 on`, the
+  label word applied, `spawnfb: OnlinePlayerSpawn(4|5|6) ... -> all_Spawn`, `trace: hooked` for both hns rows (10
+  functional hooks in a quiet log). Hide and Seek tab -> mode 7 on map 33: the countdown from 30; `hns: phase 0->1 ...
+  chars=12`; after 30 s 12 `hns: role rpc` lines (3 seekers, 9 hiders; 11 to nobody, 1 to the player), `hns: phase 1->2
+  ... human=in-list team=4|5` (or `MISSING` with a `!` bot: the id collision W1 must handle), `hns: draw: N=12 -> ... 3
+  seeker(s)`; about 45 s later `hns: phase 2->3` followed at once by `hns: phase 3->4` and `hns: round end: ...`, then
+  the result screen and rewards.

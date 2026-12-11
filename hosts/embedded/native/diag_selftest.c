@@ -2,7 +2,8 @@
 // Checks the entry-trace table the loader really uses: every entry is tagged functional or diagnostic, the tag matches
 // what the entry does, the counts match the build's own expected counts (kept next to the table, so no total is
 // hard-coded here), the install / per-hit logging rules with and without files/cnr_diag, the two Unity logger words,
-// and the WarehouseWindow pair rule.
+// the WarehouseWindow pair rule and the hide-and-seek switch (TF_HNS entries: functional, never behind cnr_diag, off only
+// with files/cnr_no_hns).
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -15,6 +16,8 @@ static uintptr_t ms_h_initai(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d,
 static uintptr_t ms_h_createroom(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 4; }
 static uintptr_t gs_h_state(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 5; }
 static uintptr_t gs_h_pause(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 6; }
+static uintptr_t hns_h_phase(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 7; }
+static uintptr_t hns_h_role(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 8; }
 
 #include "trace_targets.h"
 
@@ -27,13 +30,14 @@ static int find(const char *name) {
 }
 
 static void table_tags(void) {
-    int nf = 0, nd = 0;
+    int nf = 0, nd = 0, nh = 0;
     for (int i = 0; i < N_TRACE_TARGETS; i++) {
         const cnr_trace_target_t *t = &TRACE_TARGETS[i];
         CHECK(cnr_trace_tag_ok(t), "entry %d (%s) flags %#x: not tagged exactly once, or the tag does not match its handler",
               i, t->name, t->flags);
         if (t->flags & TF_FUNC) nf++;
         if (t->flags & TF_DIAG) nd++;
+        if (t->flags & TF_HNS) nh++;
         for (int j = 0; j < i; j++)
             CHECK(TRACE_TARGETS[j].rva != t->rva, "rva %#llx hooked twice (%s, %s)", (unsigned long long)t->rva,
                   TRACE_TARGETS[j].name, t->name);
@@ -43,14 +47,21 @@ static void table_tags(void) {
     CHECK(nf == CNR_TRACE_FUNC_EXPECTED, "%d functional entries, the build expects %d", nf, CNR_TRACE_FUNC_EXPECTED);
     CHECK(nd == CNR_TRACE_DIAG_EXPECTED, "%d diagnostic entries, the build expects %d", nd, CNR_TRACE_DIAG_EXPECTED);
     CHECK(nf + nd == N_TRACE_TARGETS, "%d tagged of %d", nf + nd, N_TRACE_TARGETS);
+    CHECK(nh == CNR_TRACE_HNS_EXPECTED, "%d hide-and-seek entries, the build expects %d", nh, CNR_TRACE_HNS_EXPECTED);
+    // hide-and-seek W0 (checked with dg6 + chk/w.py: decoded first words, both position-independent frame pushes)
+    int p = find("HideNSeekMode::set_CurPhase"), r = find("NetworkLogic::SendHideNSeekModeAllocRoleRPC");
+    CHECK(p >= 0 && TRACE_TARGETS[p].rva == 0x33528CCULL && TRACE_TARGETS[p].expect == 0xA9BE57FEu &&
+          TRACE_TARGETS[p].flags == (TF_FUNC | TF_HNS) && TRACE_TARGETS[p].handler == hns_h_phase, "set_CurPhase row");
+    CHECK(r >= 0 && TRACE_TARGETS[r].rva == 0x331FB3CULL && TRACE_TARGETS[r].expect == 0xD10103FFu &&
+          TRACE_TARGETS[r].flags == (TF_FUNC | TF_HNS) && TRACE_TARGETS[r].handler == hns_h_role, "SendHideNSeekModeAllocRoleRPC row");
     // NetworkLogic::Start must stay functional: its TF_ARMER path calls mapsel_battle_start() (clears the bot-less flag)
     int s = find("NetworkLogic::Start");
     CHECK(s >= 0 && (TRACE_TARGETS[s].flags & (TF_FUNC | TF_ARMER)) == (TF_FUNC | TF_ARMER), "NetworkLogic::Start is not a functional armer");
     // the resume target of the offline bot match stays diagnostic (its hook is only a trace; checker K1.1)
     int m = find("BattleBtnControl::MatchingAIBattle");
     CHECK(m >= 0 && (TRACE_TARGETS[m].flags & TF_DIAG), "MatchingAIBattle should be diagnostic");
-    printf("ok   table: %d entries = %d functional + %d diagnostic, every one tagged to match its handler\n",
-           N_TRACE_TARGETS, nf, nd);
+    printf("ok   table: %d entries = %d functional (%d hide-and-seek) + %d diagnostic, every one tagged to match its handler\n",
+           N_TRACE_TARGETS, nf, nh, nd);
 }
 
 // The rule tag_ok enforces, on synthetic entries (untagged, both tags, a handler marked diagnostic, ...).
@@ -58,42 +69,57 @@ static void tag_rule(void) {
     const cnr_trace_target_t ok_f = { "f", 1, 0, TF_FUNC, ms_h_join }, ok_a = { "a", 2, 0, TF_FUNC | TF_ARMER, 0 },
         ok_d = { "d", 3, 0, TF_DIAG | TF_ARM | TF_EXC, 0 }, untagged = { "u", 4, 0, TF_ARM, 0 },
         both = { "b", 5, 0, TF_FUNC | TF_DIAG, ms_h_join }, diag_handler = { "dh", 6, 0, TF_DIAG, gs_h_state },
-        func_idle = { "fi", 7, 0, TF_FUNC, 0 }, diag_armer = { "da", 8, 0, TF_DIAG | TF_ARMER, 0 };
+        func_idle = { "fi", 7, 0, TF_FUNC, 0 }, diag_armer = { "da", 8, 0, TF_DIAG | TF_ARMER, 0 },
+        ok_h = { "h", 9, 0, TF_FUNC | TF_HNS, hns_h_phase }, hns_diag = { "hd", 10, 0, TF_DIAG | TF_HNS, 0 },
+        hns_armer = { "ha", 11, 0, TF_FUNC | TF_HNS | TF_ARMER, 0 };
     CHECK(cnr_trace_tag_ok(&ok_f) && cnr_trace_tag_ok(&ok_a) && cnr_trace_tag_ok(&ok_d), "valid entries refused");
     CHECK(!cnr_trace_tag_ok(&untagged), "untagged entry accepted");
     CHECK(!cnr_trace_tag_ok(&both), "doubly tagged entry accepted");
     CHECK(!cnr_trace_tag_ok(&diag_handler), "a handler tagged diagnostic accepted (it would be lost without cnr_diag)");
     CHECK(!cnr_trace_tag_ok(&diag_armer), "the armer tagged diagnostic accepted");
     CHECK(!cnr_trace_tag_ok(&func_idle), "a functional entry without work accepted");
-    CHECK(!cnr_trace_wanted(TF_ARM, 0) && !cnr_trace_wanted(TF_ARM, 1), "an untagged entry would be installed");
-    printf("ok   tag rule: untagged, doubly tagged, handler-as-diagnostic and idle-functional entries refused\n");
+    CHECK(cnr_trace_tag_ok(&ok_h), "a hide-and-seek handler refused");
+    CHECK(!cnr_trace_tag_ok(&hns_diag), "a hide-and-seek entry behind cnr_diag accepted");
+    CHECK(!cnr_trace_tag_ok(&hns_armer), "a hide-and-seek entry without a handler accepted");
+    for (int nh = 0; nh <= 1; nh++)
+        CHECK(!cnr_trace_wanted(TF_ARM, 0, nh) && !cnr_trace_wanted(TF_ARM, 1, nh), "an untagged entry would be installed");
+    CHECK(cnr_trace_wanted(TF_FUNC | TF_HNS, 0, 0) && !cnr_trace_wanted(TF_FUNC | TF_HNS, 1, 1) &&
+          cnr_trace_wanted(TF_FUNC, 0, 1) && cnr_trace_wanted(TF_DIAG, 1, 1), "cnr_no_hns rule");
+    printf("ok   tag rule: untagged, doubly tagged, handler-as-diagnostic, idle-functional and gated hns entries refused\n");
 }
 
 // What the gate thread installs and what logs per hit, with and without the marker.
 static void install_rules(void) {
+    for (int no_hns = 0; no_hns <= 1; no_hns++)
     for (int diag = 0; diag <= 1; diag++) {
-        int installed = 0, func = 0, hits_logged = 0;
+        int installed = 0, func = 0, hits_logged = 0, hns = 0;
         for (int i = 0; i < N_TRACE_TARGETS; i++) {
             uint32_t f = TRACE_TARGETS[i].flags;
-            if (!cnr_trace_wanted(f, diag)) continue;
+            if (!cnr_trace_wanted(f, diag, no_hns)) continue;
+            if (f & TF_HNS) hns++;
             installed++;
             if (f & TF_FUNC) func++;
             if (cnr_trace_logs_hits(f, diag)) hits_logged++;
         }
-        // every entry with a handler or the armer is installed in BOTH modes
+        // every entry with a handler or the armer is installed in BOTH diagnostics modes (hns ones unless cnr_no_hns)
         for (int i = 0; i < N_TRACE_TARGETS; i++)
-            if (TRACE_TARGETS[i].handler || (TRACE_TARGETS[i].flags & TF_ARMER))
-                CHECK(cnr_trace_wanted(TRACE_TARGETS[i].flags, diag), "%s not installed with diag=%d", TRACE_TARGETS[i].name, diag);
+            if ((TRACE_TARGETS[i].handler || (TRACE_TARGETS[i].flags & TF_ARMER)) && !(no_hns && (TRACE_TARGETS[i].flags & TF_HNS)))
+                CHECK(cnr_trace_wanted(TRACE_TARGETS[i].flags, diag, no_hns), "%s not installed with diag=%d no_hns=%d",
+                      TRACE_TARGETS[i].name, diag, no_hns);
+        int skipped = no_hns ? CNR_TRACE_HNS_EXPECTED : 0;
+        CHECK(hns == (no_hns ? 0 : CNR_TRACE_HNS_EXPECTED), "diag=%d no_hns=%d: %d hns hooks installed", diag, no_hns, hns);
         if (!diag) {
-            CHECK(installed == CNR_TRACE_FUNC_EXPECTED && func == installed, "quiet: %d installed (%d functional)", installed, func);
+            CHECK(installed == CNR_TRACE_FUNC_EXPECTED - skipped && func == installed, "quiet: %d installed (%d functional)",
+                  installed, func);
             CHECK(hits_logged == 0, "quiet: %d hooks would log per hit", hits_logged);
         } else {
-            CHECK(installed == N_TRACE_TARGETS, "diag: %d of %d installed", installed, N_TRACE_TARGETS);
-            CHECK(hits_logged == N_TRACE_TARGETS, "diag: %d of %d log per hit", hits_logged, N_TRACE_TARGETS);
+            CHECK(installed == N_TRACE_TARGETS - skipped, "diag: %d of %d installed", installed, N_TRACE_TARGETS);
+            CHECK(hits_logged == installed, "diag: %d of %d log per hit", hits_logged, installed);
         }
     }
-    printf("ok   install: quiet = %d functional hooks, silent per hit; cnr_diag = all %d, per-hit lines on\n",
-           CNR_TRACE_FUNC_EXPECTED, N_TRACE_TARGETS);
+    printf("ok   install: quiet = %d functional hooks (%d hide-and-seek), silent per hit; cnr_diag = all %d, per-hit lines on; "
+           "cnr_no_hns drops the %d hide-and-seek hooks in both modes\n",
+           CNR_TRACE_FUNC_EXPECTED, CNR_TRACE_HNS_EXPECTED, N_TRACE_TARGETS, CNR_TRACE_HNS_EXPECTED);
 }
 
 // The Unity logger words (checked with dg6 / chk/w.py: clear at rest, memory word = disk word).

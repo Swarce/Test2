@@ -58,7 +58,8 @@ build() {
   fi
   dotnet build Cnr.slnx -c "$CONFIG" -nologo -v:q
   # Verify the native loader's pure rules with its own host self-tests (no NDK needed; the list lives only in
-  # build-boot.sh): stub encoding and hook-slot slab, AI helpers, map selection, HTTPS bridge. The arm64
+  # build-boot.sh): stub encoding and hook-slot slab, entry-trace table, AI helpers, hide and seek, map selection,
+  # HTTPS bridge. The arm64
   # libcnrboot.so itself (and the JNI glue test, which needs the NDK's jni.h) is built by build-boot.sh with CNR_NDK.
   if command -v cc >/dev/null 2>&1; then
     local t; t="$(mktemp -d)"

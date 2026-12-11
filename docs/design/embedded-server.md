@@ -148,11 +148,12 @@ privately.
 ## Loader + client-patch engine in the repo (`hosts/embedded/native`)
 
 The loader is source-controlled: `boot.c` (our own C, no game files) with the fragments it `#include`s
-(`mapsel.c` map selection, `ai_hooks.c` bot behaviour), `https_bridge.c` (the HTTPS bridge below), the pure headers
-(`stub.h` stub/branch encoding and the shared hook-slot slab, `trace_targets.h` the entry-trace table and the
-diagnostics switch, `ai_pure.h`, `mapsel_pure.h`, `mapsel_apk.h`, `https_pure.h`) and their host tests.
-`build-boot.sh` always runs the host tests (`boot_selftest`, `diag_selftest`, `ai_selftest`, `mapsel_selftest`,
-`mapsel_hosttest`, `https_selftest`; with `CNR_NDK` also `https_jni_hosttest`) and then builds
+(`mapsel.c` map selection, `ai_hooks.c` bot behaviour, `hns.c` hide-and-seek log lines), `https_bridge.c` (the HTTPS
+bridge below), the pure headers (`stub.h` stub/branch encoding, the spawn-fallback trampoline and the shared hook-slot
+slab, `trace_targets.h` the entry-trace table and the diagnostics switch, `ai_pure.h`, `mapsel_pure.h`, `mapsel_apk.h`,
+`hns_pure.h`, `https_pure.h`) and their host tests. `build-boot.sh` always runs the host tests (`boot_selftest`,
+`diag_selftest`, `ai_selftest`, `hns_selftest`, `hns_hosttest`, `mapsel_selftest`, `mapsel_hosttest`, `https_selftest`;
+with `CNR_NDK` also `https_jni_hosttest`) and then builds
 `libcnrboot.so`; `scripts/build.sh build` runs the same host tests except the JNI one, so none of the rules can
 silently drift.
 
@@ -164,10 +165,11 @@ handler) and spawns three threads:
 2. **gate** — polls every 10 ms from the moment `libil2cpp.so` is mapped and applies each patch as soon as its target
    word reads back decoded: the sign-in gate branch, the early return-stubs (self-quit, anti-cheat, ff_late
    availability, ads and analytics), the early word patches (watchdog defang, offline bot match, Photon fixes), the
-   spawn and warehouse-tips trampolines, the AI hooks and the functional entry-trace hooks with the map-selection
-   and scene-change handlers. Every hook stub and trampoline is a slot of a few shared RWX pages near `libil2cpp.so`.
+   spawn and warehouse-tips trampolines, the AI hooks, the functional entry-trace hooks with the map-selection
+   and scene-change handlers, and hide-and-seek W0 (the countdown wait label, spawn fallbacks for lists 4/5/6, the
+   phase / role log hooks; [hide-and-seek.md](hide-and-seek.md); off with `files/cnr_no_hns`). Every hook stub and trampoline is a slot of a few shared RWX pages near `libil2cpp.so`.
    **Diagnostics switch (polish tier 1):** the constructor reads `files/cnr_diag` once. Absent (the default for
-   players): only the 8 functional entry-trace hooks go in, each logs one line at install and nothing per hit, and the
+   players): only the 10 functional entry-trace hooks (8 + the 2 hide-and-seek log hooks) go in, each logs one line at install and nothing per hit, and the
    Unity logger stays off after boot. Present: also the 41 diagnostic entry traces, their per-hit lines and the two
    logger words (`Logger::set_logEnabled` 0x6CC9708, `set_filterLogType` 0x6CC971C) that keep `LogError` lines and
    managed exception stacks in the log. Each `TRACE_TARGETS` row is tagged `TF_FUNC` or `TF_DIAG`; `diag_selftest`

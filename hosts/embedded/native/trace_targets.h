@@ -12,20 +12,24 @@
 //   cnr_wh_forcehook  present = re-install the embINV WarehouseWindow pair (forcehook on OnEnable + whunlisten on
 //                     OnDisable). Off by default since polish tier 1 (A5): the stock lifecycle registers the listeners
 //                     itself, and the pair made every inventory handler run twice. Dev fallback only (no page switch).
+//   cnr_no_hns        present = hide-and-seek W0 off (hns_pure.h): the two TF_HNS entries below, the wait-label word and
+//                     the spawn fallbacks for lists 4/5/6 are not installed. Absent (the default) = all of it on. Dev
+//                     switch only (no page switch); W0 changes nothing outside mode 7.
 #ifndef CNR_TRACE_TARGETS_H
 #define CNR_TRACE_TARGETS_H
 #include <stdint.h>
+#include "stub.h"   // cnr_word_patch_t
 
 #define CNR_MARKER_DIAG         "cnr_diag"
 #define CNR_MARKER_WH_FORCEHOOK "cnr_wh_forcehook"
-
-// One expect-checked word patch (also boot.c's store and early word tables).
-typedef struct { const char *name; uint64_t rva; uint32_t expect; uint32_t word; } cnr_word_patch_t;
+#define CNR_MARKER_NO_HNS       "cnr_no_hns"
 
 // Per-target flags. Every entry carries exactly one of TF_FUNC / TF_DIAG (diag_selftest.c checks it):
 //  TF_FUNC   the hook does real work (a handler, or the TF_ARMER battle-start reset): installed always, silent per hit
 //            unless cnr_diag is present;
 //  TF_DIAG   a pure trace: installed only when cnr_diag is present.
+//  TF_HNS    (with TF_FUNC only) part of the hide-and-seek group: not installed with files/cnr_no_hns. Its handlers log
+//            their own rare `hns:` lines with or without cnr_diag (design C.3 step 3: functional, not behind the gate).
 // Logging flags (embMATCH3), meaningful only under cnr_diag:
 //  TF_ARMER  hitting this site (NetworkLogic::Start) arms the TF_ARM sites and resets their hit counters, so
 //            each battle start gets a fresh TRACE_MAX budget for them; it also calls mapsel_battle_start() (clears
@@ -39,13 +43,14 @@ typedef struct { const char *name; uint64_t rva; uint32_t expect; uint32_t word;
 #define TF_STR0  8u
 #define TF_FUNC  16u
 #define TF_DIAG  32u
+#define TF_HNS   64u
 
 // Optional per-site handler (navmesh loader step, mapsel.c): called on EVERY hit, before the TRACE_MAX budget and the
 // TF_ARM check, with the hooked method's x0..x4. It returns 0 to resume the method, or another address to resume at
 // instead (cnr_ret_stub: return to the caller without running the method; x30 is intact at the entry).
 typedef uintptr_t (*cnr_trace_handler_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4);
 typedef struct { const char *name; uint64_t rva; uint32_t expect; uint32_t flags; cnr_trace_handler_t handler; } cnr_trace_target_t;
-// Defined in mapsel.c (ms_h_*) and boot.c (gs_h_*); dummies in diag_selftest.c.
+// Defined in mapsel.c (ms_h_*), boot.c (gs_h_*) and hns.c (hns_h_*); dummies in diag_selftest.c.
 static uintptr_t ms_h_join(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static uintptr_t ms_h_press(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static uintptr_t ms_h_navload(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
@@ -53,6 +58,8 @@ static uintptr_t ms_h_initai(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr
 static uintptr_t ms_h_createroom(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static uintptr_t gs_h_state(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static uintptr_t gs_h_pause(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+static uintptr_t hns_h_phase(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);   // hns.c
+static uintptr_t hns_h_role(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);    // hns.c
 
 // The entry-trace hooks (stub layout: boot.c, "entry-trace hooks"). Each first word is a position-independent frame
 // push; the expect word doubles as the decode guard and the build guard.
@@ -115,14 +122,28 @@ static const cnr_trace_target_t TRACE_TARGETS[] = {
     { "il2cpp vm::Exception::Raise",                  0x2C3E0A0ULL, 0xA9BF4FFEu, TF_DIAG | TF_ARM | TF_EXC, 0 },
     { "Debug::LogError(Object)",                      0x6C983B8ULL, 0xA9BE57FEu, TF_DIAG | TF_ARM | TF_STR0, 0 },
     { "ObsoleteResources::LoadAsset",                 0x48DB7F4ULL, 0xF81D0FFEu, TF_DIAG | TF_ARM | TF_STR0, 0 },
+    // Hide-and-seek W0 (hns.c; design C.3 step 3, checker K3.4/K3.6): log-only handlers that answer the W1 questions.
+    // Both sites are HTProtect-encrypted at rest; the expect words are the decoded ones (dg6 + chk/w.py) and both first
+    // words are position-independent frame pushes. Neither handler changes what the method does (they return 0).
+    //  - HideNSeekMode::set_CurPhase(HideNSeekGamePhase) (static, w0 = new phase; called every frame by Update with an
+    //    unchanged value, so the handler's no-change path is one atomic exchange): one line per real phase change with the
+    //    character list (N, seekers, hiders, the human's team, bots whose id equals the local actor id), the draw summary
+    //    at the edge into phase 2 and the round end at the edge into phase 4.
+    //  - NetworkLogic::SendHideNSeekModeAllocRoleRPC(PhotonPlayer target, bool roleIsHider) (static): one line per role
+    //    sent by the draw (target or none, seeker or hider), so the log shows how many seekers were drawn even though the
+    //    bots' roles go nowhere yet (W1 replaces this entry with the H_ROLE stub, which needs lr and sp: K3.1).
+    { "HideNSeekMode::set_CurPhase",                  0x33528CCULL, 0xA9BE57FEu, TF_FUNC | TF_HNS, hns_h_phase },
+    { "NetworkLogic::SendHideNSeekModeAllocRoleRPC",  0x331FB3CULL, 0xD10103FFu, TF_FUNC | TF_HNS, hns_h_role },
 };
 #define N_TRACE_TARGETS ((int)(sizeof(TRACE_TARGETS) / sizeof(TRACE_TARGETS[0])))
 
 // The counts THIS build expects: change them together with the table (a row added without its tag or its count fails
 // diag_selftest). embPOL1: 8 functional + 41 diagnostic = 49 (the device log of embLIVE3 shows `trace: hooked` x49).
-// Planned: embROOM1 adds 2 functional (LobbyRoomWindow::OnEnable, LobbyRoomCtrl::JoinRoomAndStart), HnS W0 adds 1
-// (HideNSeekMode::set_CurPhase).
-#define CNR_TRACE_FUNC_EXPECTED 8
+// HnS W0: +2 functional, both TF_HNS (set_CurPhase, as the checker planned, and SendHideNSeekModeAllocRoleRPC, added
+// because the phase counts alone cannot show how many seekers the draw picked while bot roles go nowhere).
+// Planned: embROOM1 adds 2 functional (LobbyRoomWindow::OnEnable, LobbyRoomCtrl::JoinRoomAndStart).
+#define CNR_TRACE_FUNC_EXPECTED 10
+#define CNR_TRACE_HNS_EXPECTED  2
 #define CNR_TRACE_DIAG_EXPECTED 41
 
 // The two Unity logger words (embMATCH3), applied by the gate thread like EARLY_WORD_PATCHES but only when cnr_diag is
@@ -145,14 +166,18 @@ static const cnr_word_patch_t DIAG_WORD_PATCHES[] = {
 #define N_DIAG_WORD_PATCHES ((int)(sizeof(DIAG_WORD_PATCHES) / sizeof(DIAG_WORD_PATCHES[0])))
 
 // 1 when the entry carries exactly one of TF_FUNC / TF_DIAG and TF_FUNC matches what it does (a handler or TF_ARMER).
+// TF_HNS goes only with a handler-carrying TF_FUNC entry (a hide-and-seek hook is never a diagnostic trace).
 static inline int cnr_trace_tag_ok(const cnr_trace_target_t *t) {
     int f = (t->flags & TF_FUNC) != 0, d = (t->flags & TF_DIAG) != 0;
     if (f == d) return 0;
+    if ((t->flags & TF_HNS) && (!f || !t->handler)) return 0;
     int works = t->handler != 0 || (t->flags & TF_ARMER) != 0;
     return f == works;
 }
-// Install this entry? Functional ones always; diagnostic ones only with cnr_diag. An untagged entry never.
-static inline int cnr_trace_wanted(uint32_t flags, int diag) {
+// Install this entry? Functional ones always (TF_HNS ones unless files/cnr_no_hns); diagnostic ones only with cnr_diag.
+// An untagged entry never.
+static inline int cnr_trace_wanted(uint32_t flags, int diag, int no_hns) {
+    if ((flags & TF_HNS) && no_hns) return 0;
     return (flags & TF_FUNC) != 0 || ((flags & TF_DIAG) != 0 && diag);
 }
 // Log per-hit lines for this entry? Only with cnr_diag (a functional hook logs once, at install, otherwise).

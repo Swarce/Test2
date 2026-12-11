@@ -4,6 +4,11 @@
 #define CNR_STUB_H
 #include <stdint.h>
 
+// One expect-checked word patch: the loader writes `word` at libil2cpp+rva only while the word there reads `expect`
+// (the decoded word for HTProtect-encrypted sites). Used by boot.c's store / early tables, trace_targets.h's logger words
+// and hns_pure.h's hide-and-seek words.
+typedef struct { const char *name; uint64_t rva; uint32_t expect; uint32_t word; } cnr_word_patch_t;
+
 // Emit `movz w0, #ret_val ; ret` — a function body that takes no args-of-interest and returns the constant
 // (0 = false, 1 = true). Little-endian aarch64; verified against llvm-mc in boot_selftest.c.
 static inline void cnr_encode_return_stub(uint32_t out[2], int ret_val) {
@@ -18,6 +23,31 @@ static inline uint32_t cnr_encode_branch(uint64_t from, uint64_t to) {
     int64_t delta = (int64_t)(to - from);
     if (delta < -(int64_t)(1 << 27) || delta >= (int64_t)(1 << 27)) return 0;
     return 0x14000000u | ((uint32_t)(delta >> 2) & 0x03FFFFFFu);
+}
+
+// SpawnPositionManager::OnlinePlayerSpawn(int) fallback trampoline (boot.c install_spawn_case; embMATCH5 for list 2,
+// hide-and-seek W0 for lists 4/5/6). Each switch case of OnlinePlayerSpawn is `ldr x1,[x19,#list] ; cbnz x1,common ;
+// b <NRE>`; the case's first word becomes `b slot`, and the slot holds
+//   t0 ldr x1,[x19,#list]   (the displaced case word)   t4 b.lt t6        (empty list)
+//   t1 cbz x1,t6            (null list)                  t5 b common       (the stock path with this list)
+//   t2 ldr w8,[x1,#0x18]    (List.Count)                 t6 b case3        (all_Spawn, list 3)
+//   t3 cmp w8,#1
+// so a null or empty list falls back to all_Spawn and a filled one keeps the stock path. Writes the 7 words for a slot
+// at `slot`; returns 0 (nothing usable) if `ldr_list` is not an `ldr x1,[x19,#imm]` or a branch is out of range.
+#define CNR_SPAWNFB_WORDS 7
+static inline int cnr_encode_spawn_fallback(uint32_t t[CNR_SPAWNFB_WORDS], uint64_t slot, uint64_t common, uint64_t case3,
+                                            uint32_t ldr_list) {
+    if ((ldr_list & 0xFFC003FFu) != 0xF9400261u) return 0;   // ldr x1, [x19, #imm12*8]
+    uint32_t bc = cnr_encode_branch(slot + 5 * 4, common), b3 = cnr_encode_branch(slot + 6 * 4, case3);
+    if (!bc || !b3) return 0;
+    t[0] = ldr_list;
+    t[1] = 0xB40000A1u; // cbz x1,+0x14
+    t[2] = 0xB9401828u; // ldr w8,[x1,#0x18]
+    t[3] = 0x7100051Fu; // cmp w8,#1
+    t[4] = 0x5400004Bu; // b.lt +8
+    t[5] = bc;          // b common
+    t[6] = b3;          // b case3
+    return 1;
 }
 
 // Shared executable slab (boot.c slab_alloc): the hook stubs and trampolines (0x14..0x60 bytes each) are carved from a

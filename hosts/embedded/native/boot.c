@@ -12,8 +12,10 @@
 //      (GATE_PATCHES), the early return-stubs (EARLY_STUBS: self-quit, anti-cheat, ff_late availability, ads and
 //      analytics), the early word patches (EARLY_WORD_PATCHES: watchdog defang, offline bot match, Photon fixes),
 //      the spawn and warehouse trampolines, the AI hooks (ai_hooks.c) and the entry-trace hooks (TRACE_TARGETS in
-//      trace_targets.h, with the map-selection handlers of mapsel.c). With files/cnr_diag only (polish tier 1: a
-//      player's log is quiet by default; the in-app status page switches the marker): the diagnostic entry traces,
+//      trace_targets.h, with the map-selection handlers of mapsel.c and the hide-and-seek log handlers of hns.c), and
+//      the hide-and-seek W0 words (hns_pure.h: wait label, spawn fallbacks 4/5/6; off with files/cnr_no_hns). With
+//      files/cnr_diag only (polish tier 1: a player's log is quiet by default; the in-app status page switches the
+//      marker): the diagnostic entry traces,
 //      the per-hit trace lines and the Unity logger words (DIAG_WORD_PATCHES).
 //   3. the patch thread: about 8 s after libil2cpp.so is mapped, the store patches: the store-visibility return-stubs
 //      (PATCHES), the show-all / buy word patches (WORD_PATCHES) and the skin-buy body (WORD_GROUPS). The store lists
@@ -47,7 +49,8 @@
 #include <signal.h>
 #include <ucontext.h>
 #include "stub.h"
-#include "trace_targets.h" // TRACE_TARGETS, DIAG_WORD_PATCHES, the cnr_diag / cnr_wh_forcehook rules (host-tested)
+#include "trace_targets.h" // TRACE_TARGETS, DIAG_WORD_PATCHES, the cnr_diag / cnr_wh_forcehook / cnr_no_hns rules (host-tested)
+#include "hns_pure.h"      // hide-and-seek W0: the wait-label word, the spawn cases 4/5/6, the log rules (host-tested)
 #include "https_bridge.h"
 
 #define TAG "CNRBOOT"
@@ -124,7 +127,7 @@ static const cnr_patch_t PATCHES[] = {
 // half-patched. Price + buyability need no patch: a listed item shows its config price via the live cell and
 // its buy reaches a reqBuy* RPC the embedded server already answers with success. This bypasses event/time
 // gates too (intended for show-everything), so time-limited items always appear.
-// (cnr_word_patch_t: trace_targets.h)
+// (cnr_word_patch_t: stub.h)
 
 static const cnr_word_patch_t WORD_PATCHES[] = {
     { "StoreWeaponListCtrl::DisplayWeapons show-all",        0x3FC9598ULL, 0x36000880u, 0x1400002Cu }, // -> append 0x3FC9648
@@ -720,11 +723,14 @@ static void install_force_onaddlistener_hook(uintptr_t base) {
 // and the handler type live in trace_targets.h. Since polish tier 1 (A14) only the TF_FUNC entries are installed by
 // default; the TF_DIAG ones, and every per-hit line, need files/cnr_diag (g_diag, read once at the start).
 static void mapsel_battle_start(void);
+static void hns_battle_start(void);
 // The loader switches (trace_targets.h), read once by the constructor before any thread starts and never changed:
 // g_diag = files/cnr_diag present (full diagnostics), g_wh_forcehook = files/cnr_wh_forcehook present (the embINV
-// WarehouseWindow pair). The status page writes or deletes cnr_diag; the change counts from the next start.
+// WarehouseWindow pair), g_no_hns = files/cnr_no_hns present (hide-and-seek W0 off). The status page writes or deletes
+// cnr_diag; the change counts from the next start.
 static int g_diag;
 static int g_wh_forcehook;
+static int g_no_hns;
 // GameStateManager::ChangeGameStateTo(this, GameStateType state): x1 is the new state. Every hit hands it to libcnrsrv
 // (workshop presence, embLIVE2 F1) once the server has started: no allocation, no lock, no logging here. Always resumes
 // the method.
@@ -783,6 +789,7 @@ static void trace_string(uintptr_t str, char *buf, size_t cap) {
 }
 
 #include "mapsel.c"
+#include "hns.c"
 
 // Called only from cnr_trace_common: x0 = ctx, x1..x4 = the hooked method's x0..x3, x5 = its caller (x30),
 // x6 = the hooked method's x4. Returns the resume address.
@@ -794,6 +801,7 @@ uintptr_t cnr_trace_log(cnr_trace_ctx_t *c, uintptr_t a0, uintptr_t a1, uintptr_
             if (g_trace_ctx[i].flags & TF_ARM) __atomic_store_n(&g_trace_ctx[i].hits, 0, __ATOMIC_RELAXED);
         __atomic_store_n(&g_trace_armed, 1, __ATOMIC_RELEASE);
         mapsel_battle_start();
+        hns_battle_start();
     }
     uintptr_t resume = c->resume;
     if (c->handler) {   // every hit, before the arm check and the TRACE_MAX budget
@@ -1032,29 +1040,32 @@ static void install_fix_hooks(uintptr_t base) {
 #define SPAWN_CASE2_RVA   0x32FCCC8ULL
 #define SPAWN_COMMON_RVA  0x32FCC88ULL
 #define SPAWN_CASE3_RVA   0x32FCCD4ULL
+_Static_assert(SPAWN_COMMON_RVA == HNS_SPAWN_COMMON_RVA && SPAWN_CASE3_RVA == HNS_SPAWN_CASE3_RVA, "hns_pure.h spawn targets");
+// The same trampoline for any case of the switch (stub.h cnr_encode_spawn_fallback): list 2 here, lists 4/5/6 for hide
+// and seek W0 (hns_pure.h HNS_SPAWN_CASES; Player_HideNSeek::GetSpawnPoint: team 0/1 -> 6 wait, 4 -> 4 seeker, 5 -> 5
+// hider; map 33 has none of those birth blocks, so the human started in the corner and a seeker was moved back there).
 // 1 installed, 0 not decoded yet (retry), -1 refused (terminal).
-static int install_spawn_fallback(uintptr_t base) {
-    uintptr_t site = base + SPAWN_CASE2_RVA, common = base + SPAWN_COMMON_RVA, case3 = base + SPAWN_CASE3_RVA;
+static int install_spawn_case(uintptr_t base, int list, uint64_t site_rva, uint32_t expect, const char *what) {
+    uintptr_t site = base + site_rva, common = base + SPAWN_COMMON_RVA, case3 = base + SPAWN_CASE3_RVA;
     uint32_t w0 = 0, wc = 0, w3 = 0;
     if (read_word(site, &w0) != 0 || read_word(common, &wc) != 0 || read_word(case3, &w3) != 0) return 0;
-    if (w0 != 0xF9403A61u || wc != 0xB9401828u || w3 != 0xF9405261u) return 0;
-    uint32_t *t = slab_alloc(site, 7 * 4);
-    if (!t) { LOGW("spawnfb: no slot within branch range; refused"); return -1; }
-    uint32_t bc = cnr_encode_branch((uintptr_t)&t[5], common), b3 = cnr_encode_branch((uintptr_t)&t[6], case3);
-    uint32_t bs = cnr_encode_branch(site, (uintptr_t)t);
-    if (!bc || !b3 || !bs) { LOGW("spawnfb: branch out of range; refused"); return -1; }
-    t[0] = 0xF9403A61u; // ldr x1,[x19,#0x70]
-    t[1] = 0xB40000A1u; // cbz x1,+0x14
-    t[2] = 0xB9401828u; // ldr w8,[x1,#0x18]
-    t[3] = 0x7100051Fu; // cmp w8,#1
-    t[4] = 0x5400004Bu; // b.lt +8
-    t[5] = bc;          // b common
-    t[6] = b3;          // b case3
-    __builtin___clear_cache((char *)t, (char *)&t[7]);
+    if (w0 != expect || wc != HNS_SPAWN_COMMON_WORD || w3 != HNS_SPAWN_CASE3_WORD) return 0;
+    uint32_t *t = slab_alloc(site, CNR_SPAWNFB_WORDS * 4);
+    if (!t) { LOGW("spawnfb: list %d no slot within branch range; refused", list); return -1; }
+    uint32_t tw[CNR_SPAWNFB_WORDS], bs = cnr_encode_branch(site, (uintptr_t)t);
+    if (!bs || !cnr_encode_spawn_fallback(tw, (uintptr_t)t, common, case3, expect)) {
+        LOGW("spawnfb: list %d branch out of range; refused", list);
+        return -1;
+    }
+    memcpy(t, tw, sizeof tw);
+    __builtin___clear_cache((char *)t, (char *)&t[CNR_SPAWNFB_WORDS]);
     int rc = write_word(site, bs);
-    if (rc != 0) { LOGW("spawnfb: site write failed (errno=%d)", -rc); return -1; }
-    LOGI("spawnfb: OnlinePlayerSpawn(2) empty NoTeam_Spawn -> all_Spawn @%p (tramp %p)", (void *)site, (void *)t);
+    if (rc != 0) { LOGW("spawnfb: list %d site write failed (errno=%d)", list, -rc); return -1; }
+    LOGI("spawnfb: OnlinePlayerSpawn(%d) empty %s -> all_Spawn @%p (tramp %p)", list, what, (void *)site, (void *)t);
     return 1;
+}
+static int install_spawn_fallback(uintptr_t base) {
+    return install_spawn_case(base, 2, SPAWN_CASE2_RVA, 0xF9403A61u, "NoTeam_Spawn");
 }
 
 // embMATCH7: the Warehouse window is destroyed when the player leaves the inventory, but its listener for event
@@ -1190,6 +1201,8 @@ static void *gate_thread(void *_unused) {
     int ddone[N_DIAG_WORD_PATCHES]; memset(ddone, 0, sizeof(ddone));
     int tdone[N_TRACE_TARGETS]; memset(tdone, 0, sizeof(tdone));
     int fbdone = 0;
+    int hwdone[N_HNS_WORD_PATCHES]; memset(hwdone, 0, sizeof(hwdone));
+    int hsdone[N_HNS_SPAWN_CASES]; memset(hsdone, 0, sizeof(hsdone));
     int whdone = 0;
     int wudone = !cnr_wh_unlisten_wanted(g_wh_forcehook);   // whunlisten only with the forcehook marker (A5)
     int aiw = 1, t3done = 0;
@@ -1198,7 +1211,16 @@ static void *gate_thread(void *_unused) {
     int left = N_GATE_PATCHES + N_EARLY_STUBS + N_EARLY_WORD_PATCHES + 1 + 1 + (wudone ? 0 : 1) + 2;
     int ntrace = 0;
     for (int i = 0; i < N_TRACE_TARGETS; i++) {
-        if (cnr_trace_wanted(TRACE_TARGETS[i].flags, g_diag)) { left++; ntrace++; } else tdone[i] = 1;
+        if (cnr_trace_wanted(TRACE_TARGETS[i].flags, g_diag, g_no_hns)) { left++; ntrace++; } else tdone[i] = 1;
+    }
+    // hide-and-seek W0: the wait-label word and the spawn fallbacks 4/5/6 (unless files/cnr_no_hns)
+    if (g_no_hns) {
+        for (int i = 0; i < N_HNS_WORD_PATCHES; i++) hwdone[i] = 1;
+        for (int i = 0; i < N_HNS_SPAWN_CASES; i++) hsdone[i] = 1;
+        LOGI("hns: W0 off (files/" CNR_MARKER_NO_HNS "): stock wait label, no spawn fallback 4/5/6, no hns log hooks");
+    } else {
+        left += N_HNS_WORD_PATCHES + N_HNS_SPAWN_CASES;
+        LOGI("hns: W0 on: countdown wait label, spawn fallback 4/5/6 -> all_Spawn, phase/role log hooks");
     }
     if (g_diag) left += N_DIAG_WORD_PATCHES; else for (int i = 0; i < N_DIAG_WORD_PATCHES; i++) ddone[i] = 1;
     LOGI("diag: %s: %d of %d entry-trace hooks, logger words %s", g_diag ? "files/cnr_diag present, full diagnostics"
@@ -1233,6 +1255,12 @@ static void *gate_thread(void *_unused) {
         left -= apply_early_words(EARLY_WORD_PATCHES, N_EARLY_WORD_PATCHES, wdone, tick);
         left -= apply_early_words(DIAG_WORD_PATCHES, N_DIAG_WORD_PATCHES, ddone, tick);   // all done unless g_diag
         if (!fbdone && install_spawn_fallback(g_il2cpp_base) != 0) { fbdone = 1; left--; }
+        left -= apply_early_words(HNS_WORD_PATCHES, N_HNS_WORD_PATCHES, hwdone, tick);   // all done with cnr_no_hns
+        for (int i = 0; i < N_HNS_SPAWN_CASES; i++) {
+            if (hsdone[i]) continue;
+            const hns_spawn_case_t *c = &HNS_SPAWN_CASES[i];
+            if (install_spawn_case(g_il2cpp_base, c->list, c->rva, c->expect, c->what) != 0) { hsdone[i] = 1; left--; }
+        }
         if (!whdone && install_warehouse_tips_guard(g_il2cpp_base) != 0) { whdone = 1; left--; }
         if (!wudone) {
             int r = install_warehouse_unlisten(g_il2cpp_base);
@@ -1265,6 +1293,13 @@ static void *gate_thread(void *_unused) {
     }
     log_early_words_pending(EARLY_WORD_PATCHES, N_EARLY_WORD_PATCHES, wdone);
     log_early_words_pending(DIAG_WORD_PATCHES, N_DIAG_WORD_PATCHES, ddone);
+    log_early_words_pending(HNS_WORD_PATCHES, N_HNS_WORD_PATCHES, hwdone);
+    for (int i = 0; i < N_HNS_SPAWN_CASES; i++) {
+        if (hsdone[i]) continue;
+        uint32_t w = 0;
+        read_word(g_il2cpp_base + HNS_SPAWN_CASES[i].rva, &w);
+        LOGW("spawnfb: list %d NOT applied: word %08x, expected %08x", HNS_SPAWN_CASES[i].list, w, HNS_SPAWN_CASES[i].expect);
+    }
     for (int i = 0; i < N_TRACE_TARGETS; i++) {
         if (tdone[i]) continue;
         uint32_t w = 0;
@@ -1472,8 +1507,10 @@ static void cnr_boot_init(void) {
     // The loader switches, read once here (before any thread) from the app's files dir (trace_targets.h).
     g_diag = access(CNR_FILES_DIR "/" CNR_MARKER_DIAG, F_OK) == 0;
     g_wh_forcehook = access(CNR_FILES_DIR "/" CNR_MARKER_WH_FORCEHOOK, F_OK) == 0;
-    LOGI("switches: diagnostics %s (files/" CNR_MARKER_DIAG "), warehouse forcehook pair %s (files/" CNR_MARKER_WH_FORCEHOOK ")",
-         g_diag ? "ON" : "off", g_wh_forcehook ? "ON" : "off");
+    g_no_hns = access(CNR_FILES_DIR "/" CNR_MARKER_NO_HNS, F_OK) == 0;
+    LOGI("switches: diagnostics %s (files/" CNR_MARKER_DIAG "), warehouse forcehook pair %s (files/" CNR_MARKER_WH_FORCEHOOK
+         "), hide-and-seek W0 %s (files/" CNR_MARKER_NO_HNS ")",
+         g_diag ? "ON" : "off", g_wh_forcehook ? "ON" : "off", g_no_hns ? "off" : "on");
     install_crash_reporter();
     pthread_t t;
     // No anti-kill threads (emb-htC): the NetEase detector libs (libNetHTProtect/libhtpcrash/libnms) are inert hollow

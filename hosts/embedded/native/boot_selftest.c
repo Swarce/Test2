@@ -47,9 +47,11 @@ static void slab_device_window(void) {
         0x3161254, 0x326BC8C, 0x33096E0, 0x3309AE4, 0x330A644, 0x330A77C, 0x330AED8, 0x330B204, 0x330B2E8, 0x330C7F4,
         0x333F830, 0x3338AF8, 0x34AFA7C, 0x350EB0C, 0x35F71E0, 0x37A3254, 0x3E985DC, 0x3EA9AF4, 0x3F3C2B4, 0x3F427AC,
         0x3FAB9D8, 0x3FAEA54, 0x3FAEDE0, 0x3FB5E90, 0x43F8504, 0x43FE914, 0x48DB7F4, 0x6C68CEC, 0x6C983B8,
+        0x33528CC, 0x331FB3C,   // hide-and-seek W0: set_CurPhase, SendHideNSeekModeAllocRoleRPC
     };
     static const struct { uint64_t rva; uint32_t size; } other[] = {
         { 0x32FCCC8, 0x1C }, { 0x4550EF4, 0x14 }, { 0x45510C0, 0x5C },
+        { 0x32FCCE0, 0x1C }, { 0x32FCCEC, 0x1C }, { 0x32FCCF8, 0x1C },   // hide-and-seek W0: spawn fallbacks 4/5/6
         { 0x4140ECC, 0x28 }, { 0x322F070, 0x28 }, { 0x322E5A8, 0x28 }, { 0x32A7240, 0x28 }, { 0x322E270, 0x28 },
         { 0x3231318, 0x28 }, { 0x32317F4, 0x28 }, { 0x3230A58, 0x28 }, { 0x38787F0, 0x28 }, { 0x3878904, 0x28 },
     };
@@ -72,6 +74,25 @@ static void slab_device_window(void) {
     }
     SLAB_CHECK(n <= 2, "%d pages used for %d hooks (want at most 2)", n, hooks);
     printf("ok   slab: %d hooks in %d page(s) of the 12-page window\n", hooks, n);
+}
+
+// The list-2 fallback (embMATCH5) as boot.c wrote it by hand before the encoder was shared with the hide-and-seek lists:
+// the encoder must reproduce it word for word, and refuse a word that is not `ldr x1,[x19,#imm]` or an unreachable target.
+static int spawn_fallback_case2(void) {
+    const uint64_t base = 0x6e2d400000ULL, slot = base - 0x3000, common = base + 0x32FCC88, case3 = base + 0x32FCCD4;
+    uint32_t t[CNR_SPAWNFB_WORDS];
+    if (!cnr_encode_spawn_fallback(t, slot, common, case3, 0xF9403A61u)) { printf("FAIL spawnfb: case 2 refused\n"); return 1; }
+    const uint32_t want[CNR_SPAWNFB_WORDS] = { 0xF9403A61u, 0xB40000A1u, 0xB9401828u, 0x7100051Fu, 0x5400004Bu,
+        cnr_encode_branch(slot + 20, common), cnr_encode_branch(slot + 24, case3) };
+    for (int i = 0; i < CNR_SPAWNFB_WORDS; i++)
+        if (t[i] != want[i]) { printf("FAIL spawnfb: case 2 word %d %08x != %08x\n", i, t[i], want[i]); return 1; }
+    if (cnr_encode_spawn_fallback(t, slot, common, case3, 0xB9401828u) ||        // not an ldr x1,[x19,#imm]
+        cnr_encode_spawn_fallback(t, base + (200ULL << 20), common, case3, 0xF9403A61u)) {   // out of B range
+        printf("FAIL spawnfb: a bad case word or an unreachable slot accepted\n");
+        return 1;
+    }
+    printf("ok   spawnfb: the shared encoder reproduces the list-2 trampoline; bad words and far slots refused\n");
+    return 0;
 }
 
 static void slab_rules(void) {
@@ -106,6 +127,7 @@ int main(void) {
     bad |= check_b(0x1000u, 0x0FFCu, 0x17FFFFFFu);       // b -4
     bad |= check_b(0x0u, 0x8000000u, 0u);                // +128 MiB: not encodable
     bad |= check_b(0x2u, 0x100u, 0u);                    // misaligned
+    bad |= spawn_fallback_case2();
     slab_rules();
     slab_device_window();
     bad |= g_slab_bad;
