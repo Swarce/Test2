@@ -74,7 +74,10 @@ All clear at rest (disk word = memory word, read with dg6 and `chk/w.py`).
 
 The list source needs no code word (checker K2.1): `GetAllSortedRoomList` reads the window's dev flag `m_Test_A`
 (+0x144) at 0x44044A0 (`ldrb w8,[x19,#0x144]`) and then lists `mRoomList.Values` (+0x148). The browser handler sets that
-byte on the instance. Its only other use (Update: key 'a' → `RoomTest`, two test rooms) needs a keyboard.
+byte on the instance. Its only other use (Update 0x4403808..0x4403824: key 'a' → `RoomTest` 0x4403878) needs a
+hardware keyboard: each press adds two Team rooms on map 1 named "N+1"/"N+2". They are stray rows until the next
+OnEnable fill; their names are outside 1..N, so Join runs the stock method on them (the "no such room" popup). Accepted
+(review S3-BIN-4): not reachable on a phone without a keyboard.
 
 The create-room Create redirect drops the UGC custom-map Create; offline that room would be bot-less anyway (UGC maps
 have no nav assets).
@@ -83,8 +86,9 @@ have no nav assets).
 
 Both are functional (not behind `cnr_diag`), off with `files/cnr_no_rooms` together with the words, and run on the
 Unity main thread. Managed calls go only through `il2cpp_runtime_invoke` (an exception comes back in `exc` and is
-logged), after the il2cpp API resolved through a `dlopen(RTLD_NOLOAD)` handle on the loaded libil2cpp.so (the embDBG2
-method, device-proven).
+logged), after the il2cpp API resolved through a `dlopen` handle on the loaded libil2cpp.so (the embDBG2 method,
+device-proven: `RTLD_NOLOAD` by path, then by soname, then a plain `dlopen` of each as the last tier, which only bumps
+the refcount of the library that is already loaded).
 
 **Fill: `LobbyRoomWindow::OnEnable` 0x4402BA0** (`F81E0FFE`), on every OnEnable (checker K2.5: a window instance can
 outlive a session-map change):
@@ -96,7 +100,16 @@ outlive a session-map change):
    `mRoomList`. The window's dictionary keeps the rows alive (no GC handle);
 4. the row's `RoomInfo*` is read from the dictionary's newest entry (`_entries` +0x18, 0x18-byte entries from +0x20,
    value at +0x10; `_count` +0x20) and kept only for comparison;
-5. log `browser: rows=N session=M lock=on|off recent=R via=CreateRoom_Test [mode@map ...]`.
+5. the window's display order (review fix S3-R2): `GetAllSortedRoomList` lists rooms in the order of
+   `mLastAllRoomNameList` (+0xF8; the rooms come from `mLastAllRoomInfoDic` +0x100, output loop 0x44047BC). When that
+   list is empty the stock code fills it with `RoomConfigManager::RandomSortList` (0x4404504 → 0x30E5C98, each name
+   inserted at `Random.Next(Count+1)`: a random permutation), then keeps each known name's place on later refreshes. Its
+   loop that drops names no longer listed (0x44045F0..0x440465C) steps past the entry after each removal, so rows of an
+   earlier fill would linger for a few refreshes. The handler therefore clears both caches (they exist from the
+   constructor, 0x4400934 / 0x440095C) and refills them in row order through invoke (`List<string>.Add(name)`,
+   `Dictionary.Add(name, room)`); with a non-empty name list the shuffle is skipped. On a failure both are cleared again
+   and the stock shuffle orders the rows (`order=stock` in the log);
+6. log `browser: rows=N session=M lock=on|off recent=R via=CreateRoom_Test order=rows|stock [mode@map ...]`.
 
 Fallback (checker K2.6): if `CreateRoom_Test` throws (its `ForcedCall_*` reflection could be stripped) or is missing,
 the remaining rows are built directly: `RoomInfo(name, Hashtable)` with the same five properties, raw stores
@@ -138,13 +151,25 @@ current fill is ours (a widget left from an earlier fill, a foreign or no select
   branch on a slow start; the handler sets both fields as Enter and MatchingGame do (data writes), and does not call
   Enter itself (it would open the match window under the spinner and Disconnect).
 - **RealseWidget** is at 0x44023E4 (the checker's 0x4402564 lies inside it). Not used: the handler calls
-  `Dictionary.Clear`.
+  `Dictionary.Clear` (it clears the same caches, so a release between fills changes nothing: every OnEnable rebuilds).
+- **Row order (review S3-R2).** "Recent rooms first" needs the order caches above; the dictionary order alone is
+  shuffled by `RandomSortList`.
+- **Create-room path state (review S3-BIN-1/2, S3-R1/R3).** `PressMathingButton` (0x43F8504) passes the window's
+  `mGameModeTag` (+0x218) to `RandomMatchRoom` (HnS: `RandomMatchRoom(7, false, index+1)`; others:
+  `RandomMatchRoom(mode, true, -1)`), which tail-calls `MatchingJoinRoom` (0x3FAB5C4; HnS through the 0x3FAB58C
+  redirect). Neither stores `mSearchGameModeTag` (+0x10), the mode `OnConnectedToMaster` passes to `CreateRoom`
+  (0x315E5A0). With the room list open it is 2 (`LobbyMatchWindow::OnDisable` 0x43FEDA4) and `IsMatch` /
+  `IsClickQuickStart` are 0 (`LobbyMatchCtrl::Exit` 0x3FAB3E4/E8). `ms_h_join` writes the tag only for the
+  `ms_writes_tag` modes, so Hide and Seek, Peace and Parkour would have built a Team room. With the room list on,
+  mapsel's `PressMathingButton` hook (`ms_press_room_state`) now writes tag = the create-room mode, `IsClickQuickStart`
+  = 1 and `IsMatch` = 1, the state Join and the Match button leave (independent of `cnr_no_mapsel`).
 - **Room names** cannot be "Bots"/"Recent" without overwriting the name field; rows are named by the dev counter
   "1".."N" (the map name and mode icon come from the properties).
 
 ## Switches and logs
 
-- `files/cnr_no_rooms` (read once at start): words and both hooks off; the list is stock (empty, Create hidden).
+- `files/cnr_no_rooms` (read once at start): words and both hooks off, and the create-room room state of mapsel's
+  `PressMathingButton` hook; the list is stock (empty, Create hidden).
 - `files/cnr_no_mapsel`: no rows (the picker would not follow them).
 - With `files/cnr_diag`, two diagnostic traces for the device run: `LobbyRoomWindow::GetAllSortedRoomList` 0x4404208
   (the refresh) and `LobbyCreateRoomCtrl::Enter` 0x3FA9EC4 (Create opened the create-room window).
@@ -157,10 +182,12 @@ current fill is ours (a widget left from an earlier fill, a foreign or no select
   recent first and filtered; the invariant "Join plays the row" for every row; recent-room push / parse / format; the
   row-name parser; the six words and both redirect encodings.
 - `browser_hosttest` (build-boot.sh): browser.c and mapsel.c on fake il2cpp objects and a fake il2cpp API: the fill
-  (flag, clear, names, players, the RoomInfo table), joins of a Team, an HnS (KEEP) and an FFA row through
+  (flag, clear, names, players, the RoomInfo table, the order caches in row order, their undo on a failure), joins of a Team, an HnS (KEEP) and an FFA row through
   `ms_h_join`, recent rooms recorded and listed first, the session-lock rebuild and stale widgets, the direct-row
   fallback, and the guards (wrong class, no dictionary, no API, `cnr_no_mapsel`, no LobbyMatchCtrl, the get_Instance
-  path, a throwing MatchingJoinRoom).
+  path, a throwing MatchingJoinRoom); the create-room Match for modes 7, 4, 10 and 2 from the room-list state (tag 2,
+  IsMatch 0) through `ms_h_press` and `ms_h_join` (tag = mode, IsMatch = IsClickQuickStart = 1), off with the room list
+  off, a wrong class or no singleton, still on with `cnr_no_mapsel`.
 - `diag_selftest`: the TF_ROOM tag rule, counts (12 functional incl. 2 room + 43 diagnostic = 55) and the
   `cnr_no_rooms` switch agreeing with `ms_rooms_wanted`.
 - `ServerBrowserLoaderTests` (C#): the word table, the browser modes, the hook rows and the gate-thread wiring as
@@ -175,12 +202,15 @@ current fill is ours (a widget left from an earlier fill, a foreign or no select
 3. Join a Team row on map 3: `mapsel: mode=2 ... pick=3 src=pending`, `browser: join row=.. mode=2 map=3 pick=3
    src=pending`, the short matching screen, the battle, bots play; the room list is not over the battle.
 4. After the result screen, back to the room list: only session-map rows (`browser: rows=1 session=3`); the last room
-   is first after an app restart (`recent=1`, `cnr_recent_rooms` holds `2 3`).
+   is the top row after an app restart (`recent=1 order=rows`, `cnr_recent_rooms` holds `2 3`); the rows keep the
+   order of the log line on every refresh, and rows of the earlier fill do not reappear.
 5. Join the HnS row (session 33 or a fresh session): a mode-7 room on 33 (`src=keep`), the countdown, the round as in
    hide-and-seek W0. Peace / Parkour rows start a room of their mode (bots may be missing or idle).
 6. Create → create-room window (`trace: LobbyCreateRoomCtrl::Enter` with `cnr_diag`). Pick another pool map, Match:
    `mapsel: create-room selection ... pending map N` then `src=pending` in a fresh session (`src=session` after a
-   match, as documented). Press Create: same as Match, no "not connected" popup. HnS toggle → Match: a mode-7 bot room.
+   match, as documented). Each Match / Create logs `mapsel: create-room Match mode=M: mSearchGameModeTag 2 -> M`. Press
+   Create: same as Match, no "not connected" popup. HnS toggle → Match: `mapsel: CreateRoom ... mode(w4)=7`, a mode-7
+   bot room. No `time: ...` error and no Disconnect popup on a slow first load.
 7. Region / server-line widgets: tapping them does nothing harmful.
 8. If `CreateRoom_Test` throws on the device: `browser: CreateRoom_Test threw ... building the rest directly` and
    `via=direct` rows that look the same.

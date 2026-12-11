@@ -1897,6 +1897,33 @@ on a device.
   `browser_hosttest` on fake il2cpp objects and a fake il2cpp API; extended: `mapsel_selftest` with the rows, the
   invariant, recent rooms, the name parser and the words; `diag_selftest` with TF_ROOM and `cnr_no_rooms`).
   libcnrboot.so sha256 b0d893d3…; libcnrsrv.so unchanged (no server code changed).
+- **Review fixes** (two reviewers; each finding checked with dg6 first):
+  - *Create-room path state* (S3-R1 = S3-BIN-1, S3-R3 = S3-BIN-2, both held): `PressMathingButton` passes the window's
+    `mGameModeTag` (+0x218) to `RandomMatchRoom` -> `MatchingJoinRoom` (HnS via the 0x3FAB58C redirect) and nothing on
+    that path stores `LobbyMatchCtrl.mSearchGameModeTag` (+0x10), which `OnConnectedToMaster` passes to `CreateRoom`
+    (0x315E5A0); with the room list open it is 2 (`LobbyMatchWindow::OnDisable` 0x43FEDA4) and `IsMatch` /
+    `IsClickQuickStart` are 0 (`LobbyMatchCtrl::Exit` 0x3FAB3E4/E8). So the create-room HnS Match (and Peace / Parkour)
+    built a Team room, and the waiting window's 15 s Disconnect + popup branch stayed armed. Now mapsel's
+    `PressMathingButton` hook (`ms_press_room_state`, functional, outside `cnr_diag`, on while the room list is on,
+    independent of `cnr_no_mapsel`) writes tag = the create-room mode, `IsClickQuickStart` = 1 and `IsMatch` = 1, as
+    Join does. `ms_class_is` (the class-name check) moved from browser.c to mapsel.c for it.
+  - *Row order* (S3-R2, held): `GetAllSortedRoomList` orders rows by `mLastAllRoomNameList` (+0xF8), which the stock
+    code fills once with `RoomConfigManager::RandomSortList` (a random permutation) and whose stale-name loop skips the
+    entry after each removal (old rows linger). The fill now clears and refills both order caches (+0xF8 and
+    `mLastAllRoomInfoDic` +0x100) in row order through invoke (`List.Add`, `Dictionary.Add`), so recent rooms are on
+    top and no earlier row lingers; on a failure both are cleared again (`order=stock` in the fill line).
+  - *dlopen tiers* (S3-BIN-3, held): the plain `dlopen` of the path and the soname are back as the last tier, as in
+    embDBG2.
+  - *RoomTest key* (S3-BIN-4, held, nit): documented in design/server-browser.md (hardware keyboard only).
+  - *Hashtable.set_Item overload* (S3-R4): refuted for this binary. `il2cpp_class_get_method_from_name` returns the first
+    method with the name and argument count in metadata order, and Photon's `Hashtable` declares `set_Item(Object,
+    Object)` (0x6145AC4) before `set_Item(Byte, Object)` (0x6145BD8); no change.
+  - Tests: `browser_hosttest` checks the order caches (row order, recent first, session-lock shrink, undo on a failure,
+    no name list) and the create-room Match for modes 7, 4, 10 and 2 from the room-list state (tag 2, IsMatch 0) through
+    `ms_h_press` + `ms_h_join` (tag = mode, IsMatch = IsClickQuickStart = 1; off with the room list off, a wrong class,
+    no singleton); `ServerBrowserLoaderTests` asserts the new wiring as text. 1098 tests (1097 pass, 1 skipped with the
+    real-game variables; 1073 / 25 without); build-boot.sh: all host self-tests pass. libcnrboot.so sha256 e0e9436b…;
+    libcnrsrv.so unchanged.
 - What the next device log should show (expected; to be confirmed on a device): at start `switches: ... room list on`,
   `browser: room list on: ...`, six `gate: LobbyRoomWindow::Update ... / LobbyCreateRoomWindow::OnCreateRoomBtnClick
   ... / LobbyMatchCtrl::RandomMatchRoom ...` lines and `trace: hooked LobbyRoomWindow::OnEnable` / `...
@@ -1904,6 +1931,8 @@ on a device.
   session=0 lock=on recent=0 via=CreateRoom_Test [...]` (8 rows on 33 without the nav marker), rows with map names,
   Create and Join visible. Join a Team row on 3: `mapsel: mode=2 ... pick=3 src=pending`, `browser: join row=2 mode=2
   map=3 pick=3 src=pending`, the matching screen, the battle with bots, no room list over it; back in the list:
-  `rows=1 session=3`; after a restart the last room first (`recent=1`). Create: the create-room window; its Create
-  behaves as Match (no "not connected"); its HnS Match starts a mode-7 bot room. If the factory's reflection is
+  `rows=1 session=3`; after a restart the last room is the top row (`recent=1 order=rows`) and the rows keep the logged
+  order on every refresh. Create: the create-room window; each Match / Create logs `mapsel: create-room Match mode=M:
+  mSearchGameModeTag 2 -> M, IsMatch = IsClickQuickStart = 1`; its Create behaves as Match (no "not connected"); its HnS
+  Match logs `mapsel: CreateRoom ... mode(w4)=7` and starts a mode-7 bot room; no `time: ...` Disconnect popup. If the factory's reflection is
   stripped: `CreateRoom_Test threw ... building the rest directly` and `via=direct`.

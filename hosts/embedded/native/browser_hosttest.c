@@ -47,12 +47,15 @@ static int32_t g32(const void *at) { int32_t v; memcpy(&v, at, 4); return v; }
 
 // ---- fake classes and objects ---------------------------------------------------------------------------------------
 typedef struct { uint8_t b[0x200]; } klass_t;
-static klass_t k_win, k_dict, k_ctrl, k_lmc, k_room, k_ht, k_int, k_str, k_exc, k_other, k_sel;
+static klass_t k_win, k_dict, k_ctrl, k_lmc, k_room, k_ht, k_int, k_str, k_exc, k_other, k_sel, k_list, k_crw;
 static void klass_init(klass_t *k, const char *ns, const char *name) {
     memset(k, 0, sizeof *k);
     p64(k->b + 0x10, (uintptr_t)name); p64(k->b + 0x18, (uintptr_t)ns);
 }
 static uint8_t win[0x200], dict[0x40], entries[0x20 + 0x18 * 64], ctrl[0x40], sel[0x100], exc_obj[0x20];
+static uint8_t names_list[0x20], order_dict[0x20], crw[0x240];   // the order caches (+0xF8 / +0x100), a LobbyCreateRoomWindow
+static uintptr_t order_names[64], order_keys[64], order_vals[64];  // their contents (the fake keeps them in plain arrays)
+static int n_order_names, n_order_dic, throw_order_add_at = -1;
 static uint8_t lmc_inst[0x60], lmc_statics[0x20], aimap[0x30];
 static uint8_t mi[0x40], gen[0x100], rgc[0x40], sg_klass[0x200], sg_statics[0x10];
 static uintptr_t lmc_klass_var, mi_var;
@@ -100,7 +103,24 @@ static void *fake_invoke(void *method, void *obj, void **args, void **exc) {
     if ((uintptr_t)method == (uintptr_t)mi) { calls_getinst++; p64(sg_statics, (uintptr_t)lmc_inst); return lmc_inst; }
     method_t *m = method;
     const char *n = m->name;
-    if (strcmp(n, "Clear") == 0) { i32(dict + 0x20, 0); return 0; }
+    if (strcmp(n, "Clear") == 0) {
+        if (obj == names_list) n_order_names = 0;
+        else if (obj == order_dict) n_order_dic = 0;
+        else if (obj == dict) i32(dict + 0x20, 0);
+        else { printf("FAIL Clear on an unknown object\n"); g_bad = 1; }
+        return 0;
+    }
+    if (strcmp(n, "Add") == 0 && obj == names_list) {
+        if (m->argc != 1) { printf("FAIL List.Add argc %d\n", m->argc); g_bad = 1; }
+        order_names[n_order_names++] = (uintptr_t)args[0];
+        return 0;
+    }
+    if (strcmp(n, "Add") == 0 && obj == order_dict) {
+        if (n_order_dic == throw_order_add_at) { *exc = exc_obj; return 0; }
+        for (int i = 0; i < n_order_dic; i++) if (order_keys[i] == (uintptr_t)args[0]) { *exc = exc_obj; return 0; }   // duplicate key
+        order_keys[n_order_dic] = (uintptr_t)args[0]; order_vals[n_order_dic++] = (uintptr_t)args[1];
+        return 0;
+    }
     if (strcmp(n, "CreateRoom_Test") == 0) {
         if (n_created == throw_create_at) { *exc = exc_obj; return 0; }
         char map[16], name[16];
@@ -118,7 +138,7 @@ static void *fake_invoke(void *method, void *obj, void **args, void **exc) {
     }
     if (strcmp(n, ".ctor") == 0 && m->klass == &k_room) { p64((uint8_t *)obj + BR_RI_NAME, (uintptr_t)args[0]); return 0; }
     if (strcmp(n, ".ctor") == 0 || strcmp(n, "set_Item") == 0) return 0;
-    if (strcmp(n, "Add") == 0) { dict_add(args[0], args[1]); return 0; }
+    if (strcmp(n, "Add") == 0 && obj == dict) { dict_add(args[0], args[1]); return 0; }
     if (strcmp(n, "Exit") == 0) { calls_exit++; return 0; }
     if (strcmp(n, "Enter") == 0) { calls_enter++; return 0; }
     if (strcmp(n, "MatchingJoinRoom") == 0) {
@@ -160,10 +180,18 @@ static void world(void) {
     klass_init(&k_room, "", "RoomInfo"); klass_init(&k_ht, "ExitGames.Client.Photon", "Hashtable");
     klass_init(&k_int, "System", "Int32"); klass_init(&k_str, "System", "String");
     klass_init(&k_exc, "System.Reflection", "TargetInvocationException"); klass_init(&k_other, "Game.View", "LobbyMatchWindow");
-    klass_init(&k_sel, "Game.PL", "LobbyRoomInfo");
+    klass_init(&k_sel, "Game.PL", "LobbyRoomInfo"); klass_init(&k_list, "System.Collections.Generic", "List`1");
+    klass_init(&k_crw, "Game.View", "LobbyCreateRoomWindow");
     memset(win, 0, sizeof win); memset(dict, 0, sizeof dict); memset(entries, 0, sizeof entries);
     p64(win, (uintptr_t)&k_win); p64(win + BR_WIN_ROOMLIST, (uintptr_t)dict); i32(win + BR_WIN_TESTNAME, 77);
     p64(dict, (uintptr_t)&k_dict); p64(dict + 0x18, (uintptr_t)entries);
+    // the order caches the window's constructor creates; a stale order left from an earlier session
+    memset(names_list, 0, sizeof names_list); memset(order_dict, 0, sizeof order_dict);
+    p64(names_list, (uintptr_t)&k_list); p64(order_dict, (uintptr_t)&k_dict);
+    p64(win + BR_WIN_NAMES, (uintptr_t)names_list); p64(win + BR_WIN_NAMEDIC, (uintptr_t)order_dict);
+    n_order_names = n_order_dic = 1; order_names[0] = order_keys[0] = 0x1234; order_vals[0] = 0x5678; throw_order_add_at = -1;
+    // the create-room window: mGameModeTag +0x218
+    memset(crw, 0, sizeof crw); p64(crw, (uintptr_t)&k_crw);
     memset(ctrl, 0, sizeof ctrl); p64(ctrl, (uintptr_t)&k_ctrl);
     memset(sel, 0, sizeof sel); p64(sel, (uintptr_t)&k_sel);
     p64(exc_obj, (uintptr_t)&k_exc);
@@ -208,6 +236,11 @@ int main(int argc, char **argv) {
               "row %d table", i);
     }
     CHECK(created_mode[0] == 2 && created_map[0] == 1, "first row Team@1 (%d@%d)", created_mode[0], created_map[0]);
+    printf("fill: the window's order caches rebuilt in row order (the stock shuffle is skipped, no stale names)\n");
+    CHECK(n_order_names == 14 && n_order_dic == 14, "order caches: %d names, %d entries", n_order_names, n_order_dic);
+    for (int i = 0; i < n_order_names && i < 14; i++)
+        CHECK(order_names[i] == g64((void *)(dict_value(i) + BR_RI_NAME)) && order_keys[i] == order_names[i] &&
+              order_vals[i] == dict_value(i), "order %d", i);
 
     printf("join: pending = row map, tag = row mode, IsMatch/IsClickQuickStart set, Exit, MatchingJoinRoom -> ms_h_join picks it\n");
     int team3 = ms_rows_find(g_br_rows, g_br_n, 2, 3);
@@ -241,6 +274,7 @@ int main(int argc, char **argv) {
     fill();
     CHECK(g_br_rows[0].mode == 20 && g_br_rows[0].map == 59 && g_br_rows[0].recent && created_mode[0] == 20 && created_map[0] == 59,
           "recent row first");
+    CHECK(n_order_names == g_br_n && order_vals[0] == dict_value(0) && order_vals[0] == g_br_room[0], "recent row first in the display order");
     ms_h_navload(0, 33, 0, 0, 0);   // without a CreateRoom before it nothing is recorded
     CHECK(g_ms_recent.r[0].mode == 20 && g_ms_recent.n == 1, "navload alone records nothing");
 
@@ -251,6 +285,7 @@ int main(int argc, char **argv) {
     g_ms_session_map = 28;
     fill();
     CHECK(old_n == 14 && g_br_n == 1 && g_br_rows[0].mode == 2 && g_br_rows[0].map == 28, "session 28: %d rows", g_br_n);
+    CHECK(n_order_names == 1 && n_order_dic == 1 && order_vals[0] == dict_value(0), "order caches: only the current row");
     p64(ctrl + BR_CTRL_SEL, (uintptr_t)sel); p64(sel + BR_SEL_ROOM, old_room);   // the widget still shows the old Team@55 ("6")
     CHECK(join() == 0 && calls_join == 0, "a name beyond the current rows runs the stock method");
     select_row(0);
@@ -272,6 +307,46 @@ int main(int argc, char **argv) {
     world(); no_create_test = 1;
     fill();
     CHECK(g_br_n == 14 && n_created == 0, "no CreateRoom_Test method: all direct (%d)", g_br_n);
+
+    printf("order cache failure: both caches cleared again (stock shuffle), the rows stay\n");
+    world(); throw_order_add_at = 4;
+    fill();
+    CHECK(g_br_n == 14 && dict_count() == 14 && n_order_names == 0 && n_order_dic == 0, "undo: %d names %d entries",
+          n_order_names, n_order_dic);
+    world(); p64(win + BR_WIN_NAMES, 0);
+    fill();
+    CHECK(g_br_n == 14 && n_order_dic == 1, "no name list: caches untouched, rows kept");
+
+    printf("create-room Match (room list on): the create-room mode becomes the room mode, IsMatch / IsClickQuickStart set\n");
+    world(); fill();
+    int32_t modes[] = { 7, 4, 10, 2 };
+    for (int t = 0; t < 4; t++) {
+        world(); g_ms_rooms_on = 1;
+        lmc_statics[0] = 0; lmc_inst[BR_LMC_QUICK] = 0; i32(lmc_inst + 0x10, 2);   // after OnDisable (tag 2) and Exit
+        i32(crw + MS_CRW_MODE, modes[t]);
+        CHECK(ms_h_press((uintptr_t)crw, 0, 0, 0, 0) == 0, "P resumes the stock body");
+        // RandomMatchRoom -> MatchingJoinRoom(mode, flag) (HnS through the 0x3FAB58C redirect): the entry stub runs H
+        ms_h_join((uintptr_t)lmc_inst, (uintptr_t)modes[t], modes[t] == 7 ? 0 : 1, 0, 0);
+        CHECK(g32(lmc_inst + 0x10) == modes[t] && lmc_statics[0] == 1 && lmc_inst[BR_LMC_QUICK] == 1,
+              "create-room mode %d: tag %d IsMatch %d quick %d (OnConnectedToMaster reads the tag as CreateRoom's mode)",
+              modes[t], g32(lmc_inst + 0x10), lmc_statics[0], lmc_inst[BR_LMC_QUICK]);
+    }
+    world(); g_ms_rooms_on = 0; i32(crw + MS_CRW_MODE, 7);
+    ms_h_press((uintptr_t)crw, 0, 0, 0, 0);
+    CHECK(g32(lmc_inst + 0x10) == 2 && lmc_statics[0] == 0, "room list off (cnr_no_rooms): create-room state untouched");
+    world(); g_ms_rooms_on = 1; i32(crw + MS_CRW_MODE, 7); p64(crw, (uintptr_t)&k_other);
+    ms_h_press((uintptr_t)crw, 0, 0, 0, 0);
+    CHECK(g32(lmc_inst + 0x10) == 2 && lmc_statics[0] == 0, "x0 not a LobbyCreateRoomWindow: nothing written");
+    world(); g_ms_rooms_on = 1; i32(crw + MS_CRW_MODE, 7); p64(sg_statics, 0);
+    ms_h_press((uintptr_t)crw, 0, 0, 0, 0);
+    CHECK(g32(lmc_inst + 0x10) == 2 && lmc_statics[0] == 0, "no LobbyMatchCtrl singleton: nothing written");
+    world(); g_ms_rooms_on = 1; i32(crw + MS_CRW_MODE, 7);
+    mkdir("browser_hosttest_files", 0700);
+    FILE *off2 = fopen(MS_MARKER_OFF, "w"); if (off2) fclose(off2);
+    ms_h_press((uintptr_t)crw, 0, 0, 0, 0);
+    CHECK(g32(lmc_inst + 0x10) == 7 && lmc_statics[0] == 1, "cnr_no_mapsel does not switch the room state off");
+    unlink(MS_MARKER_OFF);
+    g_ms_rooms_on = 0;
 
     printf("guards: wrong class, no dictionary, API missing, cnr_no_mapsel; join without a selection or LobbyMatchCtrl\n");
     world(); p64(win, (uintptr_t)&k_other);
@@ -301,10 +376,10 @@ int main(int argc, char **argv) {
     CHECK(resolves >= 1 && g_br_api_state == -1, "resolve tried once and remembered");
     resolve_ok = 1; g_br_api_state = 0;
 
-    (void)ms_h_press; (void)ms_h_initai; (void)mapsel_battle_start;   // other handlers: mapsel_hosttest covers them
+    (void)ms_h_initai; (void)mapsel_battle_start;   // other handlers: mapsel_hosttest covers them
     unlink(MS_RECENT_FILE); unlink(MS_RECENT_FILE ".tmp"); rmdir("browser_hosttest_files");
     munmap(img, 0x7400000);
     if (g_bad) { printf("browser host test FAILED\n"); return 1; }
-    printf("browser host test passed (fill, join, recent rooms, direct rows, guards on fake il2cpp objects)\n");
+    printf("browser host test passed (fill, display order, join, create-room room state, recent rooms, direct rows, guards on fake il2cpp objects)\n");
     return 0;
 }

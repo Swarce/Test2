@@ -1541,6 +1541,7 @@ static void cnr_boot_init(void) {
     g_wh_forcehook = access(CNR_FILES_DIR "/" CNR_MARKER_WH_FORCEHOOK, F_OK) == 0;
     g_no_hns = access(CNR_FILES_DIR "/" CNR_MARKER_NO_HNS, F_OK) == 0;
     g_no_rooms = access(CNR_FILES_DIR "/" CNR_MARKER_NO_ROOMS, F_OK) == 0;
+    g_ms_rooms_on = ms_rooms_wanted(g_no_rooms);   // mapsel.c P: the create-room path's room state
     LOGI("switches: diagnostics %s (files/" CNR_MARKER_DIAG "), warehouse forcehook pair %s (files/" CNR_MARKER_WH_FORCEHOOK
          "), hide-and-seek W0 %s (files/" CNR_MARKER_NO_HNS "), room list %s (files/" CNR_MARKER_NO_ROOMS ")",
          g_diag ? "ON" : "off", g_wh_forcehook ? "ON" : "off", g_no_hns ? "off" : "on", g_no_rooms ? "off" : "on");

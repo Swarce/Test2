@@ -122,5 +122,8 @@ The room list lists a Hide and Seek row (user decision: rows also for modes whos
 the session map rules of [server-browser.md](server-browser.md)); Join writes mode 7 to `mSearchGameModeTag` and runs
 `MatchingJoinRoom(7)`, so the round is the W0 round above. The create-room window's hide-and-seek Match now goes
 through `MatchingJoinRoom` as well (0x3FAB58C `b.ne` -> `b`, the bot path), instead of the online-only
-`MatchingRandomRoom`. When W3 adds the mode-7 pool (map 32), the row follows the pool and the picker's session rule
+`MatchingRandomRoom`. Neither that path nor `MatchingJoinRoom` writes the room mode (`mSearchGameModeTag`, 2 while the
+room list is open), so with the room list on mapsel's `PressMathingButton` hook writes the create-room mode (7) there,
+with `IsMatch` = `IsClickQuickStart` = 1 (review fix S3-R1; before it the create-room HnS Match built a Team room).
+When W3 adds the mode-7 pool (map 32), the row follows the pool and the picker's session rule
 without a room-list change. Expected; to be confirmed on a device.

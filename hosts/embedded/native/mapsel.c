@@ -10,7 +10,9 @@
 //       LobbyMatchCtrl.AIMapId[0] and [1] (room map 0x315E45C and nav map 0x3309908 read the same record-10 split, so
 //       equal slots keep them consistent).
 //   P   LobbyCreateRoomWindow::PressMathingButton 0x43F8504 (clear): remembers the create-room map selection
-//       (mCurCustomIndex + 1, read from memory), consumed by the next H within MS_PENDING_TTL_MS.
+//       (mCurCustomIndex + 1, read from memory), consumed by the next H within MS_PENDING_TTL_MS. With the room list on
+//       it also leaves the Match button's LobbyMatchCtrl state (the create-room mode as the room mode, IsMatch,
+//       IsClickQuickStart): ms_press_room_state.
 //   G   NetworkLogic::LoadNavMeshScenes 0x330A77C (enc): a system map without nav assets takes the bot-less path (the
 //       hook resumes at a `ret`), and so does
 //   G2  NetworkLogic::InitAllAIPlayer 0x330B204 (enc) for the rest of that battle (NewRoundInitPlayer tail-calls it).
@@ -24,7 +26,7 @@
 // marker says "pools 1" (cnr-patch's default; --no-nav-pools leaves it out and keeps every bot match on map 33).
 //
 // Device switches (files in the app's files dir, checked at each Match press):
-//   cnr_no_mapsel        H, P and the guard do nothing from then on (AIMapId is no longer written). AIMapId is a
+//   cnr_no_mapsel        H, P (its room-list state aside) and the guard do nothing from then on (AIMapId is no longer written). AIMapId is a
 //                        static that keeps the last pick, so full stock behaviour ({33, 1}) needs an app restart;
 //   cnr_mapsel_multi     no session lock: a new map may be picked for every match (device test iii);
 //   cnr_mapsel_force     text file with a map id: use it for every pool mode if its nav assets exist (device tests).
@@ -63,6 +65,7 @@ static int g_ms_room_mode = -1;                       // mode of the last LobbyM
 static int64_t g_ms_room_ms;
 static ms_recent_t g_ms_recent;                       // recent rooms, newest first (main thread only)
 static int g_ms_recent_loaded;
+static int g_ms_rooms_on;                             // the room list is on (boot.c: no files/cnr_no_rooms); P's room state
 
 extern char cnr_ret_stub[];
 #if defined(__aarch64__)
@@ -93,6 +96,15 @@ static int safe_write8(uintptr_t addr, uint8_t v) {
     return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == 1 ? 0 : -1;
 }
 static int safe_ptr(uintptr_t addr, uintptr_t *out) { *out = 0; return safe_read(addr, out, 8) || *out < 0x10000 ? -1 : 0; }
+// 1 when the object's class is <ns>.<name> (Il2CppClass: name +0x10, namespaze +0x18).
+static int ms_class_is(uintptr_t obj, const char *ns, const char *name) {
+    uintptr_t k = 0, np = 0, nsp = 0;
+    char a[40], b[24];
+    if (safe_ptr(obj, &k) || safe_ptr(k + 0x10, &np) || safe_ptr(k + 0x18, &nsp)) return 0;
+    if (safe_read(np, a, sizeof a) || safe_read(nsp, b, sizeof b)) return 0;
+    a[sizeof a - 1] = 0; b[sizeof b - 1] = 0;
+    return strcmp(a, name) == 0 && strcmp(b, ns) == 0;
+}
 
 // base.apk of this install: the mapping the framework keeps open (this package's folder only: WebView and other
 // packages' base.apk files are mapped too), else next to our own library.
@@ -276,10 +288,41 @@ static uintptr_t ms_h_join(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a
     return 0;
 }
 
+// P, room list on (embROOM1 review fix): the create-room path (its Match button, and Create redirected to it) reaches
+// MatchingJoinRoom through RandomMatchRoom (0x43F8628; HnS through the 0x3FAB58C redirect) and neither stores
+// LobbyMatchCtrl.mSearchGameModeTag (+0x10), the mode OnConnectedToMaster passes to CreateRoom (0x315E5A0). The room list
+// is opened after LobbyMatchWindow::OnDisable set it to 2 (0x43FEDA4) and LobbyMatchCtrl::Exit cleared the static
+// IsMatch and IsClickQuickStart (+0x34; 0x3FAB3E4/E8). ms_h_join writes the tag only for ms_writes_tag modes, so Hide and
+// Seek, Peace and Parkour would build a Team room, and IsMatch = 0 arms the waiting window's 15 s Disconnect + popup
+// branch (LobbyWaitingWindow::Update 0x4408220 -> 0x4408370 -> 0x44083F0). Leave the state the Match button leaves:
+// tag = the create-room mode (window mGameModeTag +0x218, the value PressMathingButton passes on), IsClickQuickStart = 1,
+// IsMatch = 1, as browser.c's join does. The singleton exists here (the room list's Exit ran on it).
+#define MS_CRW_MODE 0x218   // LobbyCreateRoomWindow.mGameModeTag
+static void ms_press_room_state(uintptr_t win) {
+    int32_t mode = -1, was = -1;
+    uintptr_t k = ms_lobbymatchctrl_klass(), inst = ms_singleton(MS_LOBBYMATCH_INST_MI_RVA), ok = 0, st = 0;
+    if (!ms_class_is(win, "Game.View", "LobbyCreateRoomWindow") || safe_read(win + MS_CRW_MODE, &mode, 4) || mode < 0 || mode > 63) {
+        LOGW("mapsel: create-room Match: x0 %p is not a LobbyCreateRoomWindow with a mode (%d); room mode not written", (void *)win, mode);
+        return;
+    }
+    if (!k || !inst || safe_read(inst, &ok, 8) || ok != k || safe_ptr(k + 0xB8, &st)) {
+        LOGW("mapsel: create-room Match mode=%d: LobbyMatchCtrl not available (klass %p inst %p); room mode not written", mode,
+             (void *)k, (void *)inst);
+        return;
+    }
+    safe_read(inst + 0x10, &was, 4);
+    if (safe_write32(inst + 0x10, mode) || safe_write8(inst + 0x34, 1) || safe_write8(st, 1)) {
+        LOGW("mapsel: create-room Match mode=%d: LobbyMatchCtrl writes failed", mode);
+        return;
+    }
+    LOGI("mapsel: create-room Match mode=%d: mSearchGameModeTag %d -> %d, IsMatch = IsClickQuickStart = 1", mode, was, mode);
+}
+
 // P: PressMathingButton(LobbyCreateRoomWindow* x0). index = Singleton<...>.Instance.mCurCustomIndex, read from memory
 // along get_Instance's own path (mm_maps correction 9).
 static uintptr_t ms_h_press(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
-    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
+    (void)a1; (void)a2; (void)a3; (void)a4;
+    if (__atomic_load_n(&g_ms_rooms_on, __ATOMIC_RELAXED)) ms_press_room_state(a0);   // room list switch, not cnr_no_mapsel
     if (access(MS_MARKER_OFF, F_OK) == 0) return 0;
     uintptr_t inst = ms_singleton(MS_CREATEROOM_INST_MI_RVA);
     int32_t index = -1;

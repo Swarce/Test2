@@ -18,7 +18,10 @@
 //                  built directly: RoomInfo(name, Hashtable) + raw stores (maxPlayers, PlayerCount, open, visible) +
 //                  Dictionary.Add (checker K2.6);
 //                - records each row's RoomInfo* (read from the dictionary's entries, never dereferenced later) so the join
-//                  handler can tell a current row from a stale widget.
+//                  handler can tell a current row from a stale widget;
+//                - rebuilds the window's order caches (mLastAllRoomNameList +0xF8, mLastAllRoomInfoDic +0x100) in row
+//                  order, so the stock list shows the rows in that order (recent rooms first) instead of shuffling them,
+//                  and no row of an earlier fill lingers (br_order_cache).
 //              The window's dictionary keeps the rows alive (no GC handle). Logs `browser: rows=N session=M ...`.
 //   br_h_join  LobbyRoomCtrl::JoinRoomAndStart 0x3FADC80 (x0 = the ctrl; the Join button and the double tap). Selection:
 //              ctrl+0x18 LobbyRoomInfo -> +0xC8 RoomInfo -> +0x40 name. One of our rows (its name "<i+1>" and, if
@@ -40,6 +43,8 @@
 
 #define BR_WIN_TEST_A     0x144   // LobbyRoomWindow.m_Test_A (bool)
 #define BR_WIN_ROOMLIST   0x148   // LobbyRoomWindow.mRoomList (Dictionary<string, RoomInfo>)
+#define BR_WIN_NAMES      0xF8    // LobbyRoomWindow.mLastAllRoomNameList (List<string>: the display order)
+#define BR_WIN_NAMEDIC    0x100   // LobbyRoomWindow.mLastAllRoomInfoDic (Dictionary<string, RoomInfo>)
 #define BR_WIN_TESTNAME   0x44    // LobbyRoomWindow.mTestRoomName (int; CreateRoom_Test's name counter)
 #define BR_CTRL_SEL       0x18    // LobbyRoomCtrl.mSelectRoomInfo (LobbyRoomInfo)
 #define BR_SEL_ROOM       0xC8    // LobbyRoomInfo._mRoomInfo (RoomInfo)
@@ -72,7 +77,7 @@ static br_api_t g_br;
 static int g_br_api_state;                 // 0 not tried, 1 ok, -1 failed (logged once)
 
 static ms_row_t g_br_rows[MS_BROWSER_MAX_ROWS];
-static uintptr_t g_br_room[MS_BROWSER_MAX_ROWS];   // each row's RoomInfo* at fill time (compared only, never read)
+static uintptr_t g_br_room[MS_BROWSER_MAX_ROWS];   // each row's RoomInfo* at fill time (read only during that fill)
 static int g_br_n;                          // rows of the last fill
 static int g_br_fills;                      // fills since the start (host test reads it)
 static int g_br_joins;                      // joins started (host test reads it)
@@ -82,6 +87,8 @@ static int br_resolve_api(void) {
     void *h = 0;
     if (g_il2cpp_path[0]) h = dlopen(g_il2cpp_path, RTLD_NOW | RTLD_NOLOAD);
     if (!h) h = dlopen("libil2cpp.so", RTLD_NOW | RTLD_NOLOAD);
+    if (!h && g_il2cpp_path[0]) h = dlopen(g_il2cpp_path, RTLD_NOW);   // embDBG2's last tier: a refcount bump on the
+    if (!h) h = dlopen("libil2cpp.so", RTLD_NOW);                       // library that is already loaded
     if (!h) { LOGW("browser: libil2cpp.so handle not found: %s", dlerror()); return -1; }
     g_br.method_from_name = (void *(*)(void *, const char *, int))dlsym(h, "il2cpp_class_get_method_from_name");
     g_br.invoke = (void *(*)(void *, void *, void **, void **))dlsym(h, "il2cpp_runtime_invoke");
@@ -105,15 +112,6 @@ static int br_api(void) {
     return g_br_api_state > 0;
 }
 
-// 1 when the object's class is <ns>.<name> (Il2CppClass: name +0x10, namespaze +0x18).
-static int br_class_is(uintptr_t obj, const char *ns, const char *name) {
-    uintptr_t k = 0, np = 0, nsp = 0;
-    char a[40], b[24];
-    if (safe_ptr(obj, &k) || safe_ptr(k + 0x10, &np) || safe_ptr(k + 0x18, &nsp)) return 0;
-    if (safe_read(np, a, sizeof a) || safe_read(nsp, b, sizeof b)) return 0;
-    a[sizeof a - 1] = 0; b[sizeof b - 1] = 0;
-    return strcmp(a, name) == 0 && strcmp(b, ns) == 0;
-}
 static void *br_method(uintptr_t obj, const char *name, int argc) {
     uintptr_t k = 0;
     if (safe_ptr(obj, &k)) return 0;
@@ -190,6 +188,35 @@ static int br_direct_row(uintptr_t win, uintptr_t dict, int i, const ms_row_t *r
     return 0;
 }
 
+// The window's display order (review fix S3-R2). GetAllSortedRoomList (0x4404208) lists the rooms in the order of
+// mLastAllRoomNameList (+0xF8, rooms from mLastAllRoomInfoDic +0x100; output loop 0x44047BC). When that list is empty it
+// is filled by RoomConfigManager::RandomSortList (0x4404504 -> 0x30E5C98: each name inserted at Random.Next(Count+1)), a
+// random permutation; later refreshes keep each known name's place and append new ones, and the loop that drops names no
+// longer listed (0x44045F0..0x440465C) skips the entry after each removal, so rows of an earlier fill linger. Both caches
+// exist from the window's constructor (0x4400934 / 0x440095C). Rebuilt here in row order (recent rooms first): Clear both,
+// then List.Add(name) and Dictionary.Add(name, room) per row through invoke (the managed methods keep the GC barriers).
+// With a non-empty name list the shuffle is skipped and the order stays ours. On a failure both are cleared again (the
+// stock shuffle then orders the rows, as before). 0 on success.
+static int br_order_cache(uintptr_t win, int n) {
+    uintptr_t names = 0, dic = 0;
+    if (safe_ptr(win + BR_WIN_NAMES, &names) || safe_ptr(win + BR_WIN_NAMEDIC, &dic)) {
+        LOGW("browser: order caches not set (names %p dic %p); stock row order", (void *)names, (void *)dic);
+        return -1;
+    }
+    if (br_call(names, "Clear", 0, 0, "order: names Clear") || br_call(dic, "Clear", 0, 0, "order: dic Clear")) return -1;
+    for (int i = 0; i < n; i++) {
+        uintptr_t name = 0;
+        if (!g_br_room[i] || safe_ptr(g_br_room[i] + BR_RI_NAME, &name)) { LOGW("browser: order: row %d has no RoomInfo name", i); goto undo; }
+        void *a1[1] = { (void *)name }, *a2[2] = { (void *)name, (void *)g_br_room[i] };
+        if (br_call(names, "Add", 1, a1, "order: names Add") || br_call(dic, "Add", 2, a2, "order: dic Add")) goto undo;
+    }
+    return 0;
+undo:
+    br_call(names, "Clear", 0, 0, "order: names Clear (undo)");
+    br_call(dic, "Clear", 0, 0, "order: dic Clear (undo)");
+    return -1;
+}
+
 // The picker's view of this moment (ms_h_join builds the same, with the mode and the pending map of the Match).
 static ms_in_t br_pick_state(void) {
     if (__atomic_load_n(&g_ms_marker_state, __ATOMIC_ACQUIRE) != 1) mapsel_load_marker();
@@ -204,7 +231,7 @@ static ms_in_t br_pick_state(void) {
 static uintptr_t br_h_fill(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
     (void)a1; (void)a2; (void)a3; (void)a4;
     uintptr_t win = a0, dict = 0;
-    if (!br_class_is(win, "Game.View", "LobbyRoomWindow")) { LOGW("browser: OnEnable x0 %p is not a LobbyRoomWindow", (void *)win); return 0; }
+    if (!ms_class_is(win, "Game.View", "LobbyRoomWindow")) { LOGW("browser: OnEnable x0 %p is not a LobbyRoomWindow", (void *)win); return 0; }
     if (safe_ptr(win + BR_WIN_ROOMLIST, &dict)) { LOGW("browser: mRoomList not set; stock list"); return 0; }
     if (!br_api()) return 0;
     g_br_n = 0;   // the old rows are gone from here on: no join may match them
@@ -242,13 +269,14 @@ static uintptr_t br_h_fill(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a
     }
     g_br_n = added;
     g_br_fills++;
+    int ordered = br_order_cache(win, added) == 0;
     char list[400]; int k = 0;
     list[0] = 0;
     for (int i = 0; i < added && k < (int)sizeof list - 16; i++)
         k += snprintf(list + k, sizeof list - (size_t)k, "%s%d@%d%s", i ? " " : "", g_br_rows[i].mode, g_br_rows[i].map,
                       g_br_rows[i].recent ? "r" : "");
-    LOGI("browser: rows=%d session=%d lock=%s recent=%d via=%s [%s]", added, st.session_map, st.session_lock ? "on" : "off",
-         recent, direct ? (m_test ? "CreateRoom_Test+direct" : "direct") : "CreateRoom_Test", list);
+    LOGI("browser: rows=%d session=%d lock=%s recent=%d via=%s order=%s [%s]", added, st.session_map, st.session_lock ? "on" : "off",
+         recent, direct ? (m_test ? "CreateRoom_Test+direct" : "direct") : "CreateRoom_Test", ordered ? "rows" : "stock", list);
     return 0;
 }
 

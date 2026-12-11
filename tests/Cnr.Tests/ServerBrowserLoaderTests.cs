@@ -104,6 +104,19 @@ public sealed partial class ServerBrowserLoaderTests
         Assert.Matches(new Regex(@"#define\s+BR_WIN_TEST_A\s+0x144\b"), br);
         Assert.Matches(new Regex(@"#define\s+BR_WIN_ROOMLIST\s+0x148\b"), br);
         Assert.DoesNotMatch(new Regex(@"safe_write\w*\(\s*\w+\s*\+\s*BR_RI_NAME"), br);
+        // review S3-R2: the display order caches are rebuilt by the fill (mLastAllRoomNameList / mLastAllRoomInfoDic)
+        Assert.Matches(new Regex(@"#define\s+BR_WIN_NAMES\s+0xF8\b"), br);
+        Assert.Matches(new Regex(@"#define\s+BR_WIN_NAMEDIC\s+0x100\b"), br);
+        Assert.Matches(new Regex(@"=\s*br_order_cache\(\s*win\s*,\s*added\s*\)"), br);
+        // review S3-R1 / S3-BIN-1/2: the create-room path leaves the Match button's LobbyMatchCtrl state while the room
+        // list is on (PressMathingButton is a functional TF_FUNC hook, outside cnr_diag)
+        var ms = Native("mapsel.c");
+        Assert.Matches(new Regex(@"#define\s+MS_CRW_MODE\s+0x218\b"), ms);
+        Assert.Matches(new Regex(@"if\s*\(\s*__atomic_load_n\(\s*&g_ms_rooms_on\s*,[^)]*\)\s*\)\s*ms_press_room_state\(\s*a0\s*\)"), ms);
+        Assert.Matches(new Regex(@"g_ms_rooms_on\s*=\s*ms_rooms_wanted\(\s*g_no_rooms\s*\)"), boot);
+        var press = Row(table, "LobbyCreateRoomWindow::PressMathingButton");
+        Assert.Equal((0x43F8504UL, 0xA9BE57FEu, "ms_h_press"), (press.Rva, press.Expect, press.Handler));
+        Assert.Equal(["TF_FUNC"], press.Flags);
     }
 
     private static (ulong Rva, uint Expect, string[] Flags, string Handler) Row(string table, string name)
