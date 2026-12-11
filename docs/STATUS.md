@@ -5,9 +5,9 @@
 
 A short summary; the full record is below (Build 01, then the M2 history, oldest first).
 
-**Current delivered build: embNAV2** ([delivery entry](#embnav2-delivered), [build content and device checklist](#embnav2-build)):
-the embROOM1 config split ([embROOM1](#embroom1-delivered), [device result](#embroom1-device)) with libcnrsrv.so
-`b70684a5…` and libcnrboot.so `42a15676…`, installed with the unchanged no-PAD base
+**Current delivered build: embNAV3** ([delivery entry](#embnav3-delivered), [build content and device checklist](#embnav3-build)):
+the embNAV2 config split ([embNAV2](#embnav2-delivered), [device result](#embnav2-device)) with libcnrboot.so replaced
+(`aebbc815…`; libcnrsrv.so stays `b70684a5…`), installed with the unchanged no-PAD base
 `cnr-b01embONL1b-base.apk` (embNAV1 base with the Play-Asset-Delivery runtime off); signer `bfa12fc0…c43928`
 (v1/v2/v3). The server runs inside the app: `libcnrsrv.so` (NativeAOT) loaded by `libcnrboot.so`, which `libmain.so`
 loads through `DT_NEEDED`; no PC is needed. `build-srv13.sh` / `build-srv.sh`, named in the history, are local scripts for the steps in
@@ -46,6 +46,9 @@ Expected; to be confirmed on a device.
   still to be confirmed on a device. The device run showed the accepted caveat four times: after a Hide and Seek match on
   map 32 every other mode in the same run played on map 33 without bots (`botless=hns-session`), and a bot seeker shot
   the disguised player. Peace and Parkour rooms start, but their bots may be idle or missing.
+- **embNAV3** is delivered ([delivery entry](#embnav3-delivered), [build content](#embnav3-build)): fair seekers N3, a found
+  disguised player is lost again 10 s after the last tell, close detection or hit, and seekers let go. Expected; to be
+  confirmed on a device.
 - **embNAV2** is delivered ([delivery entry](#embnav2-delivered), [build content and device checklist](#embnav2-build);
   libcnrboot.so `42a15676…`, libcnrsrv.so `b70684a5…`): the per-battle nav-mesh swap removes the previous match's bot
   map before the next loads, so any map order keeps its bots when the swap works (the embROOM1 caveat above goes away
@@ -2564,3 +2567,9 @@ confirmed on a device.
   reads b70684a5…: same server sources, a different build of them).
 - The nav-swap open question is closed in [navmesh.md](design/navmesh.md) (the stock teardown releases the previous
   surface: every later battle logged `surfaces=0 ... stale`).
+
+<a id="embnav3-delivered"></a>**embNAV3 delivered (2026-12-11)** — config split `cnr-b01embNAV3-config.arm64_v8a.apk` = the embNAV2
+split with only libcnrboot.so replaced (aebbc815…, checked inside the signed APK). libcnrsrv.so is kept as delivered in
+embNAV2 (b70684a5…): no server code changed, and the later local rebuild (b1627d4c…) is not byte-identical, so it was not
+shipped. Base stays `cnr-b01embONL1b-base.apk`. Signed v1/v2/v3 with the project key (cert bfa12fc0…4928), zip-aligned.
+Content and device checklist: [embNAV3 build content](#embnav3-build). Expected; to be confirmed on a device.
