@@ -269,6 +269,7 @@ typedef struct {
     float chase_until;               // seeker: no sweep goal until then (it is fighting / searching a target)
     float pause_until;               // seeker: looks around at a reached sweep point until then
     float next_look;                 // seeker: next acquisition check while the stock machine has it in PatrolState
+    float letgo_next;                // seeker: N3 let-go retry after a refused switch (Time.time)
     uint64_t vis[4];                 // seeker: visited sweep points (bit i = point i, HNS_PTS_MAX = 256)
     float bad_goal[3]; uint8_t has_bad;   // hider: the last spot it got stuck walking to (avoided like another hider's spot)
     uint8_t hide_fails;              // hider: refused hides at the reached spot (HNS_SPOT_HIDE_FAILS drops the spot)
@@ -572,6 +573,15 @@ static inline int hns_exec_skip(const hns_bot_t *b) { return b && b->used && (hn
 #define HNS_W_OBJNEW       0x1401912Cu
 #define HNS_RVA_GOT_ATTACK 0x7304AE0ULL   // the AttackState klass slot (SearchState 0x4140E58 `ldr x8,[x8,#0xae0]`)
 #define HNS_ATTACK_DELAY   0x18           // AttackState.delay (0x4140E74 `str w8,[x0,#0x18]`, w8 = 0.2f)
+// N3 let-go: the stock dead-target branch of AttackState::Execute (0x4140F18..0x4140F74): GetTargetState() == 3 ->
+// SetAttackState(false) (0x4140F34), a SearchState from this slot (0x4140F3C `ldr x8,[x8,#0xa68]`; slot verified as
+// SearchState, typedef 384, through the metadata type table) with delay 2.0 (0x4140F48 `mov w8,#0x40000000`, stored at
+// +0x18 by 0x4140F54), AILogic::ChangeState (0x4140F74). AttackState must be left before SetTarget(null): with a null
+// target GetTargetState returns 1 (0x322F56C op_Inequality false -> 0x322F590), so AttackState would go on to
+// RotateToTarget; SearchState / WarnningState read the target only behind op_Inequality(mTarget, null) (FindClosetTarget
+// 0x322E9D8, AILogic::Warnning 0x323063C), as at match start before the first acquisition.
+#define HNS_RVA_GOT_SEARCH 0x7304A68ULL
+#define HNS_LOST_SEARCH_DELAY 2.0f
 #define HNS_SPD_WALK       5.0f           // SetSpeed values (stock SearchState / PatrolState use 3 .. 6.5)
 #define HNS_SPD_FLEE       6.5f
 #define HNS_SPD_SWEEP      4.5f
@@ -768,14 +778,14 @@ static inline int hns_t4b_verdict(int32_t hp0, int32_t hp, float t0, float now) 
 // The rule now: a human hider with a disguise (a block id, or hidden in the grid) is acquired by a bot seeker only
 //   - when found by the close-range detection bot hiders get (HNS_DETECT_M with a clear line, hns_detect_chance per check);
 //   - or, in view (HNS_SEE_M, cone, clear line), when it moved more than HNS_HMOVE_M or fired within HNS_HTELL_S;
-//   - or while found (HNS_HFOUND_S after the last detection, sighting in view or seeker hit): normal combat.
+//   - or while found (HNS_HFOUND_S after the last detection or seeker hit; N3: sighting alone no longer extends it).
 // A human hider without a disguise (block id 0, state 0) is a normal target. Team modes never reach this (mode 7 only).
 #define HNS_HMOVE_M       1.0f            // more than this (3D) from where the human last stood = it moved (a grid snap
                                           // moves it at most sqrt(3)/2 m: half a cell per axis)
 #define HNS_HMOVE_JUMP_M  15.0f           // a jump this large between two samples (0.1 s) is a teleport: re-anchor, no tell
 #define HNS_HTELL_S       3.0f            // moved or fired within this long: seen as a moving / firing block
 #define HNS_HFOUND_S      10.0f           // a found human stays a normal target this long after the last detection,
-                                          // in-view acquisition or seeker hit
+                                          // in-view pick on a tell or T4b hit (N3: not after a pick on sight alone)
 #define HNS_HUMAN_EVERY   0.1f            // the controller samples the human's position and HP this often
 #define HNS_HDET_LINES    40              // log lines per match: human detections
 #define HNS_T4B_LINES     24              // ... and seeker hits on the human hider
@@ -795,6 +805,8 @@ static inline const char *hns_hwhy_name(int w) {
 typedef struct {
     float anchor[3]; uint8_t has_anchor, why;   // where it last stood still; the reason of the current "found"
     float moved_t, shot_t, found_until;         // last move, last own shot, found until (Time.time; 0 = never)
+    float found_t0;                             // N3: when the current found window started (no refresh in between)
+    uint8_t lost;                               // N3: the window lapsed while disguised without a tell: lost again
 } hns_human_t;
 // One position sample (seek phase, every HNS_HUMAN_EVERY): 1 when this sample counts as a move (re-anchored there).
 static inline int hns_human_sample(hns_human_t *h, const float p[3], float now) {
@@ -816,9 +828,13 @@ static inline int hns_human_tell(const hns_human_t *h, float now) {
     return HNS_HWHY_NONE;
 }
 static inline int hns_human_is_found(const hns_human_t *h, float now) { return h->found_until > 0.f && now < h->found_until; }
+// Starts or extends the found window. N3: callers only for a close detection, an in-view pick on a tell and a T4b hit
+// (hns_pick_extends_found / hns_hit_extends_found); sight alone never calls it.
 static inline void hns_human_found(hns_human_t *h, int why, float now) {
     if (why) h->why = (uint8_t)why;
+    if (!hns_human_is_found(h, now)) h->found_t0 = now;
     h->found_until = now + HNS_HFOUND_S;
+    h->lost = 0;
 }
 // What lets a seeker that sees the human hider (in view, in range, clear line) acquire it. lvl < 0: not a hider (never).
 enum { HNS_HACQ_NO = 0, HNS_HACQ_NORMAL, HNS_HACQ_FOUND, HNS_HACQ_MOVED, HNS_HACQ_SHOT };
@@ -850,6 +866,46 @@ static inline int hns_hit_class(int prev_lvl, int targeter, int episode_seeker) 
     return targeter ? HNS_HC_T4B : episode_seeker ? HNS_HC_T4B_EPISODE : HNS_HC_OTHER;
 }
 #define HNS_HSTATE_LINES  16              // log lines per match: the human hider's raw state / block id on change
+
+// ---- N3 (embNAV3): a found disguised human is lost again without a new tell or hit -----------------------------------
+// Device fact (embNAV2, log 11_12-03-50): the human was first picked fairly (two "human detection ... reason=moved"
+// lines), but the found window never lapsed: N2 refreshed it on every in-view pick while found (hns_chk and hns_t3_took),
+// so a seeker that kept the hidden block in its cone refreshed it every frame ("N2 round end: ... found=5200"); the player
+// sat hidden about 100 s and the last hits still read "found (moved)" with no new detection line.
+// The rule now:
+//   - only a close detection, an in-view pick on a tell (moved / shot; also a FOUND pick while a tell is current) and a
+//     T4b hit (a seeker hitting the disguised human) start or extend the window; a FOUND pick on sight alone acquires
+//     while the window runs but does not extend it;
+//   - when the window has run out and the human is disguised or hidden with no current tell, it is lost again (one log
+//     line) and every bot seeker that holds it as its target lets go (the stock dead-target path: SetAttackState(false),
+//     a fresh SearchState, then SetTarget(null)); it stays lost until the next detection / tell pick / T4b hit.
+// An undisguised human, bot hiders and the team modes are unchanged (mode 7 human hider only).
+#define HNS_LOST_LINES    16              // log lines per match: "human hider lost"
+#define HNS_LETGO_RETRY_S 1.0f            // a seeker whose let-go was refused tries again this much later
+// What one in-view pick of the human does to the found window: 1 = extends / starts it (a pick on a tell), 0 = not
+// (a FOUND pick on sight alone, an undisguised NORMAL pick, no pick).
+static inline int hns_pick_extends_found(int acq, int tell) {
+    if (acq == HNS_HACQ_MOVED || acq == HNS_HACQ_SHOT) return 1;
+    return acq == HNS_HACQ_FOUND && tell != HNS_HWHY_NONE;
+}
+// What one damage event does to it: a T4b hit (a seeker hitting the disguised / hidden human) extends it.
+static inline int hns_hit_extends_found(int hc) { return hc == HNS_HC_T4B || hc == HNS_HC_T4B_EPISODE; }
+// The end of a found window: NONE = still found, never found, or already lost; WAIT = ran out, but the human is not
+// disguised / not a hider or shows a tell (a seeker in view picks it again); LOST = ran out while disguised or hidden
+// without a tell: lost again now (the caller sets h->lost and logs once).
+enum { HNS_LAPSE_NONE = 0, HNS_LAPSE_WAIT, HNS_LAPSE_LOST };
+static inline int hns_human_lapse(const hns_human_t *h, int lvl, float now) {
+    if (h->found_until <= 0.f || h->lost || now < h->found_until) return HNS_LAPSE_NONE;
+    if (lvl < HNS_HD_DISGUISED || hns_human_tell(h, now) != HNS_HWHY_NONE) return HNS_LAPSE_WAIT;
+    return HNS_LAPSE_LOST;
+}
+// The let-go decision: bot seekers must not hold the human as their target (lost, disguised or hidden, not found again,
+// no current tell). Undisguised: never (a normal target).
+static inline int hns_human_letgo(const hns_human_t *h, int lvl, float now) {
+    return h->lost && lvl >= HNS_HD_DISGUISED && !hns_human_is_found(h, now) && hns_human_tell(h, now) == HNS_HWHY_NONE;
+}
+// Per bot: a seeker (never a hider) that targets the human lets go when the decision says so.
+static inline int hns_seeker_letgo(int letgo, int is_hider, int targets_human) { return letgo && !is_hider && targets_human; }
 
 // ---- switches -------------------------------------------------------------------------------------------------------
 // files/cnr_no_hns turns W1 off together with W0 (the "hns" group is not installed; at run time its hooks forward to stock

@@ -629,6 +629,67 @@ static void n2_fair_human(void) {
            "undisguised normal; T4b hits\n", HNS_DETECT_M, HNS_HMOVE_M, HNS_HTELL_S, HNS_HFOUND_S);
 }
 
+// N3: a found disguised human is lost again without a new tell or hit (hns_pure.h "N3").
+static void n3_found_lapse(void) {
+    hns_human_t h; memset(&h, 0, sizeof h);
+    float p0[3] = { 10.f, 5.f, 10.f }, p1[3] = { 12.f, 5.f, 10.f };
+    hns_human_sample(&h, p0, 1.f);
+    // what extends the window: a pick on a tell (also a FOUND pick while a tell is current) and a T4b hit; sight does not
+    CHECK(hns_pick_extends_found(HNS_HACQ_MOVED, HNS_HWHY_MOVED) && hns_pick_extends_found(HNS_HACQ_SHOT, HNS_HWHY_SHOT),
+          "a pick on a tell extends found");
+    CHECK(!hns_pick_extends_found(HNS_HACQ_FOUND, HNS_HWHY_NONE) && !hns_pick_extends_found(HNS_HACQ_NORMAL, HNS_HWHY_NONE) &&
+          !hns_pick_extends_found(HNS_HACQ_NO, HNS_HWHY_MOVED), "a FOUND pick on sight alone / NORMAL / no pick: no");
+    CHECK(hns_pick_extends_found(HNS_HACQ_FOUND, HNS_HWHY_MOVED) && hns_pick_extends_found(HNS_HACQ_FOUND, HNS_HWHY_SHOT),
+          "a FOUND pick while a tell is current extends it");
+    CHECK(hns_hit_extends_found(HNS_HC_T4B) && hns_hit_extends_found(HNS_HC_T4B_EPISODE) &&
+          !hns_hit_extends_found(HNS_HC_UNDISGUISED) && !hns_hit_extends_found(HNS_HC_OTHER), "only a T4b hit extends it");
+    // a close detection at t=100; a seeker keeps the still, hidden block in view and picks it every frame (60 fps) for 15 s:
+    // N2 refreshed the window on each pick (device: found=5200, never lapsed); N3 does not
+    hns_human_found(&h, HNS_HWHY_CLOSE, 100.f);
+    CHECK(h.found_t0 == 100.f && !h.lost && hns_human_lapse(&h, HNS_HD_HIDDEN, 105.f) == HNS_LAPSE_NONE, "found, running");
+    int picks = 0, lost_at = -1;
+    for (int f = 0; f < 15 * 60; f++) {
+        float now = 100.f + f / 60.f;
+        int acq = hns_human_acq(&h, HNS_HD_HIDDEN, now);
+        if (acq == HNS_HACQ_FOUND) picks++;
+        if (hns_pick_extends_found(acq, hns_human_tell(&h, now))) hns_human_found(&h, 0, now);
+        if (lost_at < 0 && hns_human_lapse(&h, HNS_HD_HIDDEN, now) == HNS_LAPSE_LOST) { h.lost = 1; lost_at = f; }
+    }
+    CHECK(picks >= 590 && picks <= 601, "FOUND picks while the window runs: %d", picks);
+    CHECK(lost_at >= 599 && lost_at <= 601, "lapse 10 s after the detection while in view (frame %d)", lost_at);
+    CHECK(h.lost && hns_human_acq(&h, HNS_HD_HIDDEN, 115.f) == HNS_HACQ_NO, "lost: not acquired in view any more");
+    CHECK(hns_human_letgo(&h, HNS_HD_HIDDEN, 115.f) && hns_human_letgo(&h, HNS_HD_DISGUISED, 115.f), "lost: seekers let go");
+    CHECK(hns_human_lapse(&h, HNS_HD_HIDDEN, 116.f) == HNS_LAPSE_NONE, "the lapse is reported once");
+    // the let-go decision: never for an undisguised human, never for a hider, only for a seeker targeting the human
+    CHECK(!hns_human_letgo(&h, HNS_HD_NONE, 115.f) && !hns_human_letgo(&h, -1, 115.f), "undisguised / not a hider: no let-go");
+    CHECK(hns_seeker_letgo(1, 0, 1) && !hns_seeker_letgo(1, 1, 1) && !hns_seeker_letgo(1, 0, 0) && !hns_seeker_letgo(0, 0, 1),
+          "a seeker targeting the human lets go; hiders / other targets / no decision: no");
+    // a tell while lost: no let-go during the tell (a seeker in view picks it again: a detection), found again
+    CHECK(hns_human_sample(&h, p1, 116.f) && !hns_human_letgo(&h, HNS_HD_DISGUISED, 117.f), "a move: no let-go while the tell runs");
+    CHECK(hns_human_acq(&h, HNS_HD_DISGUISED, 117.f) == HNS_HACQ_MOVED, "the move is a tell to pick");
+    hns_human_found(&h, HNS_HWHY_MOVED, 117.f);
+    CHECK(!h.lost && h.found_t0 == 117.f && !hns_human_letgo(&h, HNS_HD_DISGUISED, 125.f), "the tell pick: found again");
+    // a T4b hit extends: hits at 125 and 133 keep it found until 143
+    hns_human_found(&h, 0, 125.f); hns_human_found(&h, 0, 133.f);
+    CHECK(h.found_t0 == 117.f && h.why == HNS_HWHY_MOVED && hns_human_is_found(&h, 142.9f), "hits extend the window");
+    CHECK(hns_human_lapse(&h, HNS_HD_DISGUISED, 143.f) == HNS_LAPSE_LOST, "no new tell or hit: lapse at 143 (after %.0f s)",
+          143.f - h.found_t0);
+    // a lapse while a tell is current or while undisguised waits (normal target / a seeker in view picks the tell)
+    memset(&h, 0, sizeof h);
+    hns_human_sample(&h, p0, 1.f);
+    hns_human_found(&h, HNS_HWHY_CLOSE, 200.f);
+    hns_human_sample(&h, p1, 209.f);
+    CHECK(hns_human_lapse(&h, HNS_HD_DISGUISED, 210.5f) == HNS_LAPSE_WAIT, "ran out with a tell: wait");
+    CHECK(hns_human_lapse(&h, HNS_HD_NONE, 213.f) == HNS_LAPSE_WAIT && hns_human_lapse(&h, -1, 213.f) == HNS_LAPSE_WAIT,
+          "ran out undisguised / not a hider: wait (unchanged)");
+    CHECK(hns_human_lapse(&h, HNS_HD_DISGUISED, 212.f) == HNS_LAPSE_LOST, "the tell ended: lost");
+    memset(&h, 0, sizeof h);
+    CHECK(hns_human_lapse(&h, HNS_HD_HIDDEN, 50.f) == HNS_LAPSE_NONE && !hns_human_letgo(&h, HNS_HD_HIDDEN, 50.f),
+          "never found: nothing lapses, nobody lets go (N2's rule keeps it out of reach)");
+    printf("ok   N3 found lapse: sight does not extend found (%d picks, lost after %.0f s in view); tell / close / hit do; "
+           "let-go for seekers only, disguised only\n", picks, HNS_HFOUND_S);
+}
+
 int main(void) {
     w0_switch();
     label_word();
@@ -653,6 +714,7 @@ int main(void) {
     w2_sweep();
     w2_t4b_far();
     n2_fair_human();
+    n3_found_lapse();
     if (g_bad) { printf("hns self-test FAILED\n"); return 1; }
     printf("hns self-test passed\n");
     return 0;

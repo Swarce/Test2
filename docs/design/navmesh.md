@@ -406,6 +406,15 @@ bracketing (every engine call inside `nav_swap_engine`, called only between the 
    found ...` and `nav-swap off: the previous run stopped inside a nav swap`, the status page shows the switch off with
    the loader's note. No ghost-probe (`Warp`) line is expected anywhere.
 
+**Device answer (embNAV2, log 11_12-03-50).** Question 2 above ("`surfaces=1` or `surfaces=0` and stale?") is answered:
+the stock teardown already releases the previous battle's surface. Every later battle of that run logged `nav: before
+map=.. surfaces=0`, then `nav: unload (stale: the bundle was already released) -> surfaces 0 -> 0, id<n>(map ..)=gone
+data 0x..=gone` and `nav: added map=.. id=<n+1> tiles=4 links=0 surfaces=1` (map 32 -> 33 -> 5 -> 28; removal 0.2 to
+0.4 ms, add 0.1 ms). So the session lock was never needed for the surface itself: releasing the Addressables asset at
+the battle teardown already removes it, and the unload step stays as a cheap verified no-op guard (a stale id is a
+no-op in `UnloadData`). Battles after the HnS match had bots (embNAV2 STATUS entry); the slot2 path and the switch-off
+steps were not part of that run.
+
 ## Dev CLI
 
 ```

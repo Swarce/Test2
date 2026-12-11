@@ -2499,3 +2499,26 @@ device checklist: [embNAV2 build content](#embnav2-build). Expected; to be confi
   detection or a hit does, and a seeker drops a still, disguised human once it is no longer found.
 - Seekers won at 182 s (the player died last). Bot hiders: 22 hides, 20 found, `T4a forwarded=39`, as in embROOM1.
 
+
+<a id="embnav3-wip"></a>**embNAV3 work in progress (2026-12-11)** — loader only (libcnrboot.so; libcnrsrv.so unchanged), not packaged.
+- **N3: a found disguised player is lost again without a new tell or hit** (fix for the [embNAV2 device](#embnav2-device)
+  defect; design: [hide-and-seek.md N3](design/hide-and-seek.md#n3-a-found-disguised-player-is-lost-again-without-a-new-tell-or-hit-embnav3)).
+  Sight alone no longer extends the 10 s found window: only a close detection, an in-view pick on a tell (moved / shot,
+  also a FOUND pick while the player moved or fired within 3 s) and a T4b hit start or extend it; a FOUND pick on sight
+  alone still acquires while the window runs. When the window has run out and the player is disguised or hidden with no
+  tell, the player is lost again and every bot seeker holding them as its target lets go: AttackState is left the way its
+  own dead-target branch does it (SetAttackState(false), a fresh SearchState from slot 0x7304A68 with delay 2.0,
+  ChangeState; read back), then SetTarget(null) (read back; SearchState / WarnningState guard a null target, checked with
+  dg6), and the seeker resumes its sweep. A refused switch keeps the target (counted `kept`). Undisguised player, bot
+  hiders and team modes unchanged. N2's "a found human stays found while in view" and "targets kept" are superseded.
+- Logs (functional): `hns: human hider lost: found lapsed after X.X s without a new tell or hit (seekers that let go: N)`
+  (first 16 per match); the N2 round-end line now reads `found picks=.. (extended on a tell ..)` and ends `N3 found
+  lapses=.. let-gos=.. (kept ..)`.
+- Tests: `hns_selftest` `n3_found_lapse` (sight does not extend found: a FOUND pick every frame lapses 10 s after the
+  detection; tell, close detection and hits do; the let-go decision and its per-seeker rule), `HideAndSeekLoaderTests.N3_...`
+  and five more words of AttackState's dead-target branch on the player's copy. No new hook or patched word.
+- The nav-swap open question is closed in [navmesh.md](design/navmesh.md) (the stock teardown releases the previous
+  surface: every later battle logged `surfaces=0 ... stale`).
+- Next device log, expected; to be confirmed on a device: after a found player sits still for 10 s without being hit,
+  `hns: human hider lost: ... (seekers that let go: N)` and no more `T4b: ... found (...)` hits until a new `human
+  detection` line; round end `found picks=` far below 5200 and `N3 found lapses=` >= 1, `kept 0`; no crash, seekers sweep on.

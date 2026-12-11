@@ -116,10 +116,13 @@ static uint32_t g_hns_st_hdet_why[4], g_hns_st_hacq[5], g_hns_st_hdmg_other;
 static uint32_t g_hns_st_hit_undis;      // bot seeker hits on the human hider without a disguise (not T4b, review N2-R3)
 static uint32_t g_hns_st_hacq_t3[2];     // human acquisitions through Tier 3's own switches: [0] B5 re-pick, [1] hearing
 static int g_hns_lines_hdet, g_hns_lines_t4b;
+// N3: found picks that extended the window on a tell, lapses (lost again), seekers that let go / kept it, log line cap
+static uint32_t g_hns_st_found_tell, g_hns_st_lapse, g_hns_st_letgo, g_hns_st_letgo_kept;
+static int g_hns_lines_lost, g_hns_once_nosearch;
 static int32_t g_hns_hraw_st = INT32_MIN, g_hns_hraw_bid = INT32_MIN;   // the human hider's raw state / block id last logged
 static int g_hns_lines_hstate;
 static t3_klass_t K_PATROL = { "", "PatrolState", 0 };   // global namespace, as AttackState / SearchState
-static uintptr_t g_hns_attack_klass;
+static uintptr_t g_hns_attack_klass, g_hns_search_klass;
 static int g_hns_lines_spot, g_hns_lines_flee, g_hns_lines_stuck;
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------
@@ -151,6 +154,7 @@ static void *hns_ai_of(hns_bot_t *b) {
 static uintptr_t hns_human_nc(void);           // W2 (below)
 static int hns_human_disguise(uintptr_t hu);    // N2 (below)
 static void hns_human_detect(hns_bot_t *s, int why, float d, int lvl);
+static void hns_human_picked(hns_bot_t *s, int acq, float d, int lvl);   // N3 (below)
 static int32_t hns_human_hp(uintptr_t hu);
 static t3_v3 hns_nc_pos(uintptr_t nc) { return t3_alive((void *)nc) ? t3_pos((void *)nc) : t3v(0, 0, 0); }
 // The point 0.6 m in front of a hider's cell, towards the seeker: the end of an eye line that the hider's own block does
@@ -385,12 +389,7 @@ static int hns_chk(void *ai, float angle) {
     T3C(t3_fn_settgt, T3_RVA_SETTARGET)(ai, best, 0);
     if (T3_RD(void *, ai, AI_TARGET) != best) return 0;
     g_hns_st_acq++;
-    if (hacq != HNS_HACQ_NO) {                       // the human: count the kind; a tell is a detection, a found one stays found
-        g_hns_st_hacq[hacq]++;
-        int why = hns_hacq_detect_why(hacq);
-        if (why) hns_human_detect(b, why, bd, hlvl);
-        else if (hacq == HNS_HACQ_FOUND) hns_human_found(&g_hns_hm, 0, g_hns_now);
-    }
+    if (hacq != HNS_HACQ_NO) hns_human_picked(b, hacq, bd, hlvl);   // the human: counted; only a tell extends "found" (N3)
     return 1;
 }
 
@@ -407,10 +406,12 @@ static void hns_log_stats(const char *when) {
          g_hns_st_flee[HNS_FLEE_DAMAGED], g_hns_st_flee[HNS_FLEE_FOUND], g_hns_st_flee[HNS_FLEE_NERVOUS], g_hns_st_swept,
          g_hns_st_sweep_stuck, g_hns_st_goal_ans, g_hns_st_dest, g_hns_st_look, g_hns_st_hdet, g_hns_st_hdet_why[HNS_HWHY_CLOSE],
          g_hns_st_hdet_why[HNS_HWHY_MOVED], g_hns_st_hdet_why[HNS_HWHY_SHOT], g_hns_st_t4b_hit, g_hns_st_t4b_none);
-    LOGI("hns: N2 %s: human acquisitions undisguised=%u found=%u moved=%u shot=%u (by Tier 3 re-pick %u, hearing %u); "
-         "undisguised hits=%u; other damage to the human hider=%u", when,
-         g_hns_st_hacq[HNS_HACQ_NORMAL], g_hns_st_hacq[HNS_HACQ_FOUND], g_hns_st_hacq[HNS_HACQ_MOVED], g_hns_st_hacq[HNS_HACQ_SHOT],
-         g_hns_st_hacq_t3[0], g_hns_st_hacq_t3[1], g_hns_st_hit_undis, g_hns_st_hdmg_other);
+    LOGI("hns: N2 %s: human acquisitions undisguised=%u found picks=%u (extended on a tell %u) moved=%u shot=%u (by Tier 3 "
+         "re-pick %u, hearing %u); undisguised hits=%u; other damage to the human hider=%u; N3 found lapses=%u let-gos=%u "
+         "(kept %u)", when,
+         g_hns_st_hacq[HNS_HACQ_NORMAL], g_hns_st_hacq[HNS_HACQ_FOUND], g_hns_st_found_tell, g_hns_st_hacq[HNS_HACQ_MOVED],
+         g_hns_st_hacq[HNS_HACQ_SHOT], g_hns_st_hacq_t3[0], g_hns_st_hacq_t3[1], g_hns_st_hit_undis, g_hns_st_hdmg_other,
+         g_hns_st_lapse, g_hns_st_letgo, g_hns_st_letgo_kept);
 }
 static void hns_cleanup(const char *why) {
     int32_t cells[HNS_MAX_BOTS][3];
@@ -745,14 +746,16 @@ static void hns_sweep_setup(void) {
 // (0x4140E54..0x4140E9C), with SearchState's live delay.
 typedef void *(*hns_fn_new)(void *klass);
 typedef void  (*hns_fn_chst)(void *ai, void *state, const void *mi);
-static void *hns_attack_klass(void) {
-    if (g_hns_attack_klass) return (void *)g_hns_attack_klass;
+static void *hns_state_klass(uint64_t got, const char *name, uintptr_t *cache) {
+    if (*cache) return (void *)*cache;
     uintptr_t var = 0, k = 0, np = 0, nsp = 0;
-    if (hns_ptr(g_t3_base + HNS_RVA_GOT_ATTACK, &var) || hns_ptr(var, &k) || !k || (k & 7) || k < 0x10000) return 0;   // odd: not initialised
-    if (safe_read(k + 0x10, &np, 8) || safe_read(k + 0x18, &nsp, 8) || !t3_str_eq(np, "AttackState") || !t3_str_eq(nsp, "")) return 0;
-    g_hns_attack_klass = k;
+    if (hns_ptr(g_t3_base + (uintptr_t)got, &var) || hns_ptr(var, &k) || !k || (k & 7) || k < 0x10000) return 0;   // odd: not initialised
+    if (safe_read(k + 0x10, &np, 8) || safe_read(k + 0x18, &nsp, 8) || !t3_str_eq(np, name) || !t3_str_eq(nsp, "")) return 0;
+    *cache = k;
     return (void *)k;
 }
+static void *hns_attack_klass(void) { return hns_state_klass(HNS_RVA_GOT_ATTACK, "AttackState", &g_hns_attack_klass); }
+static void *hns_search_klass(void) { return hns_state_klass(HNS_RVA_GOT_SEARCH, "SearchState", &g_hns_search_klass); }
 // SearchState's live cone angle and AttackState delay (the loader's Tier 1/2 rows may have changed them); the stock values
 // when a word does not decode.
 static float hns_live_f32(uint64_t rva, int n, float dflt) {
@@ -912,6 +915,72 @@ static void hns_human_detect(hns_bot_t *s, int why, float d, int lvl) {
         LOGI("hns: human detection seeker=%d reason=%s d=%.1f (%s, hp=%d): a normal target for %.0f s", (int)s->pid,
              hns_hwhy_name(why), d, hns_hd_name(lvl), (int)hp, HNS_HFOUND_S);
 }
+// One acquisition of the human that took (hns_chk, or Tier 3's re-pick / hearing through hns_t3_took): counted by kind.
+// A pick on a tell is a human detection (it starts / extends "found"); N3: a FOUND pick extends the window only while a
+// tell is current (hns_pick_extends_found), so a seeker that merely keeps the still block in view no longer refreshes it.
+static void hns_human_picked(hns_bot_t *s, int acq, float d, int lvl) {
+    if (acq <= HNS_HACQ_NO || acq > HNS_HACQ_SHOT) return;
+    g_hns_st_hacq[acq]++;
+    int why = hns_hacq_detect_why(acq);
+    if (why) { hns_human_detect(s, why, d, lvl); return; }
+    int tell = hns_human_tell(&g_hns_hm, g_hns_now);
+    if (!hns_pick_extends_found(acq, tell)) return;   // FOUND on sight alone / NORMAL: acquires, the window is untouched
+    g_hns_st_found_tell++;
+    hns_human_found(&g_hns_hm, tell, g_hns_now);
+}
+// N3: one bot seeker lets go of the human (hns_seeker_letgo said so). In AttackState it first leaves the state the way the
+// stock dead-target branch does (0x4140F28..0x4140F74: SetAttackState(false), a SearchState with delay 2.0, ChangeState),
+// because AttackState with a null target does not leave by itself (GetTargetState reads 1); then SetTarget(null), which
+// SearchState / WarnningState handle (their target reads sit behind op_Inequality(mTarget, null)). The seeker goes back to
+// its W2 sweep at once. 1 = let go; 0 = kept (no safe switch: the SearchState slot did not resolve, or an IFix patch
+// refused ChangeState / SetTarget): the target is left as stock has it.
+static int hns_let_go(hns_bot_t *s, void *ai) {
+    void *st = T3_RD(void *, ai, AI_STATE);
+    if (st && t3_is(st, &K_ATTACK)) {
+        void *k = hns_search_klass();
+        if (!k) {
+            if (!g_hns_once_nosearch++) LOGW("hns: N3: the SearchState klass slot did not resolve: seekers in AttackState keep the lost human");
+            return 0;
+        }
+        T3C(t3_fn_setb, T3_RVA_SETATTACK)(ai, 0, 0);   // as stock 0x4140F34 (SetAttackState skips itself while reloading)
+        void *ns = T3C(hns_fn_new, HNS_RVA_OBJNEW)(k);
+        if (!ns) return 0;
+        float delay = HNS_LOST_SEARCH_DELAY;
+        memcpy((uint8_t *)ns + HNS_ATTACK_DELAY, &delay, 4);   // SearchState.delay is +0x18 too (0x4140F54); fresh object
+        T3C(hns_fn_chst, HNS_RVA_CHANGESTATE)(ai, ns, 0);
+        if (T3_RD(void *, ai, AI_STATE) != ns) return 0;      // ChangeState did not take: never null the target in Attack
+    }
+    T3C(t3_fn_settgt, T3_RVA_SETTARGET)(ai, 0, 0);
+    if (T3_RD(void *, ai, AI_TARGET) != 0) return 0;
+    s->chase_until = 0.f;                            // no last-seen chase: the sweep answers FindClosetTarget again
+    return 1;
+}
+// N3, every controller tick in the seek phase: the found window's end (hns_human_lapse) and the let-go (hns_human_letgo).
+// The disguise level is the watcher's 0.1 s sample (hns_human_tick ran just before). While the human is lost, any bot
+// seeker still holding it as its target lets go (the lapse tick, and later a target set by a path outside the N2 gates).
+static void hns_human_lost_tick(void) {
+    uintptr_t hu = hns_human_nc();
+    if (!hu) return;
+    int lvl = g_hns_hhp_lvl;
+    int lapse = hns_human_lapse(&g_hns_hm, lvl, g_hns_now);
+    if (lapse == HNS_LAPSE_LOST) { g_hns_hm.lost = 1; g_hns_st_lapse++; }
+    int letgo = hns_human_letgo(&g_hns_hm, lvl, g_hns_now), n = 0, kept = 0;
+    for (int i = 0; letgo && i < HNS_MAX_BOTS; i++) {
+        hns_bot_t *s = &g_hns_tab.b[i];
+        if (!s->used || !hns_nc_ok(s) || T3_RD(uint8_t, s->nc, NC_STATUS) == 3 || g_hns_now < s->letgo_next) continue;
+        void *ai = hns_ai_of(s);
+        if (!ai || !hns_seeker_letgo(letgo, hns_is_hider(s), T3_RD(uintptr_t, ai, AI_TARGET) == hu)) continue;
+        if (hns_let_go(s, ai)) { n++; g_hns_st_letgo++; }
+        else { kept++; g_hns_st_letgo_kept++; s->letgo_next = g_hns_now + HNS_LETGO_RETRY_S; }
+    }
+    if (lapse != HNS_LAPSE_LOST || ++g_hns_lines_lost > HNS_LOST_LINES) return;
+    if (kept)
+        LOGI("hns: human hider lost: found lapsed after %.1f s without a new tell or hit (seekers that let go: %d; kept it, "
+             "no safe switch: %d)", g_hns_now - g_hns_hm.found_t0, n, kept);
+    else
+        LOGI("hns: human hider lost: found lapsed after %.1f s without a new tell or hit (seekers that let go: %d)",
+             g_hns_now - g_hns_hm.found_t0, n);
+}
 // A gunshot of the local human (H_SHOT, before Tier 3's hearing): the "fired" tell. Knife swings and grenade throws are not
 // gunshots (the same return addresses Tier 3 skips); bot weapons (WeaponShoot.isAIPlayer) are ignored.
 static void hns_note_shot(void *ws, uintptr_t ra) {
@@ -955,7 +1024,7 @@ static void hns_human_tick(void) {
     int hc = hns_hit_class(prev_lvl, by != 0, ep != 0);
     if (hc == HNS_HC_T4B_EPISODE) { by = ep; bd = t3_dxz(hns_nc_pos(ep->nc), p); }
     int found = hns_human_is_found(&g_hns_hm, g_hns_now);
-    if (hc == HNS_HC_T4B || hc == HNS_HC_T4B_EPISODE) { g_hns_st_t4b_hit++; hns_human_found(&g_hns_hm, 0, g_hns_now); }
+    if (hns_hit_extends_found(hc)) { g_hns_st_t4b_hit++; hns_human_found(&g_hns_hm, 0, g_hns_now); }   // a hit keeps it found
     else if (hc == HNS_HC_UNDISGUISED) g_hns_st_hit_undis++;
     else g_hns_st_hdmg_other++;
     if (++g_hns_lines_t4b > HNS_T4B_LINES) return;
@@ -989,14 +1058,13 @@ static int hns_t3_gate(void *ai, void *c, float d, int heard) {
     if ((acq == HNS_HACQ_MOVED || acq == HNS_HACQ_SHOT) && !heard && !(d < HNS_SEE_M)) return HNS_HACQ_NO;
     return acq;
 }
-// After such a switch took: counted like hns_chk's (a tell is a human detection with its reason, a found one stays found).
+// After such a switch took: counted like hns_chk's (a tell is a human detection with its reason; N3: a FOUND pick extends
+// the window only on a current tell).
 static void hns_t3_took(void *ai, int acq, float d, int heard) {
     hns_bot_t *b = hns_entry_of_ai(ai);
     if (!b || acq <= HNS_HACQ_NO || acq > HNS_HACQ_SHOT) return;
-    g_hns_st_hacq[acq]++; g_hns_st_hacq_t3[heard ? 1 : 0]++;
-    int why = hns_hacq_detect_why(acq);
-    if (why) hns_human_detect(b, why, d, hns_human_disguise(hns_human_nc()));
-    else if (acq == HNS_HACQ_FOUND) hns_human_found(&g_hns_hm, 0, g_hns_now);
+    g_hns_st_hacq_t3[heard ? 1 : 0]++;
+    hns_human_picked(b, acq, d, hns_human_disguise(hns_human_nc()));
 }
 static void hns_ctl_tick(int phase) {
     if (!g_hns_tab.n || !hns_main() || !g_t3_base) return;   // idle: no draw this match (every non-HnS match)
@@ -1035,6 +1103,7 @@ static void hns_ctl_tick(int phase) {
     }
     if (phase == 4) return;
     if (phase == 3) hns_human_tick();                        // N2: the human's moves and HP (T4b hits)
+    if (phase == 3) hns_human_lost_tick();                   // N3: a lapsed window: lost again, seekers let go
     hns_t4b_tick(phase);
     int budget = 1;                                          // at most one managed hide, move, spot or flight per frame
     int dests = 3;                                           // and at most three SetDestination refreshes (W2)
@@ -1144,4 +1213,5 @@ static void hns_w1_reset(void) {
     g_hns_st_hdmg_other = 0; g_hns_lines_hdet = g_hns_lines_t4b = 0;
     g_hns_st_hit_undis = 0; memset(g_hns_st_hacq_t3, 0, sizeof g_hns_st_hacq_t3);
     g_hns_hraw_st = g_hns_hraw_bid = INT32_MIN; g_hns_lines_hstate = 0;
+    g_hns_st_found_tell = g_hns_st_lapse = g_hns_st_letgo = g_hns_st_letgo_kept = 0; g_hns_lines_lost = 0;
 }

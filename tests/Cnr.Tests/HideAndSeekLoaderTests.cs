@@ -203,6 +203,12 @@ public sealed partial class HideAndSeekLoaderTests
         Assert.Equal(0x529999A8u, Word(lib, 0x4140E64UL));   // mov w8,#0xcccd
         Assert.Equal(0x72A7C988u, Word(lib, 0x4140E68UL));   // movk w8,#0x3e4c,lsl #16 (delay 0.2)
         Assert.Equal(0x52A86908u, Word(lib, 0x4141570UL));   // mov w8,#200.0 (PatrolState SetAngleSpeed, HNS_ANGLE_SPD)
+        // N3's let-go copies AttackState's dead-target branch: SetAttackState(false), the SearchState slot, delay 2.0, ChangeState
+        Assert.Equal(0x97C3BA14u, Word(lib, 0x4140F34UL));   // bl AILogic::SetAttackState (0x322F784)
+        Assert.Equal(0xF9453508u, Word(lib, 0x4140F3CUL));   // ldr x8,[x8,#0xa68] (HNS_RVA_GOT_SEARCH 0x7304A68)
+        Assert.Equal(0x52A80008u, Word(lib, 0x4140F48UL));   // mov w8,#0x40000000 (2.0, HNS_LOST_SEARCH_DELAY)
+        Assert.Equal(0xB9001808u, Word(lib, 0x4140F54UL));   // str w8,[x0,#0x18] (SearchState.delay)
+        Assert.Equal(0x17C3AEFDu, Word(lib, 0x4140F74UL));   // b AILogic::ChangeState (0x322CB68)
     }
 
     [Fact]
@@ -221,7 +227,9 @@ public sealed partial class HideAndSeekLoaderTests
         // hns_chk's human branch goes through the N2 rule (no more "state 0 = normal target"), and a tell is a detection
         Assert.Matches(new Regex(@"acq\s*=\s*hns_human_acq\(\s*&g_hns_hm\s*,\s*lvl\s*,\s*g_hns_now\s*\);\s*if\s*\(\s*acq\s*==\s*HNS_HACQ_NO\s*\)\s*continue;"), b);
         Assert.DoesNotMatch(new Regex(@"if\s*\(\s*o_gst\(\s*\(void \*\)c\s*,\s*0\s*\)\s*!=\s*0\s*\)\s*continue;"), b);
-        Assert.Matches(new Regex(@"if\s*\(\s*why\s*\)\s*hns_human_detect\(\s*b\s*,\s*why\s*,\s*bd\s*,\s*hlvl\s*\);"), b);
+        // (N3: hns_chk and hns_t3_took both count the pick through hns_human_picked, where a tell is a detection)
+        Assert.Matches(new Regex(@"if\s*\(\s*hacq\s*!=\s*HNS_HACQ_NO\s*\)\s*hns_human_picked\(\s*b\s*,\s*hacq\s*,\s*bd\s*,\s*hlvl\s*\);"), b);
+        Assert.Matches(new Regex(@"if\s*\(\s*why\s*\)\s*\{\s*hns_human_detect\(\s*s\s*,\s*why\s*,\s*d\s*,\s*lvl\s*\);\s*return;\s*\}"), b);
         // the close-range detection covers a disguised human (not only state 1) and is a human detection with its reason
         Assert.Matches(new Regex(@"hns_human_close_due\(\s*&g_hns_hm\s*,\s*lvl\s*,"), b);
         Assert.Matches(new Regex(@"hns_human_detect\(\s*s\s*,\s*HNS_HWHY_CLOSE\s*,\s*d\s*,\s*lvl\s*\);"), b);
@@ -230,7 +238,8 @@ public sealed partial class HideAndSeekLoaderTests
         // T4b: one line per seeker hit on the human hider, counted; the HP watcher runs in the seek phase
         Assert.Contains("hns: T4b: bot seeker %d damaged the human hider", b, StringComparison.Ordinal);
         // only a disguised / hidden human's hit is a T4b hit (also by the running episode's seeker); undisguised apart
-        Assert.Matches(new Regex(@"if\s*\(\s*hc\s*==\s*HNS_HC_T4B\s*\|\|\s*hc\s*==\s*HNS_HC_T4B_EPISODE\s*\)\s*\{\s*g_hns_st_t4b_hit\+\+;"), b);
+        Assert.Matches(new Regex(@"if\s*\(\s*hns_hit_extends_found\(\s*hc\s*\)\s*\)\s*\{\s*g_hns_st_t4b_hit\+\+;\s*hns_human_found\("), b);
+        Assert.Matches(new Regex(@"return\s+hc\s*==\s*HNS_HC_T4B\s*\|\|\s*hc\s*==\s*HNS_HC_T4B_EPISODE;"), p);
         Assert.Matches(new Regex(@"else\s+if\s*\(\s*hc\s*==\s*HNS_HC_UNDISGUISED\s*\)\s*g_hns_st_hit_undis\+\+;"), b);
         Assert.Matches(new Regex(@"if\s*\(\s*prev_lvl\s*==\s*HNS_HD_NONE\s*\)\s*return\s+targeter\s*\?\s*HNS_HC_UNDISGUISED\s*:\s*HNS_HC_OTHER;"), p);
         // the T4b verdict reads the watcher's sample, so a HIT is always counted by the watcher first
@@ -244,12 +253,42 @@ public sealed partial class HideAndSeekLoaderTests
         Assert.Matches(new Regex(@"if\s*\(\s*bq\[k\]\s*>\s*0\s*\)\s*hns_t3_took\(\s*ai\s*,\s*bq\[k\]\s*,\s*bdst\[k\]\s*,\s*0\s*\);"), a);
         Assert.Matches(new Regex(@"int\s+hq\s*=\s*hns_t3_gate\(\s*ai\s*,\s*who\s*,\s*hd\s*,\s*1\s*\);\s*if\s*\(\s*hq\s*==\s*HNS_HACQ_NO\s*\)\s*return;"), a);
         Assert.Matches(new Regex(@"if\s*\(\s*hq\s*>\s*0\s*\)\s*hns_t3_took\(\s*ai\s*,\s*hq\s*,\s*hd\s*,\s*1\s*\);"), a);
-        Assert.Matches(new Regex(@"if\s*\(\s*why\s*\)\s*hns_human_detect\(\s*b\s*,\s*why\s*,\s*d\s*,"), b);
+        Assert.Matches(new Regex(@"hns_human_picked\(\s*b\s*,\s*acq\s*,\s*d\s*,\s*hns_human_disguise\(\s*hns_human_nc\(\)\s*\)\s*\);"), b);
         Assert.Matches(new Regex(@"if\s*\(\s*phase\s*==\s*3\s*\)\s*hns_human_tick\(\);"), b);
         // the "fired" tell: both shot hooks report the human's gunshots before Tier 3's hearing (independent of b3's switch)
         Assert.Equal(2, Regex.Matches(a, @"hns_note_shot\(\s*ws\s*,\s*ra\s*\);\s*t3_shot_event\(\s*ws\s*,\s*ra\s*\);").Count);
         Assert.Matches(new Regex(@"if\s*\(\s*t3_ra_not_gunshot\(\s*ra\s*-\s*g_t3_base\s*\)\s*\|\|\s*T3_RD\(\s*uint8_t\s*,\s*ws\s*,\s*WS_ISAI\s*\)\s*\)\s*return;"), b);
         // functional, not diagnostic: none of it sits behind the cnr_diag gate
+        Assert.DoesNotMatch(new Regex(@"\bg_diag\b"), b);
+    }
+
+    [Fact]
+    public void N3_a_found_disguised_human_is_lost_again_without_a_new_tell_or_hit()
+    {
+        var p = Native("hns_pure.h");
+        var b = Native("hns_bots.c");
+        // sight alone no longer extends "found": the old refresh on every FOUND pick is gone from hns_chk and hns_t3_took
+        Assert.DoesNotMatch(new Regex(@"else\s+if\s*\(\s*hacq\s*==\s*HNS_HACQ_FOUND\s*\)\s*hns_human_found\("), b);
+        Assert.DoesNotMatch(new Regex(@"else\s+if\s*\(\s*acq\s*==\s*HNS_HACQ_FOUND\s*\)\s*hns_human_found\("), b);
+        Assert.Matches(new Regex(@"if\s*\(\s*!hns_pick_extends_found\(\s*acq\s*,\s*tell\s*\)\s*\)\s*return;"), b);
+        Assert.Matches(new Regex(@"return\s+acq\s*==\s*HNS_HACQ_FOUND\s*&&\s*tell\s*!=\s*HNS_HWHY_NONE;"), p);
+        // the lapse and the let-go decision are pure helpers; the controller runs them every seek-phase tick
+        Assert.Matches(new Regex(@"static\s+inline\s+int\s+hns_human_lapse\("), p);
+        Assert.Matches(new Regex(@"return\s+h->lost\s*&&\s*lvl\s*>=\s*HNS_HD_DISGUISED\s*&&\s*!hns_human_is_found\(\s*h\s*,\s*now\s*\)\s*&&"), p);
+        Assert.Matches(new Regex(@"if\s*\(\s*phase\s*==\s*3\s*\)\s*hns_human_lost_tick\(\);"), b);
+        // the let-go: AttackState is left first the stock way (SearchState slot, delay 2.0), then SetTarget(null), each checked
+        Assert.Matches(new Regex(@"#define\s+HNS_RVA_GOT_SEARCH\s+0x7304A68ULL"), p);
+        Assert.Matches(new Regex(@"#define\s+HNS_LOST_SEARCH_DELAY\s+2\.0f"), p);
+        Assert.Matches(new Regex(@"hns_state_klass\(\s*HNS_RVA_GOT_SEARCH\s*,\s*""SearchState""\s*,"), b);
+        Assert.Matches(new Regex(@"if\s*\(\s*T3_RD\(\s*void \*\s*,\s*ai\s*,\s*AI_STATE\s*\)\s*!=\s*ns\s*\)\s*return 0;[^\n]*\n\s*\}\s*\n\s*T3C\(\s*t3_fn_settgt\s*,\s*T3_RVA_SETTARGET\s*\)\(\s*ai\s*,\s*0\s*,\s*0\s*\);"), b);
+        Assert.Matches(new Regex(@"hns_seeker_letgo\(\s*letgo\s*,\s*hns_is_hider\(\s*s\s*\)\s*,"), b);
+        // the logs: one line per lapse (capped), the round-end counters, FOUND labelled as picks
+        Assert.Contains("hns: human hider lost: found lapsed after %.1f s without a new tell or hit (seekers that let go: %d", b, StringComparison.Ordinal);
+        Assert.Matches(new Regex(@"#define\s+HNS_LOST_LINES\s+16"), p);
+        Assert.Contains("found picks=%u (extended on a tell %u)", b, StringComparison.Ordinal);
+        Assert.Contains("N3 found lapses=%u let-gos=%u", b, StringComparison.Ordinal);
+        Assert.DoesNotContain("undisguised=%u found=%u", b, StringComparison.Ordinal);
+        // functional, not diagnostic
         Assert.DoesNotMatch(new Regex(@"\bg_diag\b"), b);
     }
 

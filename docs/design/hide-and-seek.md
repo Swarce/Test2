@@ -440,7 +440,8 @@ seeker only
   hider can fire, which is not expected with the stock hider weapons (`SwitchHider` turns weapons off, research §1.4;
   embROOM1's hider never fired): it is kept for completeness, the moved tell is the live one;
 - **found:** for `HNS_HFOUND_S` = 10 s after a detection, refreshed by every in-view acquisition while found and every
-  seeker hit on the disguised human: then any seeker that sees it may acquire it (the in-view rule: 25 m, cone, clear
+  seeker hit on the disguised human (*superseded by N3: an in-view pick on sight alone no longer refreshes it, see
+  below*): then any seeker that sees it may acquire it (the in-view rule: 25 m, cone, clear
   line). The finding seeker also engages at once (the old T4b episode branch: it targets the human while the 6 s episode
   runs). For a hidden (state 1) human the other seekers' in-view line ends 0.6 m in front of its cell, as detection's
   does, because a line to the human's own position would end inside its block (review N2-R3); whether the stock
@@ -454,7 +455,8 @@ seeker only
   the N2 line as `by Tier 3 re-pick N, hearing M`.
 
 A seeker already in AttackState keeps its target (the stock AttackState drops it only when it loses it); that is normal
-combat after a fair acquisition. The bots' own disguise (moving bot hiders are still normal targets) is unchanged.
+combat after a fair acquisition (*superseded by N3 for a disguised human whose found window lapsed without a tell: its
+seekers let go*). The bots' own disguise (moving bot hiders are still normal targets) is unchanged.
 
 ### Counting and logging
 
@@ -507,6 +509,94 @@ and no `g_diag` in hns_bots.c. No new hook or patched word.
    state 1 once snapped). If it shows `state=0 block=0 (undisguised)` while the player is visibly a block, the getters
    read 0 for the local human (candidate b): then bot hits log `without a disguise` and count in `undisguised hits=`,
    and N2 needs another source for the human's disguise.
+
+## N3: a found disguised player is lost again without a new tell or hit (embNAV3)
+
+Loader only (`hns_pure.h` "N3", `hns_bots.c`). Supersedes two N2 statements: "found is refreshed by every in-view
+acquisition while found" and "a seeker already in AttackState keeps its target".
+
+### What the device showed (embNAV2, log 11_12-03-50)
+
+The human hider was first picked fairly: two `hns: human detection seeker=9 reason=moved d=24.2 / 22.8` lines, T4b hits
+after them. But the 10 s found window never lapsed: `hns_chk` (the `else if (hacq == HNS_HACQ_FOUND) hns_human_found(...)`
+branch) and `hns_t3_took` refreshed it on every in-view pick while found, and a seeker that keeps the still block in its
+cone picks it about every frame (AttackState -> `CheckObstacleWithTarget` -> WarnningState -> CheckEnemy -> `hns_chk` ->
+AttackState again), so the round end read `N2 round end: ... found=5200`. The player then sat hidden (`state=1`) for
+about 100 s after the detection, and the last hits still read `found (moved)` with no new detection line.
+
+### The rule now
+
+- **What starts or extends found:** a close-range detection, an in-view pick on a tell (moved / shot: a human
+  detection), a FOUND pick while a tell is current (`hns_pick_extends_found`: the player moved or fired within 3 s; this
+  extends the window without a detection line, counted as `extended on a tell`), and a T4b hit (`hns_hit_extends_found`:
+  a seeker hitting the disguised / hidden human keeps it found). A FOUND pick on sight alone still acquires while the
+  window runs, but no longer extends it. `hns_human_t` keeps `found_t0` (when the current window started) and `lost`.
+- **The lapse:** `hns_human_lapse` (every seek-phase controller tick, disguise level from the 0.1 s watcher sample). When
+  the window has run out and the human is disguised or hidden with no current tell it is lost again (`LOST`, once per
+  window, one log line). With a current tell, undisguised, or not a hider it waits (`WAIT`): a seeker in view picks the
+  tell again, an undisguised human is a normal target. Found again (a detection, a tell pick, a hit) clears `lost`.
+- **The let-go:** `hns_human_letgo` (lost, disguised or hidden, not found, no tell) and per bot `hns_seeker_letgo` (a
+  seeker, never a hider, whose `AILogic.mTarget` is the human). While it holds, every such seeker lets go
+  (`hns_let_go`), at the lapse tick and later (a target set by any path outside the N2 gates); a seeker whose let-go was
+  refused tries again 1 s later. Undisguised human, bot hiders and team modes: unchanged.
+
+### How a seeker lets go (checked with dg6)
+
+- `AILogic::SetTarget` (0x322F480) without an IFix patch is `str x1,[x0,#0x48]` and the write barrier (0x322F4C8 ->
+  0x2BC19F4): a null target is stored like any other.
+- `AttackState::Execute` (0x4140ECC) leaves only when `GetTargetState() == 3` (0x4140F20). `GetTargetState` (0x322F4E4)
+  returns 1 when `op_Inequality(mTarget, null)` is false (0x322F56C -> 0x322F590), so an AttackState with a null target
+  would go on to `RotateToTarget` / `PickAndRoll` / `CheckObstacleWithTarget` with it. Hence AttackState is left first,
+  the way its own dead-target branch does it (0x4140F28..0x4140F74): `SetAttackState(false)` (0x4140F34 bl 0x322F784;
+  it skips itself while reloading), a fresh SearchState from the klass slot 0x7304A68 (0x4140F3C `ldr x8,[x8,#0xa68]`;
+  the slot is SearchState, typedef 384, verified through the metadata type table; the loader also checks the klass name
+  at run time) with delay 2.0 at +0x18 (0x4140F48 `mov w8,#0x40000000`, 0x4140F54 `str w8,[x0,#0x18]`), then
+  `AILogic::ChangeState` (0x4140F74 -> 0x322CB68: stores +0x40 and clears the new state's +0x10; no enter / exit calls).
+  The loader reads back `mAIState` and never nulls the target if ChangeState did not take.
+- Then `SetTarget(null)`, read back. SearchState and WarnningState read the target only behind
+  `op_Inequality(mTarget, null)` (`FindClosetTarget` 0x322E9D8 falls back to the bot's own transform; `AILogic::Warnning`
+  0x323063C skips), which is the state every bot is in at match start before its first acquisition. The Tier 3 hooks
+  check the target with `t3_is` / `t3_alive` (`pk_pre`: "stock handles dead/null target"; `h_closest` falls through to
+  stock). Every path back into AttackState sets a non-null target first (`hns_chk` / the PatrolState look / stock
+  OnDamaged).
+- The seeker's `chase_until` is cleared, so the W2 sweep answers `FindClosetTarget` again at once (no last-seen chase to
+  the hidden player).
+- If the SearchState slot does not resolve, or an IFix patch refuses ChangeState / SetTarget, the seeker keeps the
+  target (counted `kept`, one warning line for the slot); then N3 is step 1 only for it.
+
+### Counting and logging (functional, outside cnr_diag)
+
+- One line per lapse (first 16 per match): `hns: human hider lost: found lapsed after X.X s without a new tell or hit
+  (seekers that let go: N)`, with `; kept it, no safe switch: K)` appended when some seeker could not let go. X counts
+  from the start of the window (the first detection / tell / hit after the last lapse).
+- The N2 round-end line now reads `hns: N2 round end: human acquisitions undisguised=.. found picks=.. (extended on a
+  tell ..) moved=.. shot=.. (by Tier 3 re-pick .., hearing ..); undisguised hits=..; other damage to the human hider=..;
+  N3 found lapses=.. let-gos=.. (kept ..)`. `found picks` counts FOUND acquisitions (not refreshes).
+
+### Tests (N3)
+
+`hns_selftest.c` `n3_found_lapse`: what extends the window (tell picks, a FOUND pick with a current tell, T4b hits; not a
+FOUND pick on sight alone, NORMAL, other damage); a close detection followed by a FOUND pick every frame for 15 s lapses
+10 s after the detection (about 600 picks, the device's case); lost: no in-view acquisition, the let-go for disguised /
+hidden, reported once; never for an undisguised human or a hider, only for a seeker targeting the human; a tell while
+lost blocks the let-go and its pick finds the human again; hits extend the window; a lapse with a current tell or while
+undisguised waits; a never-found human never lapses. `HideAndSeekLoaderTests.N3_...`: the old refresh branches are gone,
+the helpers, the controller call, the let-go order (state read back before `SetTarget(null)`), the slot / delay
+constants, the log texts and counters, no `g_diag`; the CNR_XAPK words test checks the five dead-target-branch words
+(0x4140F34, 0x4140F3C, 0x4140F48, 0x4140F54, 0x4140F74) on the player's copy. No new hook or patched word.
+
+### What the next device log should show (N3; expected, to be confirmed on a device)
+
+1. A hidden / still disguised player that was found (`human detection ... reason=..`): about 10 s after the last
+   detection, tell or T4b hit, `hns: human hider lost: found lapsed after X.X s without a new tell or hit (seekers that
+   let go: N)` with N >= 1 when a seeker was on them, and no further `T4b: ... found (...)` hit lines until a new
+   `human detection` line (or a new move / shot) appears.
+2. Hits that keep coming while a seeker shoots the block still read `found (...)`; once they stop for 10 s the lost line
+   follows.
+3. Round end: `found picks=` far below N2's 5200 for a comparable round, `N3 found lapses=L let-gos=G (kept 0)` with
+   L >= 1 in a round where the player was found and then sat still; `kept` > 0 or the `SearchState klass slot did not
+   resolve` warning would mean the let-go was refused (a result to analyse).
+4. No crash or stuck seeker after a let-go: the seeker resumes its sweep (`sweep points=` keeps growing).
 
 ## W3: the real hide-and-seek map 32 (loader: `mapsel_pure.h`)
 
