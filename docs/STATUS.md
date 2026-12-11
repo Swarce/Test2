@@ -38,7 +38,8 @@ Expected; to be confirmed on a device.
   cap and the 60 s settle window are estimates); embLIVE3 leftovers: one official suit preview took 8 s to come back
   404, and the own creator icon 10000001 was requested three times (404 each). The official servers close on
   16 January 2027; the live workshop sends nothing after 1 February 2027.
-- The embMATCH8b follow-up (drop the redundant WarehouseWindow forcehook) is done on the branch, not delivered yet:
+- The embMATCH8b follow-up (drop the redundant WarehouseWindow forcehook), hide-and-seek W0 and the room list (local
+  bot rooms, Create, create-room redirects) are done on the branch, not delivered yet:
   [embROOM1 work in progress](#embroom1-wip).
 - PLAYER-SETUP step 3 (copying `ff_late` from the phone) still has no tested method; adding the embedded split to a
   patched build is manual.
@@ -1850,3 +1851,59 @@ only, no server change. Expected; to be confirmed on a device.
   pass. libcnrboot.so sha256 aeca2555…; libcnrsrv.so unchanged (no server code changed).
 - What the next device log should show (expected; to be confirmed on a device): the same as stage S2; with
   `files/cnr_diag` no `trace: HideNSeekMode::set_CurPhase #n` lines (the `hns:` lines stay); no abort in mode 7.
+
+*Stage S3: server browser (room list)* (design Part B with every checker K2 correction and the user decisions: Join
+through the short matching screen, rows also for Hide and Seek, Peace and Parkour, recent rooms now with max 8; details
+in [design/server-browser.md](design/server-browser.md)). Loader only, no server change. Every RVA and expect word was
+read with dg6 from the decrypted dump and checked against the disk image (all clear at rest). Expected; to be confirmed
+on a device.
+- **Rows** (`ms_browser_rows`, mapsel_pure.h next to `ms_pick`): one local bot room per (mode, map) the picker would
+  really play with that map as the pending selection (deterministic source, never bot-less), under the checker's pool
+  rule (a pool mode only on its pool, FFA / ArmRace / HnS / Peace / Parkour only on 33). Fresh session with every map
+  nav-ready: 14 rows (Team on 1, 3, 5, 28, 33, 55; FFA, ArmRace, Ghost, HnS, Peace, Parkour on 33; PartyWars on 1 and
+  59); stock without the nav marker: 8 rows on 33; after the first match only the session map's modes (session 28: Team
+  only). The selftest checks "Join plays the row" for every row.
+- **Recent rooms**, persisted by the loader in `files/cnr_recent_rooms` (the loader already sees the room mode at
+  `LobbyManager::CreateRoom` and the map at `LoadNavMeshScenes`; no IPC, and the server never learns a bot match's map):
+  newest first, max 8, listed first only while they are still rows.
+- **Words** (gate thread, tick 0): `LobbyRoomWindow::Update` 0x44036F4 / 0x4403724 (`bl get_insideLobby` -> `mov
+  w0,#1`: Create and Join shown), 0x4403740 (-> `mov w0,#0`: no `_LobbyMatch` Disconnect), 0x440384C (`b.ne` -> nop:
+  refresh in every state); the create-room redirects 0x43F6E9C `D102C3FF` -> `1400059A` (Create = Match) and 0x3FAB58C
+  `54000101` -> `14000008` (HnS Match via MatchingJoinRoom). The list source is the window's own `m_Test_A` flag
+  (+0x144, set by the fill handler), not the design's two code words 0x4404478/0x440447C (checker K2.1).
+- **Fill** (`LobbyRoomWindow::OnEnable` 0x4402BA0, new `browser.c`): on every OnEnable sets `m_Test_A`, clears
+  `mRoomList`, adds each row with the game's dev factory `CreateRoom_Test(11, 12, "", mode, "<map id>", 1)` through
+  `il2cpp_runtime_invoke` (the il2cpp API through a dlopen handle, the device-proven embDBG2 method); row names "1".."N"
+  from the factory's counter (the name field is never overwritten); direct construction (`RoomInfo(name, Hashtable)` +
+  raw stores + `Dictionary.Add`) if the factory throws. Map name format settled: the 1-based system map id as decimal
+  text (`SetRoomInfoUI` parses it for `GetSystemMapName` / `GetSystemMapInfoStruct(n)` = list[n-1]).
+- **Join** (`LobbyRoomCtrl::JoinRoomAndStart` 0x3FADC80): for a current row (name and RoomInfo* match the last fill)
+  sets the pending map, writes the mode, `IsClickQuickStart` and `IsMatch` on the LobbyMatchCtrl singleton (MethodInfo
+  .got 0x73007C0; get_Instance invoked if still null), calls `LobbyRoomCtrl::Exit` and `MatchingJoinRoom(mode, false)`
+  through the il2cpp API (ms_h_join picks the map; the short matching screen; the L2 AI branch) and returns
+  `cnr_ret_stub`; anything else runs the stock method. Create opens the stock create-room window, whose Match / Create
+  / HnS Match all reach the same `MatchingJoinRoom` bot path.
+- **Switch:** `files/cnr_no_rooms` (read once at start) turns the six words and both hooks off. Two diagnostic traces
+  for the device run (cnr_diag only): `GetAllSortedRoomList` 0x4404208, `LobbyCreateRoomCtrl::Enter` 0x3FA9EC4. The
+  trace table now expects 12 functional (2 hide-and-seek, 2 room list) + 43 diagnostic = 55 entries.
+- **Corrections to the design:** the LobbyMatchCtrl get_Instance slot is 0x73007C0 (loaded at 0x43FE9E8 / 0x315E588),
+  not the one called at 0x43FEA50 (slot 0x7341130, another singleton); the join also sets `IsMatch` and
+  `IsClickQuickStart` (as `LobbyMatchCtrl::Enter` and `MatchingGame` do), otherwise the waiting window's 15 s
+  Disconnect + popup branch is armed; `RealseWidget` is 0x44023E4 (not used: `Dictionary.Clear`); rows cannot carry
+  names like "Bots" without overwriting the name field, so they are numbered.
+- Tests: 1098 in total (+4 `ServerBrowserLoaderTests`: the word table, the browser modes, the hook rows and wiring, and
+  a real-game check of every patched or hooked word against the player's libil2cpp.so); with the real-game variables
+  1097 pass and 1 is skipped, without them 1073 pass and 25 are skipped. build-boot.sh: all host self-tests pass (new:
+  `browser_hosttest` on fake il2cpp objects and a fake il2cpp API; extended: `mapsel_selftest` with the rows, the
+  invariant, recent rooms, the name parser and the words; `diag_selftest` with TF_ROOM and `cnr_no_rooms`).
+  libcnrboot.so sha256 b0d893d3…; libcnrsrv.so unchanged (no server code changed).
+- What the next device log should show (expected; to be confirmed on a device): at start `switches: ... room list on`,
+  `browser: room list on: ...`, six `gate: LobbyRoomWindow::Update ... / LobbyCreateRoomWindow::OnCreateRoomBtnClick
+  ... / LobbyMatchCtrl::RandomMatchRoom ...` lines and `trace: hooked LobbyRoomWindow::OnEnable` / `...
+  JoinRoomAndStart` (12 functional hooks in a quiet log). Classic lobby -> "back to room list": `browser: rows=14
+  session=0 lock=on recent=0 via=CreateRoom_Test [...]` (8 rows on 33 without the nav marker), rows with map names,
+  Create and Join visible. Join a Team row on 3: `mapsel: mode=2 ... pick=3 src=pending`, `browser: join row=2 mode=2
+  map=3 pick=3 src=pending`, the matching screen, the battle with bots, no room list over it; back in the list:
+  `rows=1 session=3`; after a restart the last room first (`recent=1`). Create: the create-room window; its Create
+  behaves as Match (no "not connected"); its HnS Match starts a mode-7 bot room. If the factory's reflection is
+  stripped: `CreateRoom_Test threw ... building the rest directly` and `via=direct`.

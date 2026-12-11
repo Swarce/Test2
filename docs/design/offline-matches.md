@@ -415,5 +415,12 @@ assets. The patcher now generates them for every system map (design: [navmesh.md
   after an app restart: AIMapId keeps the last pick), `cnr_mapsel_multi`, `cnr_mapsel_force`.
 
 All of it is expected; to be confirmed on a device (test order in [navmesh.md](navmesh.md)). Not yet covered:
-create-room "Create" and create-room hide-and-seek (the A4b redirects), bot-less Peace/Parkour on their own maps, and
-mode-specific objectives (Stronghold falls back to map 33 with a warning).
+bot-less Peace/Parkour on their own maps, and mode-specific objectives (Stronghold falls back to map 33 with a
+warning).
+
+**Room list (embROOM1).** The classic lobby's room list (`LobbyRoomWindow`) is filled with local bot rooms, one per
+(mode, map) the picker above would really play (`ms_browser_rows` in mapsel_pure.h, recent rooms first); Join sets the
+row's map as the pending selection and runs `MatchingJoinRoom` (the Match button's chain), Create opens the create-room
+window, whose Create now equals Match and whose hide-and-seek Match goes through `MatchingJoinRoom` (the A4b
+redirects). Details, words and the device checklist: [server-browser.md](server-browser.md). Expected; to be confirmed
+on a device.

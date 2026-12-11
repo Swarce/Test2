@@ -11,6 +11,7 @@
 #define CNR_MAPSEL_PURE_H
 #include <stdint.h>
 #include <string.h>
+#include "stub.h"   // cnr_word_patch_t (the room-list words)
 
 #define MS_MAX_MAP 64              // SystemMapMaxIndex: system maps are 1..64
 #define MS_STOCK_MAP 33            // the device-proven map; the game's own AIMapId[0]
@@ -343,6 +344,169 @@ static inline char *ms_maps_line_base_apk(char *line) {
     if ((size_t)(dir_end - dir) <= pl || strncmp(dir, MS_PKG, pl) != 0 || dir[pl] != '-') return 0;
     return p;
 }
+
+// ---- server browser: the classic lobby's room list (embROOM1; docs/design/server-browser.md) --------------------------
+// The room list (LobbyRoomWindow) shows one local bot room per (mode, map) the picker would really play. A row is the
+// pair the player sees; Join sets it as the pending selection and calls the stock MatchingJoinRoom, whose handler runs
+// ms_pick. So a row is listed only if ms_pick with pending = that map returns that map deterministically (src pending,
+// session, force, fallback or keep; never a random pool pick) and does not take the bot-less path. On top, the checker's
+// pool rule (K2.4): a pool mode is listed only on a map of its own pool; a mode without a pool map (FFA, ArmRace and the
+// KEEP modes) only on the stock map 33 (the map whose description offers them all). Under the session lock this leaves,
+// after the first match, only the modes whose pool holds the session map (or every pool-less mode when it is 33).
+// v1 modes (user decision 2026-12-10): Team, FFA, ArmRace, Ghost, PartyWars, plus Hide and Seek, Peace and Parkour,
+// which start but whose bots may be idle or missing. Stronghold stays out (bots without an objective, a mode-2 room).
+// When a mode gains a pool (hide and seek W3: map 32), its rows follow from the same rule without a change here.
+static const int MS_BROWSER_MODES[] = { 2, 3, 14, 5, 20, 7, 4, 10 };
+#define MS_BROWSER_NMODES ((int)(sizeof(MS_BROWSER_MODES) / sizeof(MS_BROWSER_MODES[0])))
+#define MS_BROWSER_MAX_ROWS 48     // 8 modes x at most 6 maps today; the window pages 8 rows per page
+#define MS_RECENT_MAX 8
+static inline int ms_browser_mode(int mode) {
+    for (int i = 0; i < MS_BROWSER_NMODES; i++) if (MS_BROWSER_MODES[i] == mode) return 1;
+    return 0;
+}
+typedef struct { int mode, map; } ms_room_t;
+typedef struct { ms_room_t r[MS_RECENT_MAX]; int n; } ms_recent_t;   // newest first, no duplicates
+typedef struct { int mode, map, src, recent; } ms_row_t;
+
+// 1 when (mode, map) may be listed under the pool rule above.
+static inline int ms_row_pool_ok(int mode, int map, uint64_t ready) {
+    const ms_mode_t *md = ms_mode(mode);
+    uint64_t cand = md && md->policy == MS_POOL ? md->pool & ready : 0;
+    return cand ? ms_has(cand, map) : map == MS_STOCK_MAP;
+}
+// The row ms_pick gives for (mode, pending = map), or 0 when that pick is random, bot-less or outside the pool rule.
+static inline int ms_row_for(const ms_in_t *base, int mode, int map, ms_row_t *row) {
+    ms_in_t in = *base;
+    in.mode = mode; in.pending = map; in.rnd = 0;
+    ms_out_t o = ms_pick(&in);
+    if (o.src == MS_SRC_POOL || o.botless || o.map < 1 || o.map > MS_MAX_MAP) return 0;
+    if (!ms_row_pool_ok(mode, o.map, in.ready)) return 0;
+    row->mode = mode; row->map = o.map; row->src = o.src; row->recent = 0;
+    return 1;
+}
+static inline int ms_rows_find(const ms_row_t *rows, int n, int mode, int map) {
+    for (int i = 0; i < n; i++) if (rows[i].mode == mode && rows[i].map == map) return i;
+    return -1;
+}
+// The rows for the window, in display order: the recent rooms that are still rows (newest first, marked recent), then
+// every other row in MS_BROWSER_MODES order, maps ascending. `base` carries ready / loadable / session_map /
+// session_lock / force exactly as ms_h_join would see them (mode, pending and rnd are ignored). Returns the count.
+static inline int ms_browser_rows(const ms_in_t *base, const ms_recent_t *recent, ms_row_t *out, int max) {
+    ms_row_t all[MS_BROWSER_MAX_ROWS];
+    int n = 0;
+    for (int i = 0; i < MS_BROWSER_NMODES; i++) {
+        int mode = MS_BROWSER_MODES[i];
+        const ms_mode_t *md = ms_mode(mode);
+        uint64_t cand = md && md->policy == MS_POOL ? md->pool & base->ready : 0;
+        uint64_t tries = cand ? cand : MS_BIT(MS_STOCK_MAP);
+        for (int m = 1; m <= MS_MAX_MAP && n < MS_BROWSER_MAX_ROWS; m++) {
+            ms_row_t r;
+            if (!ms_has(tries, m) || !ms_row_for(base, mode, m, &r)) continue;
+            if (ms_rows_find(all, n, r.mode, r.map) < 0) all[n++] = r;
+        }
+    }
+    int k = 0;
+    uint8_t used[MS_BROWSER_MAX_ROWS] = { 0 };
+    for (int i = 0; recent && i < recent->n && k < max; i++) {
+        int j = ms_rows_find(all, n, recent->r[i].mode, recent->r[i].map);
+        if (j < 0 || used[j]) continue;
+        used[j] = 1; out[k] = all[j]; out[k].recent = 1; k++;
+    }
+    for (int j = 0; j < n && k < max; j++) if (!used[j]) out[k++] = all[j];
+    return k;
+}
+
+// Recent rooms: (mode, map) of the rooms the player played, newest first, at most MS_RECENT_MAX, kept by the loader in
+// files/cnr_recent_rooms (written at LobbyManager::CreateRoom, read when the room list opens). Text, one room per
+// line: "<mode> <map>\n". The reader is lenient: a malformed line, an unknown mode, a map outside 1..64 or a duplicate is
+// skipped, lines past the first MS_RECENT_MAX valid ones are ignored, and a last line without its newline (a write cut
+// short) is ignored too. Only browser modes are kept: nothing else can become a row.
+static inline void ms_recent_push(ms_recent_t *rc, int mode, int map) {
+    if (!ms_browser_mode(mode) || map < 1 || map > MS_MAX_MAP) return;
+    int at = rc->n;
+    for (int i = 0; i < rc->n; i++) if (rc->r[i].mode == mode && rc->r[i].map == map) { at = i; break; }
+    if (at == rc->n && rc->n < MS_RECENT_MAX) rc->n++;
+    if (at >= rc->n) at = rc->n - 1;   // full: the oldest falls off
+    for (int i = at; i > 0; i--) rc->r[i] = rc->r[i - 1];
+    rc->r[0].mode = mode; rc->r[0].map = map;
+}
+static inline void ms_recent_parse(const char *txt, int len, ms_recent_t *rc) {
+    memset(rc, 0, sizeof *rc);
+    const char *p = txt, *end = txt + (len > 0 ? len : 0);
+    while (p < end && rc->n < MS_RECENT_MAX) {
+        const char *eol = p;
+        while (eol < end && *eol != '\n') eol++;
+        int v[2] = { -1, -1 }, k = 0, bad = 0;
+        for (const char *q = p; q < eol && !bad; q++) {
+            char c = *q;
+            if (ms_isdigit(c)) {
+                if (k >= 2) { bad = 1; break; }
+                v[k] = (v[k] < 0 ? 0 : v[k] * 10) + (c - '0');
+                if (v[k] > 999) bad = 1;
+            } else if (c == ' ' || c == '\r') {
+                if (k < 2 && v[k] >= 0) k++;
+            } else bad = 1;
+        }
+        if (eol == end) bad = 1;   // no newline: cut short
+        if (!bad && k < 2 && v[k] >= 0) k++;
+        if (!bad && k == 2 && v[0] >= 0 && v[1] >= 0 && ms_browser_mode(v[0]) && v[1] >= 1 && v[1] <= MS_MAX_MAP) {
+            int dup = 0;
+            for (int i = 0; i < rc->n; i++) if (rc->r[i].mode == v[0] && rc->r[i].map == v[1]) dup = 1;
+            if (!dup) { rc->r[rc->n].mode = v[0]; rc->r[rc->n].map = v[1]; rc->n++; }
+        }
+        p = eol < end ? eol + 1 : end;
+    }
+}
+// Writes the list (newest first); returns the length, or -1 if cap is too small.
+static inline int ms_recent_format(const ms_recent_t *rc, char *buf, int cap) {
+    int n = 0;
+    for (int i = 0; i < rc->n; i++) {
+        char line[16]; int k = 0, a = rc->r[i].mode, b = rc->r[i].map;
+        if (a >= 10) line[k++] = (char)('0' + a / 10 % 10);
+        line[k++] = (char)('0' + a % 10); line[k++] = ' ';
+        if (b >= 10) line[k++] = (char)('0' + b / 10 % 10);
+        line[k++] = (char)('0' + b % 10); line[k++] = '\n';
+        if (n + k >= cap) return -1;
+        memcpy(buf + n, line, (size_t)k); n += k;
+    }
+    if (n < cap) buf[n] = 0;
+    return n;
+}
+
+// A decimal number of 1..max written in UTF-16 (an Il2CppString's chars), or 0: the room names of our rows ("1".."N",
+// CreateRoom_Test's counter) and LobbyManager::CreateRoom's mapName (AIMapId as text). No sign, no spaces, no leading 0.
+static inline int ms_utf16_uint(const uint16_t *s, int len, int max) {
+    if (len <= 0 || len > 4 || s[0] == '0') return 0;
+    int v = 0;
+    for (int i = 0; i < len; i++) { if (s[i] < '0' || s[i] > '9') return 0; v = v * 10 + (s[i] - '0'); }
+    return v <= max ? v : 0;
+}
+
+// The room list's code words (LobbyRoomWindow, all clear at rest: disk word = memory word, dg6 + chk/w.py) and the two
+// create-room redirects. Applied by boot.c's gate thread at tick 0 unless files/cnr_no_rooms. The list source needs no
+// code word: the browser handler sets the window's own test flag m_Test_A (+0x144), which GetAllSortedRoomList reads at
+// 0x44044A0 to take mRoomList.Values (+0x148) instead of PhotonNetwork.GetRoomList() (checker K2.1).
+#define MS_ROOM_CREATE_CLICK_RVA 0x43F6E9CULL   // LobbyCreateRoomWindow::OnCreateRoomBtnClick (first word)
+#define MS_ROOM_PRESS_MATCH_RVA  0x43F8504ULL   // LobbyCreateRoomWindow::PressMathingButton (same `this` type)
+#define MS_ROOM_RANDOM_HNS_RVA   0x3FAB58CULL   // LobbyMatchCtrl::RandomMatchRoom: b.ne after `cmp w20,#7`
+#define MS_ROOM_RANDOM_JOIN_RVA  0x3FAB5ACULL   //   the non-HnS tail: MatchingJoinRoom(mode, flag) at 0x3FAB5C4
+static const cnr_word_patch_t MS_ROOM_WORD_PATCHES[] = {
+    { "LobbyRoomWindow::Update: Create button always shown (bl get_insideLobby -> mov w0,#1)",
+      0x44036F4ULL, 0x97ABB04Au, 0x52800020u },
+    { "LobbyRoomWindow::Update: Join button always shown (bl get_insideLobby -> mov w0,#1)",
+      0x4403724ULL, 0x97ABB03Eu, 0x52800020u },
+    { "LobbyRoomWindow::Update: skip the _LobbyMatch Disconnect + hide block (bl get_insideLobby -> mov w0,#0)",
+      0x4403740ULL, 0x97ABB037u, 0x52800000u },
+    { "LobbyRoomWindow::Update: refresh the list in every connection state (b.ne connState!=2 -> nop)",
+      0x440384CULL, 0x540000C1u, 0xD503201Fu },
+    { "LobbyCreateRoomWindow::OnCreateRoomBtnClick: Create = Match (b PressMathingButton)",
+      MS_ROOM_CREATE_CLICK_RVA, 0xD102C3FFu, 0x1400059Au },
+    { "LobbyMatchCtrl::RandomMatchRoom: create-room HnS Match via MatchingJoinRoom (b.ne -> b)",
+      MS_ROOM_RANDOM_HNS_RVA, 0x54000101u, 0x14000008u },
+};
+#define MS_N_ROOM_WORD_PATCHES ((int)(sizeof(MS_ROOM_WORD_PATCHES) / sizeof(MS_ROOM_WORD_PATCHES[0])))
+// 1 when the gate thread installs the room-list words; the two TF_ROOM hooks follow the same switch (cnr_trace_wanted).
+static inline int ms_rooms_wanted(int no_rooms) { return !no_rooms; }
 
 // Pending create-room selection: mCurCustomIndex + 1 (the game's own MapSelectName), valid for a short time only.
 #define MS_PENDING_TTL_MS 15000

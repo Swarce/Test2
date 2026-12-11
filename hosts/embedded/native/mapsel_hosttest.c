@@ -166,6 +166,7 @@ int main(void) {
     reset(); g_ms_marker_state = 0; join(2);
     CHECK(g_ms_marker_state == 2 && AIM(33, 33), "no base.apk");
     CHECK(ms_h_createroom(0, 12, 0, 0, 3) == 0, "CreateRoom handler only logs");
+    (void)safe_write8;   // used by browser.c (browser_hosttest)
     munmap(img, 0x7400000);
     if (g_bad) { printf("mapsel host test FAILED\n"); return 1; }
     printf("mapsel host test passed (H, P, G, G2 handlers on fake il2cpp objects)\n");

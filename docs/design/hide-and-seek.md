@@ -115,3 +115,12 @@ seek phase (`phase 3->4` right after `2->3`).
   on changes; the handler filters on its own last value and the static.
 - `SendHideNSeekModeAllocRoleRPC` is static `(PhotonPlayer, bool)`: x0 is the target (not `this`), so a log-only entry
   trace can read target and role; the W1 role hook still needs lr and sp (K3.1).
+
+## Entry points from the room list (embROOM1)
+
+The room list lists a Hide and Seek row (user decision: rows also for modes whose bots do not play yet) on map 33 (or
+the session map rules of [server-browser.md](server-browser.md)); Join writes mode 7 to `mSearchGameModeTag` and runs
+`MatchingJoinRoom(7)`, so the round is the W0 round above. The create-room window's hide-and-seek Match now goes
+through `MatchingJoinRoom` as well (0x3FAB58C `b.ne` -> `b`, the bot path), instead of the online-only
+`MatchingRandomRoom`. When W3 adds the mode-7 pool (map 32), the row follows the pool and the picker's session rule
+without a room-list change. Expected; to be confirmed on a device.

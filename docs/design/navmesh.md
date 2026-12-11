@@ -240,9 +240,11 @@ The CLI refuses an output folder inside a git work tree unless it is under a (gi
 - Unity's acceptance of a bundle written this way (uncompressed, raw-copied type entries): device test 2.
 - Liquid floors unwalkable and the Fence_2 box fallback (gen-core decisions) need a device look.
 - Off-mesh links (steps, drops, ladders) and a spawn filter for births off the mesh: later.
-- Loader: the create-room "Create" button and create-room hide-and-seek still do not reach MatchingJoinRoom (the
-  0x43F6E9C / 0x3FAB58C redirects of DESIGN_modes_maps A4b are not installed); bot-less Peace/Parkour on their own
-  maps is not offered by the picker (the guard alone supports it); FFA bots stay passive until the FFA fix.
+- Loader: the create-room "Create" button and create-room hide-and-seek now reach MatchingJoinRoom (the 0x43F6E9C /
+  0x3FAB58C redirects of DESIGN_modes_maps A4b, installed with the room list in embROOM1: [server-browser.md](server-browser.md);
+  expected; to be confirmed on a device); the create-room window itself is reachable through the room list's Create
+  button. Bot-less Peace/Parkour on their own maps is not offered by the picker (the guard alone supports it); FFA bots
+  stay passive until the FFA fix.
 - The `mCurCustomIndex + 1` = map id rule for the create-room selection is read from code, not seen on a device.
 - The session lock keeps the first AI map (session-safe: bots reach each other in every mode) for every later mode of
   the app session, also a mode the map does not offer in its description (e.g. Ghost or FFA after a KillingComp match

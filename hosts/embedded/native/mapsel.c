@@ -14,7 +14,8 @@
 //   G   NetworkLogic::LoadNavMeshScenes 0x330A77C (enc): a system map without nav assets takes the bot-less path (the
 //       hook resumes at a `ret`), and so does
 //   G2  NetworkLogic::InitAllAIPlayer 0x330B204 (enc) for the rest of that battle (NewRoundInitPlayer tail-calls it).
-//   +   LobbyManager::CreateRoom 0x315E608: logs the room's mode argument (w4) next to the choice.
+//   +   LobbyManager::CreateRoom 0x315E608: logs the room's mode argument (w4) next to the choice, and keeps it for the
+//       recent-rooms list of the room list (browser.c): G records (mode, map) when the battle loads its nav map.
 //
 // Which maps are nav-ready is read from the installed base.apk: cnr-patch writes assets/cnr/nav_ready.txt with the
 // nav bundle (format in mapsel_pure.h). Without a valid marker (APK patched with --no-nav, an older patch, or a
@@ -27,7 +28,8 @@
 //                        static that keeps the last pick, so full stock behaviour ({33, 1}) needs an app restart;
 //   cnr_mapsel_multi     no session lock: a new map may be picked for every match (device test iii);
 //   cnr_mapsel_force     text file with a map id: use it for every pool mode if its nav assets exist (device tests).
-// Nothing here calls managed code; every game read goes through safe_read and every write through safe_write32.
+// Nothing here calls managed code; every game read goes through safe_read and every write through safe_write32 / 8.
+// The recent-rooms file (files/cnr_recent_rooms, format in mapsel_pure.h) is the only file this code writes.
 #include <time.h>
 #include "mapsel_apk.h"
 
@@ -36,10 +38,15 @@
 // loads (MatchingJoinRoom 0x3FABFFC: ldr x20,[slot]; ldr x0,[x20]); so does ms_got_var.
 #define MS_LOBBYMATCHCTRL_KLASS_RVA 0x72FA1F8ULL   // .got -> variable -> LobbyMatchCtrl klass (static AIMapId at static_fields+8)
 #define MS_CREATEROOM_INST_MI_RVA   0x7300818ULL   // .got -> variable -> MethodInfo of the Singleton get_Instance PressMathingButton uses
-#define MS_FILES "/data/data/" MS_PKG "/files/"
+#define MS_LOBBYMATCH_INST_MI_RVA   0x73007C0ULL   // .got -> variable -> MethodInfo of Singleton<LobbyMatchCtrl>.get_Instance
+                                                   // (MatchingGame 0x43FE9E8 and OnConnectedToMaster 0x315E588 load it)
+#ifndef MS_FILES
+#define MS_FILES "/data/data/" MS_PKG "/files/"   // the host tests point it at a scratch dir
+#endif
 #define MS_MARKER_OFF   MS_FILES "cnr_no_mapsel"
 #define MS_MARKER_MULTI MS_FILES "cnr_mapsel_multi"
 #define MS_FORCE_FILE   MS_FILES "cnr_mapsel_force"
+#define MS_RECENT_FILE  MS_FILES "cnr_recent_rooms"
 
 static uint64_t g_ms_ready = MS_STOCK_READY;          // pickable maps
 static uint64_t g_ms_loadable = MS_STOCK_LOADABLE;    // maps whose nav assets exist (guard)
@@ -51,6 +58,11 @@ static int g_ms_off_seen;                             // cnr_no_mapsel already l
 static int g_ms_pending;                              // create-room selection
 static int64_t g_ms_pending_ms;
 static uint32_t g_ms_rng;
+static int g_ms_last_pick, g_ms_last_src = -1;        // the last H pick (the room list's join line reads it)
+static int g_ms_room_mode = -1;                       // mode of the last LobbyManager::CreateRoom (recent rooms)
+static int64_t g_ms_room_ms;
+static ms_recent_t g_ms_recent;                       // recent rooms, newest first (main thread only)
+static int g_ms_recent_loaded;
 
 extern char cnr_ret_stub[];
 #if defined(__aarch64__)
@@ -74,6 +86,11 @@ static int safe_write32(uintptr_t addr, int32_t v) {
     if (addr < 0x10000) return -1;
     struct iovec local = { &v, 4 }, remote = { (void *)addr, 4 };
     return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == 4 ? 0 : -1;
+}
+static int safe_write8(uintptr_t addr, uint8_t v) {
+    if (addr < 0x10000) return -1;
+    struct iovec local = { &v, 1 }, remote = { (void *)addr, 1 };
+    return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == 1 ? 0 : -1;
 }
 static int safe_ptr(uintptr_t addr, uintptr_t *out) { *out = 0; return safe_read(addr, out, 8) || *out < 0x10000 ? -1 : 0; }
 
@@ -151,9 +168,57 @@ static uintptr_t ms_lobbymatchctrl_klass(void) {
     return k;
 }
 
+// The create-room / room-list selection for the next H (valid MS_PENDING_TTL_MS).
+static void ms_set_pending(int map) {
+    g_ms_pending_ms = ms_now_ms();
+    __atomic_store_n(&g_ms_pending, map, __ATOMIC_RELEASE);
+}
+// The instance a Singleton<T>.get_Instance MethodInfo (.got slot) would return, read from memory along get_Instance's own
+// path (0x50487C0: mi+0x20 declaring class -> +0xC0 rgctx -> [2] -> class with the instance at statics+0), or 0 while
+// any step is unresolved, uninitialised or null. No managed call.
+static uintptr_t ms_singleton(uint64_t mi_got_rva) {
+    uintptr_t mi = 0, g = 0, rg = 0, k = 0, st = 0, inst = 0;
+    uint8_t flags = 0; uint32_t cctor = 0;
+    if (!(mi = ms_got_var(mi_got_rva)) || safe_ptr(mi + 0x20, &g) || safe_ptr(g + 0xC0, &rg) || safe_ptr(rg + 0x10, &k) ||
+        safe_read(k + 0x135, &flags, 1) || !(flags & 1) || safe_read(k + 0xE0, &cctor, 4) || !cctor ||
+        safe_ptr(k + 0xB8, &st) || safe_ptr(st, &inst))
+        return 0;
+    return inst;
+}
+
+// Recent rooms (format and rules in mapsel_pure.h): read once, on first use; written atomically (temp file + rename).
+static void ms_recent_load(void) {
+    if (g_ms_recent_loaded) return;
+    g_ms_recent_loaded = 1;
+    char buf[512];
+    int fd = open(MS_RECENT_FILE, O_RDONLY | O_CLOEXEC), n = 0;
+    if (fd >= 0) { ssize_t r = read(fd, buf, sizeof buf); n = r > 0 ? (int)r : 0; close(fd); }
+    ms_recent_parse(buf, n, &g_ms_recent);
+}
+static void ms_recent_save(void) {
+    char buf[256];
+    int n = ms_recent_format(&g_ms_recent, buf, sizeof buf);
+    if (n < 0) return;
+    int fd = open(MS_RECENT_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) { LOGW("mapsel: recent rooms not saved (open errno=%d)", errno); return; }
+    int ok = write(fd, buf, (size_t)n) == n;
+    ok = close(fd) == 0 && ok;
+    if (!ok || rename(MS_RECENT_FILE ".tmp", MS_RECENT_FILE) != 0) { LOGW("mapsel: recent rooms not saved (errno=%d)", errno); unlink(MS_RECENT_FILE ".tmp"); }
+}
+// G calls this with the map it loads: the mode of the CreateRoom just before (at most 2 min old) and that map become the
+// newest recent room.
+static void ms_recent_battle(int map) {
+    int mode = __atomic_exchange_n(&g_ms_room_mode, -1, __ATOMIC_RELAXED);
+    if (mode < 0 || ms_now_ms() - g_ms_room_ms > 120000 || !ms_browser_mode(mode) || map < 1 || map > MS_MAX_MAP) return;
+    ms_recent_load();
+    ms_recent_push(&g_ms_recent, mode, map);
+    ms_recent_save();
+}
+
 // H: MatchingJoinRoom(LobbyMatchCtrl* x0, GameMode w1, bool w2, MethodInfo* x3).
 static uintptr_t ms_h_join(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
     (void)a2; (void)a3; (void)a4;
+    g_ms_last_pick = 0; g_ms_last_src = -1;
     if (access(MS_MARKER_OFF, F_OK) == 0) {
         __atomic_store_n(&g_ms_botless_next, 0, __ATOMIC_RELAXED);
         if (!__atomic_exchange_n(&g_ms_off_seen, 1, __ATOMIC_RELAXED))
@@ -182,6 +247,7 @@ static uintptr_t ms_h_join(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a
         .session_lock = access(MS_MARKER_MULTI, F_OK) != 0, .force = ms_read_force(), .rnd = ms_rand(),
     };
     ms_out_t o = ms_pick(&in);
+    g_ms_last_pick = o.map; g_ms_last_src = o.src;
     __atomic_store_n(&g_ms_botless_next, o.botless, __ATOMIC_RELAXED);   // every Match decides afresh
     const ms_mode_t *md = ms_mode(mode);
     char ps[200];
@@ -215,19 +281,15 @@ static uintptr_t ms_h_join(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a
 static uintptr_t ms_h_press(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4;
     if (access(MS_MARKER_OFF, F_OK) == 0) return 0;
-    uintptr_t mi = 0, g = 0, rg = 0, k = 0, st = 0, inst = 0;
-    uint8_t flags = 0; uint32_t cctor = 0; int32_t index = -1;
-    if (!(mi = ms_got_var(MS_CREATEROOM_INST_MI_RVA)) || safe_ptr(mi + 0x20, &g) ||
-        safe_ptr(g + 0xC0, &rg) || safe_ptr(rg + 0x10, &k) || safe_read(k + 0x135, &flags, 1) || !(flags & 1) ||
-        safe_read(k + 0xE0, &cctor, 4) || !cctor || safe_ptr(k + 0xB8, &st) || safe_ptr(st, &inst) ||
-        safe_read(inst + 0x28, &index, 4)) {
+    uintptr_t inst = ms_singleton(MS_CREATEROOM_INST_MI_RVA);
+    int32_t index = -1;
+    if (!inst || safe_read(inst + 0x28, &index, 4)) {
         LOGW("mapsel: create-room selection not readable; the next Match uses the pool");
         return 0;
     }
     int map = index + 1;
     if (map < 1 || map > MS_MAX_MAP) { LOGI("mapsel: create-room selection index=%d is not a system map; ignored", index); return 0; }
-    g_ms_pending_ms = ms_now_ms();
-    __atomic_store_n(&g_ms_pending, map, __ATOMIC_RELEASE);
+    ms_set_pending(map);
     LOGI("mapsel: create-room selection index=%d -> pending map %d", index, map);
     return 0;
 }
@@ -238,6 +300,7 @@ static uintptr_t ms_h_navload(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_
     if (access(MS_MARKER_OFF, F_OK) == 0) return 0;
     int map = (int)(uint32_t)a1;
     uint64_t loadable = __atomic_load_n(&g_ms_loadable, __ATOMIC_RELAXED);
+    ms_recent_battle(map);   // the room list's recent rooms: this battle's mode and map
     if (__atomic_exchange_n(&g_ms_botless_next, 0, __ATOMIC_RELAXED)) {
         __atomic_store_n(&g_ms_botless, 1, __ATOMIC_RELAXED);
         LOGW("mapsel: LoadNavMeshScenes map=%d -> bot-less battle: this session's map is not safe for the mode and a second "
@@ -272,6 +335,8 @@ static uintptr_t ms_h_initai(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t
 static uintptr_t ms_h_createroom(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
     (void)a0; (void)a2; (void)a3;
     LOGI("mapsel: CreateRoom w1=%d mode(w4)=%d", (int)(uint32_t)a1, (int)(uint32_t)a4);
+    g_ms_room_ms = ms_now_ms();
+    __atomic_store_n(&g_ms_room_mode, (int)(uint32_t)a4, __ATOMIC_RELAXED);
     return 0;
 }
 

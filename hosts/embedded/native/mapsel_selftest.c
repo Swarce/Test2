@@ -382,6 +382,181 @@ static void test_apk(const char *dir) {
     CHECK(ms_apk_read_marker(path, &m, &detail) == MS_APK_OPEN, "missing file");
 }
 
+// ---- the room list (embROOM1): rows, recent rooms, the row-name parser, the code words ------------------------------
+static ms_in_t browser_in(uint64_t ready, int session, int lock, int force) {
+    ms_in_t in;
+    memset(&in, 0, sizeof in);
+    in.ready = ready; in.loadable = ready | MS_STOCK_LOADABLE; in.session_map = session; in.session_lock = lock; in.force = force;
+    return in;
+}
+static int has_row(const ms_row_t *r, int n, int mode, int map) { return ms_rows_find(r, n, mode, map) >= 0; }
+// Invariant: Join on any row plays exactly that row (the picker, with pending = row map, gives the row's map whatever the
+// random value, and no bot-less path). Also: every row is a browser mode on a ready-or-stock map, no row twice.
+static void check_rows_invariant(const ms_in_t *base, const ms_row_t *r, int n, const char *what) {
+    for (int i = 0; i < n; i++) {
+        CHECK(ms_browser_mode(r[i].mode), "%s: row %d mode %d is not a browser mode", what, i, r[i].mode);
+        CHECK(ms_has(base->ready | MS_BIT(MS_STOCK_MAP), r[i].map), "%s: row %d map %d not nav-ready", what, i, r[i].map);
+        CHECK(ms_rows_find(r, i, r[i].mode, r[i].map) < 0, "%s: row %d (%d@%d) twice", what, i, r[i].mode, r[i].map);
+        for (uint32_t rnd = 0; rnd < 7; rnd++) {
+            ms_in_t in = *base;
+            in.mode = r[i].mode; in.pending = r[i].map; in.rnd = rnd * 2654435761u;
+            ms_out_t o = ms_pick(&in);
+            CHECK(o.map == r[i].map && !o.botless && o.src == r[i].src, "%s: row %d@%d plays %d (src %s, botless %d)", what,
+                  r[i].mode, r[i].map, o.map, MS_SRC_NAME[o.src], o.botless);
+        }
+        // pool rule (checker K2.4): a pool mode only on its pool, a pool-less mode only on 33
+        const ms_mode_t *md = ms_mode(r[i].mode);
+        uint64_t cand = md && md->policy == MS_POOL ? md->pool & base->ready : 0;
+        CHECK(cand ? ms_has(cand, r[i].map) : r[i].map == MS_STOCK_MAP, "%s: row %d@%d breaks the pool rule", what, r[i].mode, r[i].map);
+    }
+}
+
+static void test_browser_rows(void) {
+    ms_row_t r[MS_BROWSER_MAX_ROWS];
+    // every browser mode is listed in a fresh session (user decision: also HnS, Peace, Parkour); Stronghold never
+    CHECK(MS_BROWSER_NMODES == 8 && ms_browser_mode(7) && ms_browser_mode(4) && ms_browser_mode(10) && !ms_browser_mode(1) &&
+          !ms_browser_mode(0) && !ms_browser_mode(11), "browser modes");
+
+    // stock (no marker): every mode on 33, pool modes src=pending/fallback, KEEP modes src=keep
+    ms_in_t st = browser_in(MS_STOCK_READY, 0, 1, 0);
+    int n = ms_browser_rows(&st, 0, r, MS_BROWSER_MAX_ROWS);
+    CHECK(n == 8, "stock: %d rows", n);
+    for (int i = 0; i < n; i++) CHECK(r[i].map == 33 && !r[i].recent, "stock row %d: %d@%d", i, r[i].mode, r[i].map);
+    CHECK(r[0].mode == 2 && r[0].src == MS_SRC_PENDING && r[1].mode == 3 && r[1].src == MS_SRC_FALLBACK, "stock order / src");
+    check_rows_invariant(&st, r, n, "stock");
+
+    // fresh session with every map ready: the v1 rows
+    ms_in_t fresh = browser_in(ALL, 0, 1, 0);
+    n = ms_browser_rows(&fresh, 0, r, MS_BROWSER_MAX_ROWS);
+    CHECK(n == 14, "fresh: %d rows", n);
+    int team[] = { 1, 3, 5, 28, 33, 55 };
+    for (int i = 0; i < 6; i++) CHECK(has_row(r, n, 2, team[i]) && r[ms_rows_find(r, n, 2, team[i])].src == MS_SRC_PENDING, "Team@%d", team[i]);
+    CHECK(has_row(r, n, 3, 33) && r[ms_rows_find(r, n, 3, 33)].src == MS_SRC_FALLBACK, "FFA@33 fallback (pool-less, K2.4)");
+    CHECK(has_row(r, n, 14, 33) && r[ms_rows_find(r, n, 14, 33)].src == MS_SRC_FALLBACK, "ArmRace@33 fallback");
+    CHECK(has_row(r, n, 5, 33) && has_row(r, n, 20, 1) && has_row(r, n, 20, 59), "Ghost@33, PartyWars@{1,59}");
+    CHECK(!has_row(r, n, 20, 15), "PartyWars@15 is not session-safe: the picker would choose at random");
+    CHECK(has_row(r, n, 7, 33) && has_row(r, n, 4, 33) && has_row(r, n, 10, 33) &&
+          r[ms_rows_find(r, n, 7, 33)].src == MS_SRC_KEEP, "HnS / Peace / Parkour on 33 (keep)");
+    CHECK(!has_row(r, n, 1, 33), "no Stronghold row");
+    check_rows_invariant(&fresh, r, n, "fresh");
+
+    // a map that is not nav-ready is never listed
+    ms_in_t no3 = browser_in(ALL & ~MS_BIT(3) & ~MS_BIT(59), 0, 1, 0);
+    n = ms_browser_rows(&no3, 0, r, MS_BROWSER_MAX_ROWS);
+    for (int i = 0; i < n; i++) CHECK(r[i].map != 3 && r[i].map != 59, "map %d listed but not nav-ready", r[i].map);
+    CHECK(n == 12, "without 3 and 59: %d rows", n);
+    check_rows_invariant(&no3, r, n, "no3");
+
+    // after the first match (session lock): only modes whose pool holds the session map; pool-less modes only on 33
+    ms_in_t s28 = browser_in(ALL, 28, 1, 0);
+    n = ms_browser_rows(&s28, 0, r, MS_BROWSER_MAX_ROWS);
+    CHECK(n == 1 && r[0].mode == 2 && r[0].map == 28 && r[0].src == MS_SRC_SESSION, "session 28: %d rows", n);
+    check_rows_invariant(&s28, r, n, "s28");
+    ms_in_t s33 = browser_in(ALL, 33, 1, 0);
+    n = ms_browser_rows(&s33, 0, r, MS_BROWSER_MAX_ROWS);
+    CHECK(n == 7 && !has_row(r, n, 20, 33), "session 33: %d rows (Team, FFA, ArmRace, Ghost, HnS, Peace, Parkour)", n);
+    for (int i = 0; i < n; i++) CHECK(r[i].map == 33, "session 33: row on %d", r[i].map);
+    check_rows_invariant(&s33, r, n, "s33");
+    ms_in_t s1 = browser_in(ALL, 1, 1, 0);
+    n = ms_browser_rows(&s1, 0, r, MS_BROWSER_MAX_ROWS);
+    CHECK(n == 2 && has_row(r, n, 2, 1) && has_row(r, n, 20, 1), "session 1: Team and PartyWars (%d rows)", n);
+    check_rows_invariant(&s1, r, n, "s1");
+    ms_in_t s59 = browser_in(ALL, 59, 1, 0);
+    n = ms_browser_rows(&s59, 0, r, MS_BROWSER_MAX_ROWS);
+    CHECK(n == 1 && has_row(r, n, 20, 59), "session 59: PartyWars only (%d rows)", n);
+
+    // cnr_mapsel_multi: whole pools, whatever the session map
+    ms_in_t multi = browser_in(ALL, 28, 0, 0);
+    n = ms_browser_rows(&multi, 0, r, MS_BROWSER_MAX_ROWS);
+    CHECK(n == 15 && has_row(r, n, 20, 15) && r[ms_rows_find(r, n, 20, 15)].src == MS_SRC_PENDING, "multi: %d rows, 20@15", n);
+    check_rows_invariant(&multi, r, n, "multi");
+
+    // cnr_mapsel_force: pool modes play the forced map, so only those whose pool holds it are listed
+    ms_in_t f5 = browser_in(ALL, 0, 1, 5);
+    n = ms_browser_rows(&f5, 0, r, MS_BROWSER_MAX_ROWS);
+    CHECK(has_row(r, n, 2, 5) && !has_row(r, n, 2, 3) && !has_row(r, n, 5, 33) && !has_row(r, n, 3, 33) && has_row(r, n, 7, 33),
+          "force 5: Team@5 and the KEEP modes only (%d rows)", n);
+    check_rows_invariant(&f5, r, n, "force");
+
+    // max caps the output
+    CHECK(ms_browser_rows(&fresh, 0, r, 3) == 3, "max");
+
+    // recent rooms come first (newest first, marked), only if still rows, never twice
+    ms_recent_t rc = { .n = 0 };
+    ms_recent_push(&rc, 3, 28);    // not a row in a fresh session (FFA only on 33)
+    ms_recent_push(&rc, 2, 3);
+    ms_recent_push(&rc, 20, 59);
+    n = ms_browser_rows(&fresh, &rc, r, MS_BROWSER_MAX_ROWS);
+    CHECK(n == 14 && r[0].mode == 20 && r[0].map == 59 && r[0].recent && r[1].mode == 2 && r[1].map == 3 && r[1].recent &&
+          !r[2].recent, "recent first (%d rows; %d@%d %d@%d)", n, r[0].mode, r[0].map, r[1].mode, r[1].map);
+    CHECK(!has_row(r, n, 3, 28), "a recent room the picker would not play is not listed");
+    n = ms_browser_rows(&s28, &rc, r, MS_BROWSER_MAX_ROWS);
+    CHECK(n == 1 && !r[0].recent, "session 28: the recent rooms are filtered by the same rule");
+    printf("ok   browser rows: stock 8, fresh 14, session 28 -> 1, session 33 -> 7, multi 15, force, recent first; Join plays each row\n");
+}
+
+static void test_recent(void) {
+    ms_recent_t rc = { .n = 0 };
+    for (int i = 1; i <= 10; i++) ms_recent_push(&rc, 2, i);         // more than 8: the oldest fall off
+    CHECK(rc.n == MS_RECENT_MAX && rc.r[0].map == 10 && rc.r[7].map == 3, "push cap (%d, newest %d, oldest %d)", rc.n, rc.r[0].map, rc.r[7].map);
+    ms_recent_push(&rc, 2, 5);                                         // a repeat moves to the front, no duplicate
+    CHECK(rc.n == 8 && rc.r[0].map == 5 && rc.r[1].map == 10 && rc.r[5].map == 6 && rc.r[6].map == 4, "repeat to front");
+    ms_recent_push(&rc, 1, 33); ms_recent_push(&rc, 2, 0); ms_recent_push(&rc, 2, 65);   // Stronghold / bad maps ignored
+    CHECK(rc.n == 8 && rc.r[0].map == 5, "invalid pushes ignored");
+    char buf[256];
+    int len = ms_recent_format(&rc, buf, sizeof buf);
+    CHECK(len > 0 && strncmp(buf, "2 5\n2 10\n2 9\n", 12) == 0, "format: %s", buf);
+    ms_recent_t back;
+    ms_recent_parse(buf, len, &back);
+    CHECK(back.n == rc.n && memcmp(back.r, rc.r, sizeof(ms_room_t) * (size_t)rc.n) == 0, "round trip");
+    CHECK(ms_recent_format(&rc, buf, 10) == -1, "small buffer refused");
+    // lenient reader: bad lines skipped, unknown modes dropped, a cut last line ignored, more than 8 ignored
+    const char *t1 = "20 59\nx y\n1 33\n2 3 4\n7 33\r\n2 99\n2  28\n 3 33\n20 59\n2 1\n2 5\n2 55\n4 33\n10 33\n2 33\n5 3";
+    ms_recent_parse(t1, (int)strlen(t1), &back);
+    CHECK(back.n == 8 && back.r[0].mode == 20 && back.r[0].map == 59 && back.r[1].mode == 7 && back.r[1].map == 33 &&
+          back.r[2].mode == 2 && back.r[2].map == 28 && back.r[3].mode == 3 && back.r[4].map == 1 && back.r[7].mode == 4,
+          "lenient parse (%d)", back.n);
+    ms_recent_parse("2 33", 4, &back);
+    CHECK(back.n == 0, "a last line without newline (cut short) is ignored");
+    ms_recent_parse("", 0, &back);
+    CHECK(back.n == 0, "empty file");
+    ms_recent_parse("2 3\n", -5, &back);
+    CHECK(back.n == 0, "negative length");
+    printf("ok   recent rooms: max 8 newest first, repeats move up, lenient reader, cut lines ignored\n");
+}
+
+static void test_room_names_and_words(void) {
+    const uint16_t one[] = { '1' }, n12[] = { '1', '2' }, zero[] = { '0' }, lead[] = { '0', '5' }, us[] = { '3', '_' },
+                   big[] = { '1', '2', '3', '4', '5' }, minus[] = { '-', '1' };
+    CHECK(ms_utf16_uint(one, 1, 14) == 1 && ms_utf16_uint(n12, 2, 14) == 12 && ms_utf16_uint(n12, 2, 11) == 0, "names in range");
+    CHECK(!ms_utf16_uint(zero, 1, 14) && !ms_utf16_uint(lead, 2, 64) && !ms_utf16_uint(us, 2, 64) && !ms_utf16_uint(big, 5, 99999) &&
+          !ms_utf16_uint(minus, 2, 64) && !ms_utf16_uint(one, 0, 64), "foreign names refused");
+    // the code words: the four LobbyRoomWindow::Update words and the two create-room redirects (expect words read with dg6
+    // from the dump and checked against the disk image: chk/w.py, research/sb/room1_words.txt)
+    CHECK(MS_N_ROOM_WORD_PATCHES == 6, "%d room words", MS_N_ROOM_WORD_PATCHES);
+    static const struct { uint64_t rva; uint32_t expect, word; } want[] = {
+        { 0x44036F4ULL, 0x97ABB04Au, 0x52800020u }, { 0x4403724ULL, 0x97ABB03Eu, 0x52800020u },
+        { 0x4403740ULL, 0x97ABB037u, 0x52800000u }, { 0x440384CULL, 0x540000C1u, 0xD503201Fu },
+        { 0x43F6E9CULL, 0xD102C3FFu, 0x1400059Au }, { 0x3FAB58CULL, 0x54000101u, 0x14000008u },
+    };
+    for (int i = 0; i < 6 && i < MS_N_ROOM_WORD_PATCHES; i++)
+        CHECK(MS_ROOM_WORD_PATCHES[i].rva == want[i].rva && MS_ROOM_WORD_PATCHES[i].expect == want[i].expect &&
+              MS_ROOM_WORD_PATCHES[i].word == want[i].word, "room word %d", i);
+    // the three get_insideLobby calls are bl to the same getter (0x2EEF81C)
+    for (int i = 0; i < 3; i++) {
+        uint32_t e = MS_ROOM_WORD_PATCHES[i].expect;
+        int64_t off = (int64_t)((int32_t)(e << 6) >> 6) * 4;
+        CHECK((e >> 26) == 0x25 && MS_ROOM_WORD_PATCHES[i].rva + (uint64_t)off == 0x2EEF81CULL, "word %d is not bl get_insideLobby", i);
+    }
+    CHECK(cnr_encode_branch(MS_ROOM_CREATE_CLICK_RVA, MS_ROOM_PRESS_MATCH_RVA) == MS_ROOM_WORD_PATCHES[4].word, "Create = Match branch");
+    CHECK(cnr_encode_branch(MS_ROOM_RANDOM_HNS_RVA, MS_ROOM_RANDOM_JOIN_RVA) == MS_ROOM_WORD_PATCHES[5].word, "HnS Match branch");
+    // the b.ne it replaces goes to the same place (only the condition is dropped)
+    uint32_t bne = MS_ROOM_WORD_PATCHES[5].expect;
+    CHECK((bne & 0xFF00001Fu) == 0x54000001u && MS_ROOM_RANDOM_HNS_RVA + ((bne >> 5) & 0x7FFFF) * 4 == MS_ROOM_RANDOM_JOIN_RVA, "b.ne target");
+    CHECK(ms_rooms_wanted(0) && !ms_rooms_wanted(1), "cnr_no_rooms switch");
+    printf("ok   room names \"1\"..\"N\" parsed, foreign names refused; 6 room-list words and both redirects encode right\n");
+}
+
 int main(int argc, char **argv) {
     test_pools();
     test_stock_behaviour();
@@ -391,6 +566,9 @@ int main(int argc, char **argv) {
     test_base_apk_line();
     test_marker();
     test_apk(argc > 1 ? argv[1] : ".");
+    test_browser_rows();
+    test_recent();
+    test_room_names_and_words();
     for (int i = 2; i < argc; i++) {   // report only
         ms_marker_t m; int detail = 0;
         int rc = ms_apk_read_marker(argv[i], &m, &detail);
@@ -401,6 +579,6 @@ int main(int argc, char **argv) {
         printf("\n");
     }
     if (g_bad) { printf("mapsel self-test FAILED\n"); return 1; }
-    printf("mapsel self-test passed (pools, picker, guard, marker, zip)\n");
+    printf("mapsel self-test passed (pools, picker, guard, marker, zip, room list)\n");
     return 0;
 }

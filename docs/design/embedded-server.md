@@ -167,10 +167,12 @@ handler) and spawns three threads:
    availability, ads and analytics), the early word patches (watchdog defang, offline bot match, Photon fixes), the
    spawn and warehouse-tips trampolines, the AI hooks, the functional entry-trace hooks with the map-selection
    and scene-change handlers, and hide-and-seek W0 (the countdown wait label, spawn fallbacks for lists 4/5/6, the
-   phase / role log hooks; [hide-and-seek.md](hide-and-seek.md); off with `files/cnr_no_hns`). Every hook stub and trampoline is a slot of a few shared RWX pages near `libil2cpp.so`.
+   phase / role log hooks; [hide-and-seek.md](hide-and-seek.md); off with `files/cnr_no_hns`), and the room list (four
+   LobbyRoomWindow words, the two create-room redirects, the fill / join hooks; [server-browser.md](server-browser.md);
+   off with `files/cnr_no_rooms`). Every hook stub and trampoline is a slot of a few shared RWX pages near `libil2cpp.so`.
    **Diagnostics switch (polish tier 1):** the constructor reads `files/cnr_diag` once. Absent (the default for
-   players): only the 10 functional entry-trace hooks (8 + the 2 hide-and-seek log hooks) go in, each logs one line at install and nothing per hit, and the
-   Unity logger stays off after boot. Present: also the 41 diagnostic entry traces, their per-hit lines and the two
+   players): only the 12 functional entry-trace hooks (8 + the 2 hide-and-seek log hooks + the 2 room-list hooks) go in, each logs one line at install and nothing per hit, and the
+   Unity logger stays off after boot. Present: also the 43 diagnostic entry traces, their per-hit lines and the two
    logger words (`Logger::set_logEnabled` 0x6CC9708, `set_filterLogType` 0x6CC971C) that keep `LogError` lines and
    managed exception stacks in the log. Each `TRACE_TARGETS` row is tagged `TF_FUNC` or `TF_DIAG`; `diag_selftest`
    checks the tags against the handlers and the counts the build expects (kept next to the table). The player has no

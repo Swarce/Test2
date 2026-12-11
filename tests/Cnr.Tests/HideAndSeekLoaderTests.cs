@@ -76,7 +76,7 @@ public sealed partial class HideAndSeekLoaderTests
         Assert.DoesNotMatch(new Regex(@"TF_DIAG[^}\n]*TF_HNS|TF_HNS[^}\n]*TF_DIAG"), table);
         // the gate thread follows the same switch for the hooks, the label word and the spawn fallbacks
         var boot = Native("boot.c");
-        Assert.Matches(new Regex(@"cnr_trace_wanted\(\s*TRACE_TARGETS\[i\]\.flags\s*,\s*g_diag\s*,\s*g_no_hns\s*\)"), boot);
+        Assert.Matches(new Regex(@"cnr_trace_wanted\(\s*TRACE_TARGETS\[i\]\.flags\s*,\s*g_diag\s*,\s*g_no_hns\s*,\s*g_no_rooms\s*\)"), boot);
         Assert.Matches(new Regex(@"if\s*\(\s*!\s*hns_w0_wanted\(\s*g_no_hns\s*\)\s*\)"), boot);
         Assert.Matches(new Regex(@"apply_early_words\(\s*HNS_WORD_PATCHES\s*,"), boot);
         Assert.Matches(new Regex(@"install_spawn_case\("), boot);

@@ -15,6 +15,9 @@
 //   cnr_no_hns        present = hide-and-seek W0 off (hns_pure.h): the two TF_HNS entries below, the wait-label word and
 //                     the spawn fallbacks for lists 4/5/6 are not installed. Absent (the default) = all of it on. Dev
 //                     switch only (no page switch); W0 changes nothing outside mode 7.
+//   cnr_no_rooms      present = the room list (embROOM1, browser.c) off: the two TF_ROOM entries below and the room-list
+//                     words of mapsel_pure.h (Create/Join shown, refresh, the create-room redirects) are not installed;
+//                     the list is empty and Create hidden, as before. Absent (the default) = on. Dev switch only.
 #ifndef CNR_TRACE_TARGETS_H
 #define CNR_TRACE_TARGETS_H
 #include <stdint.h>
@@ -23,6 +26,7 @@
 #define CNR_MARKER_DIAG         "cnr_diag"
 #define CNR_MARKER_WH_FORCEHOOK "cnr_wh_forcehook"
 #define CNR_MARKER_NO_HNS       "cnr_no_hns"
+#define CNR_MARKER_NO_ROOMS     "cnr_no_rooms"
 
 // Per-target flags. Every entry carries exactly one of TF_FUNC / TF_DIAG (diag_selftest.c checks it):
 //  TF_FUNC   the hook does real work (a handler, or the TF_ARMER battle-start reset): installed always, silent per hit
@@ -48,6 +52,9 @@
 //               handler logs its own lines (set_CurPhase: Update calls it each frame, so the TRACE_MAX budget would be
 //               spent on near-identical lines within a second of the countdown and never reset; S2 review N1).
 #define TF_NOHITLOG 128u
+//  TF_ROOM   (with TF_FUNC only) part of the room-list group (browser.c): not installed with files/cnr_no_rooms. Its
+//            handlers are functional (they fill the list and start the bot match), so never behind cnr_diag.
+#define TF_ROOM  256u
 
 // Optional per-site handler (navmesh loader step, mapsel.c): called on EVERY hit, before the TRACE_MAX budget and the
 // TF_ARM check, with the hooked method's x0..x4. It returns 0 to resume the method, or another address to resume at
@@ -64,6 +71,8 @@ static uintptr_t gs_h_state(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_
 static uintptr_t gs_h_pause(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static uintptr_t hns_h_phase(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);   // hns.c
 static uintptr_t hns_h_role(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);    // hns.c
+static uintptr_t br_h_fill(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);     // browser.c
+static uintptr_t br_h_join(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);     // browser.c
 
 // The entry-trace hooks (stub layout: boot.c, "entry-trace hooks"). Each first word is a position-independent frame
 // push; the expect word doubles as the decode guard and the build guard.
@@ -141,6 +150,19 @@ static const cnr_trace_target_t TRACE_TARGETS[] = {
     //    duplicate RVAs only within this table).
     { "HideNSeekMode::set_CurPhase",                  0x33528CCULL, 0xA9BE57FEu, TF_FUNC | TF_HNS | TF_NOHITLOG, hns_h_phase },
     { "NetworkLogic::SendHideNSeekModeAllocRoleRPC",  0x331FB3CULL, 0xD10103FFu, TF_FUNC | TF_HNS, hns_h_role },
+    // Room list (embROOM1, browser.c; design Part B with the checker's K2 corrections). Both sites are clear at rest (disk
+    // word = memory word, dg6 + chk/w.py) and both first words are position-independent frame pushes.
+    //  - LobbyRoomWindow::OnEnable (x0 = the window): sets the window's m_Test_A, clears mRoomList and fills it with one
+    //    CreateRoom_Test row per ms_browser_rows() entry (managed calls through il2cpp_runtime_invoke); returns 0, so the
+    //    stock OnEnable then runs.
+    //  - LobbyRoomCtrl::JoinRoomAndStart (x0 = the ctrl; also the double-tap path): for one of our rows sets the pending
+    //    map, writes the mode, calls LobbyRoomCtrl::Exit and LobbyMatchCtrl::MatchingJoinRoom (the Match button's own
+    //    chain: picker, waiting window, AI branch) and resumes at cnr_ret_stub; any other selection runs the stock method.
+    { "LobbyRoomWindow::OnEnable",                    0x4402BA0ULL, 0xF81E0FFEu, TF_FUNC | TF_ROOM, br_h_fill },
+    { "LobbyRoomCtrl::JoinRoomAndStart",              0x3FADC80ULL, 0xD10143FFu, TF_FUNC | TF_ROOM, br_h_join },
+    // embROOM1 device run (cnr_diag only): does the list refresh (rate 1 s) and does Create open the create-room window.
+    { "LobbyRoomWindow::GetAllSortedRoomList",        0x4404208ULL, 0xD103C3FFu, TF_DIAG, 0 },
+    { "LobbyCreateRoomCtrl::Enter",                   0x3FA9EC4ULL, 0xD10203FFu, TF_DIAG, 0 },
 };
 #define N_TRACE_TARGETS ((int)(sizeof(TRACE_TARGETS) / sizeof(TRACE_TARGETS[0])))
 
@@ -148,10 +170,12 @@ static const cnr_trace_target_t TRACE_TARGETS[] = {
 // diag_selftest). embPOL1: 8 functional + 41 diagnostic = 49 (the device log of embLIVE3 shows `trace: hooked` x49).
 // HnS W0: +2 functional, both TF_HNS (set_CurPhase, as the checker planned, and SendHideNSeekModeAllocRoleRPC, added
 // to confirm that the draw ran and which roles reached a PhotonPlayer; the seeker count itself follows from N).
-// Planned: embROOM1 adds 2 functional (LobbyRoomWindow::OnEnable, LobbyRoomCtrl::JoinRoomAndStart).
-#define CNR_TRACE_FUNC_EXPECTED 10
+// embROOM1: +2 functional, both TF_ROOM (LobbyRoomWindow::OnEnable, LobbyRoomCtrl::JoinRoomAndStart), +2 diagnostic
+// (GetAllSortedRoomList, LobbyCreateRoomCtrl::Enter): 12 + 43 = 55.
+#define CNR_TRACE_FUNC_EXPECTED 12
 #define CNR_TRACE_HNS_EXPECTED  2
-#define CNR_TRACE_DIAG_EXPECTED 41
+#define CNR_TRACE_ROOM_EXPECTED 2
+#define CNR_TRACE_DIAG_EXPECTED 43
 
 // The two Unity logger words (embMATCH3), applied by the gate thread like EARLY_WORD_PATCHES but only when cnr_diag is
 // present. Both are clear at rest (disk word = memory word, dg6/w.py), so they land at tick 0, well before
@@ -178,14 +202,17 @@ static inline int cnr_trace_tag_ok(const cnr_trace_target_t *t) {
     int f = (t->flags & TF_FUNC) != 0, d = (t->flags & TF_DIAG) != 0;
     if (f == d) return 0;
     if ((t->flags & TF_HNS) && (!f || !t->handler)) return 0;
+    if ((t->flags & TF_ROOM) && (!f || !t->handler)) return 0;
+    if ((t->flags & TF_ROOM) && (t->flags & TF_HNS)) return 0;
     if ((t->flags & TF_NOHITLOG) && (!f || !t->handler)) return 0;
     int works = t->handler != 0 || (t->flags & TF_ARMER) != 0;
     return f == works;
 }
-// Install this entry? Functional ones always (TF_HNS ones unless files/cnr_no_hns); diagnostic ones only with cnr_diag.
-// An untagged entry never.
-static inline int cnr_trace_wanted(uint32_t flags, int diag, int no_hns) {
+// Install this entry? Functional ones always (TF_HNS ones unless files/cnr_no_hns, TF_ROOM ones unless files/cnr_no_rooms);
+// diagnostic ones only with cnr_diag. An untagged entry never.
+static inline int cnr_trace_wanted(uint32_t flags, int diag, int no_hns, int no_rooms) {
     if ((flags & TF_HNS) && no_hns) return 0;
+    if ((flags & TF_ROOM) && no_rooms) return 0;
     return (flags & TF_FUNC) != 0 || ((flags & TF_DIAG) != 0 && diag);
 }
 // Log per-hit lines for this entry? Only with cnr_diag (a functional hook logs once, at install, otherwise), and never for

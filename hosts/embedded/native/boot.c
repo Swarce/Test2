@@ -51,6 +51,7 @@
 #include "stub.h"
 #include "trace_targets.h" // TRACE_TARGETS, DIAG_WORD_PATCHES, the cnr_diag / cnr_wh_forcehook / cnr_no_hns rules (host-tested)
 #include "hns_pure.h"      // hide-and-seek W0: the wait-label word, the spawn cases 4/5/6, the log rules (host-tested)
+#include "mapsel_pure.h"    // map selection rules and the room-list rows / words (host-tested)
 #include "https_bridge.h"
 
 #define TAG "CNRBOOT"
@@ -242,10 +243,12 @@ static const cnr_word_group_t WORD_GROUPS[] = {
 #define N_WORD_GROUPS ((int)(sizeof(WORD_GROUPS) / sizeof(WORD_GROUPS[0])))
 
 static uintptr_t g_il2cpp_base;
+static char g_il2cpp_path[512];   // the linker's path of libil2cpp.so: browser.c's dlopen(RTLD_NOLOAD) handle for the il2cpp API
 
 static int find_il2cpp_cb(struct dl_phdr_info *info, size_t size, void *data) {
     (void)size; (void)data;
     if (info->dlpi_name && strstr(info->dlpi_name, "libil2cpp.so")) {
+        if (!g_il2cpp_path[0]) snprintf(g_il2cpp_path, sizeof g_il2cpp_path, "%s", info->dlpi_name);
         g_il2cpp_base = (uintptr_t)info->dlpi_addr;
         return 1; // stop
     }
@@ -732,11 +735,13 @@ static void mapsel_battle_start(void);
 static void hns_battle_start(void);
 // The loader switches (trace_targets.h), read once by the constructor before any thread starts and never changed:
 // g_diag = files/cnr_diag present (full diagnostics), g_wh_forcehook = files/cnr_wh_forcehook present (the embINV
-// WarehouseWindow pair), g_no_hns = files/cnr_no_hns present (hide-and-seek W0 off). The status page writes or deletes
+// WarehouseWindow pair), g_no_hns = files/cnr_no_hns present (hide-and-seek W0 off), g_no_rooms = files/cnr_no_rooms
+// present (the room list off). The status page writes or deletes
 // cnr_diag; the change counts from the next start.
 static int g_diag;
 static int g_wh_forcehook;
 static int g_no_hns;
+static int g_no_rooms;   // files/cnr_no_rooms present (the room list off: words and TF_ROOM hooks)
 // GameStateManager::ChangeGameStateTo(this, GameStateType state): x1 is the new state. Every hit hands it to libcnrsrv
 // (workshop presence, embLIVE2 F1) once the server has started: no allocation, no lock, no logging here. Always resumes
 // the method.
@@ -796,6 +801,7 @@ static void trace_string(uintptr_t str, char *buf, size_t cap) {
 
 #include "mapsel.c"
 #include "hns.c"
+#include "browser.c"
 
 // Called only from cnr_trace_common: x0 = ctx, x1..x4 = the hooked method's x0..x3, x5 = its caller (x30),
 // x6 = the hooked method's x4. Returns the resume address.
@@ -1225,7 +1231,17 @@ static void *gate_thread(void *_unused) {
     int left = N_GATE_PATCHES + N_EARLY_STUBS + N_EARLY_WORD_PATCHES + 1 + 1 + (wudone ? 0 : 1) + 2;
     int ntrace = 0;
     for (int i = 0; i < N_TRACE_TARGETS; i++) {
-        if (cnr_trace_wanted(TRACE_TARGETS[i].flags, g_diag, g_no_hns)) { left++; ntrace++; } else tdone[i] = 1;
+        if (cnr_trace_wanted(TRACE_TARGETS[i].flags, g_diag, g_no_hns, g_no_rooms)) { left++; ntrace++; } else tdone[i] = 1;
+    }
+    // the room list (embROOM1): Create/Join shown, refresh in every state, the two create-room redirects (unless
+    // files/cnr_no_rooms; the two TF_ROOM hooks follow the same switch)
+    int rwdone[MS_N_ROOM_WORD_PATCHES]; memset(rwdone, 0, sizeof(rwdone));
+    if (!ms_rooms_wanted(g_no_rooms)) {
+        for (int i = 0; i < MS_N_ROOM_WORD_PATCHES; i++) rwdone[i] = 1;
+        LOGI("browser: room list off (files/" CNR_MARKER_NO_ROOMS "): stock empty list, Create hidden, stock create-room buttons");
+    } else {
+        left += MS_N_ROOM_WORD_PATCHES;
+        LOGI("browser: room list on: local bot rooms, Create/Join shown, create-room Create = Match, HnS Match via MatchingJoinRoom");
     }
     // hide-and-seek W0: the wait-label word and the spawn fallbacks 4/5/6 (unless files/cnr_no_hns)
     if (!hns_w0_wanted(g_no_hns)) {
@@ -1270,6 +1286,7 @@ static void *gate_thread(void *_unused) {
         left -= apply_early_words(DIAG_WORD_PATCHES, N_DIAG_WORD_PATCHES, ddone, tick);   // all done unless g_diag
         if (!fbdone && install_spawn_fallback(g_il2cpp_base) != 0) { fbdone = 1; left--; }
         left -= apply_early_words(HNS_WORD_PATCHES, N_HNS_WORD_PATCHES, hwdone, tick);   // all done with cnr_no_hns
+        left -= apply_early_words(MS_ROOM_WORD_PATCHES, MS_N_ROOM_WORD_PATCHES, rwdone, tick);   // all done with cnr_no_rooms
         for (int i = 0; i < N_HNS_SPAWN_CASES; i++) {
             if (hsdone[i]) continue;
             const hns_spawn_case_t *c = &HNS_SPAWN_CASES[i];
@@ -1308,6 +1325,7 @@ static void *gate_thread(void *_unused) {
     log_early_words_pending(EARLY_WORD_PATCHES, N_EARLY_WORD_PATCHES, wdone);
     log_early_words_pending(DIAG_WORD_PATCHES, N_DIAG_WORD_PATCHES, ddone);
     log_early_words_pending(HNS_WORD_PATCHES, N_HNS_WORD_PATCHES, hwdone);
+    log_early_words_pending(MS_ROOM_WORD_PATCHES, MS_N_ROOM_WORD_PATCHES, rwdone);
     for (int i = 0; i < N_HNS_SPAWN_CASES; i++) {
         if (hsdone[i]) continue;
         uint32_t w = 0;
@@ -1522,9 +1540,10 @@ static void cnr_boot_init(void) {
     g_diag = access(CNR_FILES_DIR "/" CNR_MARKER_DIAG, F_OK) == 0;
     g_wh_forcehook = access(CNR_FILES_DIR "/" CNR_MARKER_WH_FORCEHOOK, F_OK) == 0;
     g_no_hns = access(CNR_FILES_DIR "/" CNR_MARKER_NO_HNS, F_OK) == 0;
+    g_no_rooms = access(CNR_FILES_DIR "/" CNR_MARKER_NO_ROOMS, F_OK) == 0;
     LOGI("switches: diagnostics %s (files/" CNR_MARKER_DIAG "), warehouse forcehook pair %s (files/" CNR_MARKER_WH_FORCEHOOK
-         "), hide-and-seek W0 %s (files/" CNR_MARKER_NO_HNS ")",
-         g_diag ? "ON" : "off", g_wh_forcehook ? "ON" : "off", g_no_hns ? "off" : "on");
+         "), hide-and-seek W0 %s (files/" CNR_MARKER_NO_HNS "), room list %s (files/" CNR_MARKER_NO_ROOMS ")",
+         g_diag ? "ON" : "off", g_wh_forcehook ? "ON" : "off", g_no_hns ? "off" : "on", g_no_rooms ? "off" : "on");
     install_crash_reporter();
     pthread_t t;
     // No anti-kill threads (emb-htC): the NetEase detector libs (libNetHTProtect/libhtpcrash/libnms) are inert hollow
