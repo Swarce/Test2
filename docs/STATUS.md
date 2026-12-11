@@ -2478,3 +2478,24 @@ and the critic-fix commit that records this entry); not delivered yet; expected;
 split with libcnrsrv.so b70684a5… and libcnrboot.so 42a15676… replaced (both checked inside the signed APK); the base
 stays `cnr-b01embONL1b-base.apk`. Signed v1/v2/v3 with the project key (cert bfa12fc0…4928), zip-aligned. Content and
 device checklist: [embNAV2 build content](#embnav2-build). Expected; to be confirmed on a device.
+
+<a id="embnav2-device"></a>**embNAV2 device result (2026-12-11, log 11_12-03-50)** — Galaxy S22, diagnostics off (player default).
+- Start: `nav-swap: libunity words ok`, `trace: hooked NavMesh::AddNavMeshData`, then `mapsel: nav-swap ready (libunity
+  f1ffdb3a3a4ea748 ..., 14 word groups ok, AddNavMeshData hooked)`; `12 of 54 entry-trace hooks`; Tier 3 groups as in
+  embROOM1 (`hns` 7 hooks / 22 sentinels); no refused hooks, no managed exception, no crash, no `cnr_nav_inflight`.
+- **Nav swap confirmed on a device.** Hide and Seek on 32 (`nav: added map=32 id=1 tiles=8 ... in 3.2 ms (removal 0.2 ms,
+  add 3.0 ms)`), then in the same run FFA on 33, Team on 5 and Team on 28, each `lock=off (nav swap)`, each with one
+  surface and bots that walked, fought and scored (t3 walk/shot/dmg counters rising; zero "not close enough to the NavMesh"
+  lines). Answer to the open question: every later battle logged `nav: before map=N surfaces=0` and `nav: unload (stale: the
+  bundle was already released)`, so **the stock battle teardown already removes the previous surface**; the engine
+  UnloadData / slot-2 paths were never needed on this device, and the swap acted as a verifier. Swap cost 0.2-0.6 ms.
+- **N2 fair seekers, partly confirmed.** Raw line `hns: human hider state=0 block=5 (disguised)` at the seek start, then
+  state=1 (hidden) once snapped, toggling as the player moved. The player was first picked only on a tell: `human detection
+  seeker=11 reason=moved d=24.2` and `seeker=9 reason=moved d=22.8` (no close detection), each followed by `T4b:` hit lines
+  (`T4b hit=8`; no `NOT found` line, Tier 3 re-pick 0 / hearing 0, as expected). **Defect:** the found window never
+  lapsed: every in-view pick while found restarts it (`N2 round end: ... found=5200`), so a seeker that kept the hidden
+  block in sight held it found for about 100 s without a new tell, and the final hits (hp 38->0 at 1672 s) still read
+  `found (moved)` from the 1563 s detection. Next: sight alone no longer extends "found"; only a new tell, a close
+  detection or a hit does, and a seeker drops a still, disguised human once it is no longer found.
+- Seekers won at 182 s (the player died last). Bot hiders: 22 hides, 20 found, `T4a forwarded=39`, as in embROOM1.
+
