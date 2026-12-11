@@ -402,7 +402,8 @@ K6/K7.8), map 32 first, with the accepted caveat that a team match later in the 
   player's copy and that exactly the pool passes the rule (17 splits its hiders over 2 islands, 35 over 3, 60 over 10).
   The mode tag (+0x10) is now written for mode 7 too (it already is 7).
 - **Session rule (only while the session lock is on: since embNAV2 the lock is off while the loader's
-  [nav-mesh swap](navmesh.md#nav-mesh-swap-embnav2) is ready, and every mode keeps its bots after an HnS match; the rule
+  [nav-mesh swap](navmesh.md#nav-mesh-swap-embnav2) is ready, and every mode should keep its bots after an HnS match
+  (expected; to be confirmed on a device); the rule
   below applies with the swap off (`cnr_nav_lock`, another libunity) or after a failed removal):** mode 7 may start a
   session on an HnS map although it is not session-safe (`ms_session_own`: its own session class). Once the session map is 32, HnS keeps it and every other mode is bot-less (`botless=hns-session ...
   restart the game for a match with bots` in the mapsel line), because the old nav mesh is never removed. That

@@ -195,7 +195,7 @@ current fill is ours (a widget left from an earlier fill, a foreign or no select
   path, a throwing MatchingJoinRoom); the create-room Match for modes 7, 4, 10 and 2 from the room-list state (tag 2,
   IsMatch 0) through `ms_h_press` and `ms_h_join` (tag = mode, IsMatch = IsClickQuickStart = 1), off with the room list
   off, a wrong class or no singleton, still on with `cnr_no_mapsel`.
-- `diag_selftest`: the TF_ROOM tag rule, counts (11 functional, of them 1 hide-and-seek and 2 room list, + 43 diagnostic = 54; the
+- `diag_selftest`: the TF_ROOM tag rule, counts (12 functional, of them 1 nav-mesh swap, 1 hide-and-seek and 2 room list, + 42 diagnostic = 54; the
   role-RPC log row became W1's H_ROLE) and the
   `cnr_no_rooms` switch agreeing with `ms_rooms_wanted`.
 - `ServerBrowserLoaderTests` (C#): the word table, the browser modes, the hook rows and the gate-thread wiring as

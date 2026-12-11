@@ -1215,7 +1215,8 @@ static void *gate_thread(void *_unused) {
     }
     if (g_il2cpp_base == 0) { LOGE("gate: libil2cpp.so not found; sign-in/ff_late gate patches skipped"); return 0; }
     mapsel_load_marker(); // which maps have nav assets in the installed base.apk (assets/cnr/nav_ready.txt)
-    mapsel_nav_install(); // the per-battle nav-mesh swap: libunity build-id and words (mapsel_nav.c); else the old lock
+    mapsel_nav_install(); // the per-battle nav-mesh swap: libunity build-id and words (mapsel_nav.c); READY only once the
+                          // AddNavMeshData row below is hooked (mapsel_nav_hook_result); else the old lock
 
     int bdone[N_GATE_PATCHES]; memset(bdone, 0, sizeof(bdone));
     int sdone[N_EARLY_STUBS]; memset(sdone, 0, sizeof(sdone));
@@ -1233,7 +1234,9 @@ static void *gate_thread(void *_unused) {
     int left = N_GATE_PATCHES + N_EARLY_STUBS + N_EARLY_WORD_PATCHES + 1 + 1 + (wudone ? 0 : 1) + 2;
     int ntrace = 0;
     for (int i = 0; i < N_TRACE_TARGETS; i++) {
-        if (cnr_trace_wanted(TRACE_TARGETS[i].flags, g_diag, g_no_hns, g_no_rooms)) { left++; ntrace++; } else tdone[i] = 1;
+        if (cnr_trace_wanted(TRACE_TARGETS[i].flags, g_diag, g_no_hns, g_no_rooms)) { left++; ntrace++; continue; }
+        tdone[i] = 1;
+        if (TRACE_TARGETS[i].handler == ms_h_addnav) mapsel_nav_hook_result(0, "row not wanted");
     }
     // the room list (embROOM1): Create/Join shown, refresh in every state, the two create-room redirects (unless
     // files/cnr_no_rooms; the two TF_ROOM hooks follow the same switch)
@@ -1306,7 +1309,11 @@ static void *gate_thread(void *_unused) {
         // Entry-trace hooks go last in the tick, so a stub/word patch at the same site is already in place.
         for (int i = 0; i < N_TRACE_TARGETS; i++) {
             if (tdone[i]) continue;
-            if (install_trace(g_il2cpp_base, i) != 0) { tdone[i] = 1; left--; }
+            int r = install_trace(g_il2cpp_base, i);
+            if (r == 0) continue;
+            tdone[i] = 1; left--;
+            // the nav swap goes READY only with its hook in place (mapsel_nav.c); a refusal keeps the old lock
+            if (TRACE_TARGETS[i].handler == ms_h_addnav) mapsel_nav_hook_result(r > 0, "install refused");
         }
         if (left > 0) usleep(10 * 1000);
     }
@@ -1340,6 +1347,7 @@ static void *gate_thread(void *_unused) {
         uint32_t w = 0;
         read_word(g_il2cpp_base + TRACE_TARGETS[i].rva, &w);
         LOGW("trace: %s NOT hooked: first word %08x, expected %08x", TRACE_TARGETS[i].name, w, TRACE_TARGETS[i].expect);
+        if (TRACE_TARGETS[i].handler == ms_h_addnav) mapsel_nav_hook_result(0, "first word never matched");
     }
     if (!wudone) LOGW("whunlisten: NOT applied (WarehouseWindow::OnDisable not readable)"); // (only with the marker)
     if (!whdone) LOGW("whguard: NOT applied (WarehouseWindow::CheckWarehouseNewTips not readable)");

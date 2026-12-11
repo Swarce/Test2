@@ -19,12 +19,17 @@
 //      returned id, logs `nav: added ...` and resumes at cnr_ret_stub;
 //   6. a surface of ours survives both routes: nothing is added, this battle is bot-less (g_ms_botless: ms_h_initai
 //      skips InitAllAIPlayer, which runs next) and the swap is latched NAV_FAILED: the one-map-per-session rule comes
-//      back with the map still loaded as the session map. Two overlapping meshes are never created.
+//      back with the map still loaded as the session map. Two overlapping meshes are never created: after a failure only
+//      a repeat of a surface of ours is kept; other data is added (stock) only once nothing of ours is left, else that
+//      battle is bot-less too (nav_failed_no_add). A table unreadable right after an add also latches NAV_FAILED.
 // Every engine function is called exactly where the stock code calls the add icall (main thread, inside
 // LoadNavMeshScenes). The only managed call is AddNavMeshDataInternal, made after the checks above; cnr_trace_common
 // carries CFI, so if it threw anyway the exception would unwind into LoadNavMeshScenes as if AddNavMeshData had thrown.
 // libunity is resolved once (gate thread, after libil2cpp): dl_iterate_phdr, GNU build-id from its PT_NOTE, then every
 // word of NAV_LU_WORDS, the vtable slot and AddNavMeshDataInternal's first words; any mismatch = NAV_OFF (old rule).
+// NAV_READY needs both that check and the installed AddNavMeshData hook (boot.c reports the row's install result through
+// mapsel_nav_hook_result): until both are in, the state stays NAV_UNKNOWN (the old rule, lock on); a hook that is refused
+// or never decoded = NAV_OFF, so the lock never drops while nothing would remove the previous surface.
 // Start markers (read once, at the resolution): files/cnr_no_mapsel or files/cnr_nav_lock = NAV_OFF (cnr_nav_lock also
 // forces the session lock, whatever cnr_mapsel_multi says); files/cnr_nav_slot2 = use only the slot-2 route (device test).
 // The state is written to files/cnr_nav_state (pid, state, reason) for the status page (server/Services/LoaderSwitches.cs).
@@ -51,6 +56,13 @@ static int g_nav_slot2;                // files/cnr_nav_slot2 at the resolution
 static int g_nav_notfound;             // libunity.so was not loaded at the resolution (retried once at the first battle)
 static int g_nav_retried, g_nav_busy;
 static uintptr_t g_lu_bias;
+// The AddNavMeshData hook as boot.c installed it: 0 not yet, 1 installed, -1 not installed (refused / never decoded /
+// not wanted). g_nav_verified: the libunity check passed (g_nav_eng set). Both change under nav_tlock (gate thread, and
+// the main thread's one retry), so the READY transition cannot be lost between them.
+static int g_nav_hook, g_nav_verified, g_nav_tl;
+static char g_nav_ok_why[120];
+static void nav_tlock(void) { while (__atomic_exchange_n(&g_nav_tl, 1, __ATOMIC_ACQUIRE)) usleep(100); }
+static void nav_tunlock(void) { __atomic_store_n(&g_nav_tl, 0, __ATOMIC_RELEASE); }
 static nav_rec_t g_nav_rec[NAV_MAX_OURS];   // surfaces this session added (main thread only)
 static int g_nav_nrec;
 static int g_nav_cur_map;              // the map LoadNavMeshScenes was called with (ms_h_navload)
@@ -93,7 +105,46 @@ static int nav_lu_cb(struct dl_phdr_info *info, size_t size, void *data) {
     return 1;
 }
 
-// Resolve libunity and check every word; sets NAV_READY or NAV_OFF with a reason (logged once). Gate thread at the
+static void nav_log_ready(void) {
+    LOGI("mapsel: nav-swap ready (libunity " NAV_LU_BUILD_ID_HEX " bias=%p, %d word groups ok, AddNavMeshData hooked)%s: the "
+         "previous map's nav surface is removed before the next one is added; no one-map-per-session lock", (void *)g_lu_bias,
+         NAV_N_LU_WORDS, __atomic_load_n(&g_nav_slot2, __ATOMIC_RELAXED) ? " slot2-only (files/cnr_nav_slot2)" : "");
+}
+// The libunity check passed (under nav_tlock): READY once the AddNavMeshData hook is in, NAV_UNKNOWN (lock on) while it
+// is pending, NAV_OFF when it was not installed.
+static void nav_verified_locked(const char *why) {
+    g_nav_verified = 1;
+    snprintf(g_nav_ok_why, sizeof g_nav_ok_why, "%s", why);
+    if (g_nav_hook > 0) { nav_set_state(NAV_READY, why); nav_log_ready(); return; }
+    if (g_nav_hook < 0) {
+        nav_set_state(NAV_OFF, "libunity ok but the NavMesh::AddNavMeshData hook is not installed: one AI map per session");
+        LOGW("mapsel: nav-swap off: the NavMesh::AddNavMeshData hook is not installed -> one AI map per session (old rule)");
+        return;
+    }
+    char w[200];
+    snprintf(w, sizeof w, "%s; AddNavMeshData hook pending (lock on)", why);
+    nav_set_state(NAV_UNKNOWN, w);
+    LOGI("mapsel: nav-swap: libunity words ok; the one-map-per-session lock stays until the AddNavMeshData hook is installed");
+}
+// boot.c gate thread: the AddNavMeshData row's install result (installed = install_trace returned 1; else refused, not
+// wanted, or still not decoded when the install loop ended; `what` says which).
+__attribute__((unused)) static void mapsel_nav_hook_result(int installed, const char *what) {
+    nav_tlock();
+    g_nav_hook = installed ? 1 : -1;
+    int st = nav_state();
+    if (installed && g_nav_verified && st == NAV_UNKNOWN) {
+        nav_set_state(NAV_READY, g_nav_ok_why);
+        nav_log_ready();
+    } else if (!installed && (st == NAV_UNKNOWN || st == NAV_READY)) {
+        char w[120];
+        snprintf(w, sizeof w, "NavMesh::AddNavMeshData hook not installed (%s): one AI map per session", what);
+        nav_set_state(NAV_OFF, w);
+        LOGW("mapsel: nav-swap off: NavMesh::AddNavMeshData hook not installed (%s) -> one AI map per session (old rule)", what);
+    }
+    nav_tunlock();
+}
+
+// Resolve libunity and check every word; sets NAV_READY (with the hook), NAV_UNKNOWN (hook pending) or NAV_OFF with a reason (logged once). Gate thread at the
 // start; once more from the first LoadNavMeshScenes if libunity.so was not loaded yet.
 static void mapsel_nav_install(void) {
     if (__atomic_exchange_n(&g_nav_busy, 1, __ATOMIC_ACQUIRE)) return;
@@ -135,20 +186,22 @@ static void mapsel_nav_install(void) {
         goto off;
     }
     g_lu_bias = f.bias;
+    nav_tlock();
     g_nav_eng.getmgr = (void *(*)(void))(f.bias + NAV_LU_GETMGR);
     g_nav_eng.unload = (void (*)(void *, int32_t))(f.bias + NAV_LU_UNLOAD);
     g_nav_eng.cleanup = (void (*)(void *))(f.bias + NAV_LU_SLOT2);
     g_nav_eng.addnav = (int32_t (*)(void *, const void *))(g_il2cpp_base + NAV_IL_ADDNAV_INTERNAL);
     g_nav_eng.vptr = f.bias + NAV_LU_VTABLE;
     snprintf(why, sizeof why, "libunity " NAV_LU_BUILD_ID_HEX " words ok%s", g_nav_slot2 ? "; files/cnr_nav_slot2: slot-2 route only" : "");
-    nav_set_state(NAV_READY, why);
-    LOGI("mapsel: nav-swap ready (libunity " NAV_LU_BUILD_ID_HEX " bias=%p, %d word groups ok)%s: the previous map's nav "
-         "surface is removed before the next one is added; no one-map-per-session lock", (void *)f.bias, NAV_N_LU_WORDS,
-         g_nav_slot2 ? " slot2-only (files/cnr_nav_slot2)" : "");
+    nav_verified_locked(why);
+    nav_tunlock();
     __atomic_store_n(&g_nav_busy, 0, __ATOMIC_RELEASE);
     return;
 off:
+    nav_tlock();
+    g_nav_verified = 0;
     nav_set_state(NAV_OFF, why);
+    nav_tunlock();
     LOGW("mapsel: nav-swap off: %s -> one AI map per session (old rule)", why);
     __atomic_store_n(&g_nav_busy, 0, __ATOMIC_RELEASE);
 }
@@ -185,10 +238,14 @@ static void nav_log_table(const char *what, int map, const nav_table_t *t, void 
     char b[420], dt[24] = "";
     int o = 0;
     b[0] = 0;
-    for (int i = 0; t->ok && i < t->n && i < 6 && o < (int)sizeof b - 80; i++)
-        o += snprintf(b + o, sizeof b - (size_t)o, " [id=%d data=%p tiles=%llu links=%d]", t->s[i].id, (void *)(uintptr_t)t->s[i].data,
-                      (unsigned long long)t->s[i].tiles, t->s[i].links);
-    if (t->ok && t->n > 6) snprintf(b + o, sizeof b - (size_t)o, " ...");
+    for (int i = 0; t->ok && i < t->n && i < 6 && o < (int)sizeof b - 80; i++) {
+        int r = snprintf(b + o, sizeof b - (size_t)o, " [id=%d data=%p tiles=%llu links=%d]", t->s[i].id, (void *)(uintptr_t)t->s[i].data,
+                         (unsigned long long)t->s[i].tiles, t->s[i].links);
+        if (r < 0) break;
+        o += r;
+        if (o >= (int)sizeof b) { o = (int)sizeof b - 1; break; }   // truncated (garbage values): stop here
+    }
+    if (t->ok && t->n > 6 && o < (int)sizeof b - 5) snprintf(b + o, sizeof b - (size_t)o, " ...");
     if (g_diag) snprintf(dt, sizeof dt, " dt=%d", nav_dt_count(mgr));
     if (t->ok) LOGI("nav: %s map=%d surfaces=%d%s%s", what, map, t->n, b, dt);
     else LOGW("nav: %s map=%d surfaces=unreadable%s", what, map, dt);
@@ -218,6 +275,13 @@ static uintptr_t nav_fail(const nav_table_t *t, int map, const char *why) {
     return (uintptr_t)cnr_ret_stub;
 }
 
+// NAV_FAILED and a surface of ours may still be loaded: add nothing, this battle is bot-less (as in nav_fail).
+static uintptr_t nav_failed_no_add(int map, const char *why) {
+    __atomic_store_n(&g_ms_botless, 1, __ATOMIC_RELAXED);
+    LOGW("nav: map=%d not added after the failed removal (%s): this battle is bot-less (restart the game for bots on another map)", map, why);
+    return (uintptr_t)cnr_ret_stub;
+}
+
 // AddNavMeshData(NavMeshData x0): returns 0 to run the stock method, or cnr_ret_stub (the caller ignores w0).
 static uintptr_t ms_h_addnav(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
     (void)a1; (void)a2; (void)a3; (void)a4;
@@ -243,7 +307,7 @@ static uintptr_t ms_h_addnav(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t
     int slot2_only = __atomic_load_n(&g_nav_slot2, __ATOMIC_RELAXED);
     nav_plan_t p = nav_plan(&t, g_nav_rec, g_nav_nrec, native, slot2_only);
     if (p.unreadable) {
-        if (st == NAV_FAILED) return 0;
+        if (st == NAV_FAILED) return g_nav_nrec ? nav_failed_no_add(map, "the surface table is unreadable") : 0;
         if (!g_nav_nrec) {   // nothing of ours can be loaded: the old rule from here on, starting with this (stock) add
             nav_set_state(NAV_FAILED, "surface table unreadable: stock add, one AI map per session");
             LOGW("nav: map=%d surface table unreadable (mgr %p); stock AddNavMeshData, one-map-per-session rule from now on", map, mgr);
@@ -260,7 +324,9 @@ static uintptr_t ms_h_addnav(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t
         nav_set_session(map);
         return (uintptr_t)cnr_ret_stub;
     }
-    if (st == NAV_FAILED) return 0;   // after a failure: stock add (the lock keeps this map the loaded one)
+    // after a failure: never add next to a surface of ours that is still loaded (whatever map this battle asks for); with
+    // none left, the stock add (the lock keeps this map the loaded one)
+    if (st == NAV_FAILED) return nav_leftovers(&t, g_nav_rec, g_nav_nrec, 0, 0) > 0 ? nav_failed_no_add(map, "a surface of ours is still loaded") : 0;
     // 4. remove our surfaces
     int before = t.n, unloaded = 0, slot2 = 0;
     for (int i = 0; i < p.nunload; i++) { g_nav_eng.unload(mgr, p.unload[i]); unloaded++; }
@@ -296,20 +362,26 @@ static uintptr_t ms_h_addnav(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t
     g_nav_nrec = 0;   // every recorded surface is verified gone
     int32_t id = g_nav_eng.addnav((void *)a0, 0);
     nav_read(mgr, &t);
-    int i = nav_find_id(&t, id);
-    if (id && i >= 0) { g_nav_rec[0].id = id; g_nav_rec[0].native = native; g_nav_rec[0].map = map; g_nav_nrec = 1; }
-    else if (i < 0 && nav_find_data(&t, native) >= 0) {   // id not found but the data is: record it by its record
-        int j = nav_find_data(&t, native);
-        g_nav_rec[0].id = t.s[j].id; g_nav_rec[0].native = native; g_nav_rec[0].map = map; g_nav_nrec = 1;
-    }
+    int i = nav_find_id(&t, id), j = i < 0 ? nav_find_data(&t, native) : -1;
+    int32_t rid = (id && i >= 0) ? id : j >= 0 ? t.s[j].id : id;   // by id; else by its data pointer; else the returned id
+    // recorded even when the re-read misses it (UnloadData on a missing id is a no-op; the data pointer still matches)
+    if (rid) { g_nav_rec[0].id = rid; g_nav_rec[0].native = native; g_nav_rec[0].map = map; g_nav_nrec = 1; }
     nav_set_session(map);
+    if (!t.ok) {   // cannot tell what is loaded now: the old rule from here on, this map pinned (the add itself ran)
+        char w[120];
+        snprintf(w, sizeof w, "surface table unreadable after the add: one AI map per session again, map %d pinned", map);
+        nav_set_state(NAV_FAILED, w);
+        LOGW("nav: added map=%d returned id=%d but the surface table is unreadable after the add%s: the one-map-per-session "
+             "rule is back for this run with map %d as the session map", map, id, g_nav_nrec ? " (recorded by the returned id)" : "", map);
+        return (uintptr_t)cnr_ret_stub;
+    }
     char dt[24] = "";
     if (g_diag) snprintf(dt, sizeof dt, " dt=%d", nav_dt_count(mgr));
-    if (i >= 0)
+    if (i >= 0 && id)
         LOGI("nav: added map=%d id=%d tiles=%llu links=%d surfaces=%d (asset tiles %d)%s", map, id, (unsigned long long)t.s[i].tiles,
              t.s[i].links, t.ok ? t.n : -1, nav_asset_tiles(native), dt);
     else
         LOGW("nav: added map=%d returned id=%d but no such surface in the table (surfaces=%d, asset tiles %d)%s%s", map, id,
-             t.ok ? t.n : -1, nav_asset_tiles(native), g_nav_nrec ? "; recorded by its data pointer" : "", dt);
+             t.n, nav_asset_tiles(native), j >= 0 ? "; recorded by its data pointer" : g_nav_nrec ? "; recorded by the returned id" : "", dt);
     return (uintptr_t)cnr_ret_stub;
 }

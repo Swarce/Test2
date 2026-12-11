@@ -31,9 +31,9 @@
 #include <string.h>
 
 // ---- swap state (one per app session) ----------------------------------------------------------------------------
-#define NAV_UNKNOWN 0    // not resolved yet
-#define NAV_READY   1    // libunity verified (build-id + words): the swap runs
-#define NAV_OFF    (-1)  // not verified, or switched off by a start marker: stock add, one AI map per session (old rule)
+#define NAV_UNKNOWN 0    // not resolved yet, or libunity verified but the AddNavMeshData hook not installed yet
+#define NAV_READY   1    // libunity verified (build-id + words) and the AddNavMeshData hook installed: the swap runs
+#define NAV_OFF    (-1)  // not verified, the hook not installed, or switched off by a start marker: stock add, one AI map per session (old rule)
 #define NAV_FAILED (-2)  // a removal did not verify: latched for the session, the old rule pins the map still loaded
 static inline const char *nav_state_name(int st) {
     return st == NAV_READY ? "ready" : st == NAV_OFF ? "off" : st == NAV_FAILED ? "failed" : "unknown";

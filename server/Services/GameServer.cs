@@ -276,12 +276,16 @@ public sealed class GameServer : IAsyncDisposable
         + "after a Hide and Seek match, other modes in the same game run play on the standard map without bots. Restart the "
         + "game before a team match (the game keeps one bot navigation map per run).</p>";
 
-    /// <summary>The same section while the loader reports the nav-mesh swap as active (embNAV2): the previous match's bot
-    /// navigation map is removed before the next one loads, so the caveat above does not apply.</summary>
+    /// <summary>The same section while the loader reports the nav-mesh swap as active (embNAV2: it checked this game build
+    /// and installed its hook; that is not yet proof that a removal works): the previous match's bot navigation map should
+    /// be removed before the next one loads, so the caveat above should not apply. Worded as expected behaviour until it is
+    /// confirmed on a device; a failed removal brings the caveat back.</summary>
     public const string HideAndSeekSwapNote =
         "<h2>Hide and Seek</h2><p>Hide and Seek plays on its own map (map 32) when the bot map bundle is installed. "
-        + "Bot map swap: <b>active</b>. The loader removes the previous match's bot navigation map before the next match "
-        + "loads its own, so every mode keeps its bots after a Hide and Seek match.</p>";
+        + "Bot map swap: <b>active</b> (the loader checked this game build and installed its hook). The previous match's "
+        + "bot navigation map is removed before the next match loads its own, so other modes should keep their bots after "
+        + "a Hide and Seek match (expected; not yet confirmed on a device). If a removal fails, this section shows the "
+        + "restart caveat again.</p>";
 
     /// <summary>The Hide and Seek section for the loader's reported swap state: the caveat stays unless the swap is active.</summary>
     public static string HideAndSeekSection(NavSwapState? nav)

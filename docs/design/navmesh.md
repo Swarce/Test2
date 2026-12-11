@@ -248,6 +248,11 @@ GNU build-id `f1ffdb3a3a4ea748`, ELF vaddrs; libil2cpp = RVAs).**
 three functions above, PurgeData and the instructions that pin the record offsets and strides), the relocated vtable
 slot (`[bias+0x13845B8] == bias+0x836FF4`) and AddNavMeshDataInternal's four words must match. Any mismatch =
 `mapsel: nav-swap off: <reason>` and the old rule. libunity not loaded yet: one retry at the first LoadNavMeshScenes.
+The state goes `ready` only once the check passed **and** boot.c installed the AddNavMeshData row below
+(`mapsel_nav_hook_result`, called with install_trace's result, the "row not wanted" case and the end-of-loop "NOT
+hooked" case). Until both, the state is `unknown` (the old rule, lock on); a hook that is refused or never decoded =
+`off` ("NavMesh::AddNavMeshData hook not installed (...)"), so the lock never drops while nothing would remove the
+previous surface. Both changes are taken under one small lock (gate thread and the main thread's one retry).
 
 **The hook.** `{ "NavMesh::AddNavMeshData", 0x6C68CEC, 0xA9BE57FE, TF_FUNC | TF_ARM, ms_h_addnav }` (the former
 TF_DIAG row, converted: one row per site; quiet mode installs 12 of 54 entry traces). Functional, so outside the
@@ -263,11 +268,16 @@ TF_DIAG row, converted: one row per site; quiet mode installs 12 of 54 entry tra
    of ours still there (by id or by data*), call slot 2 on its data pointer after the vptr check, re-read
    (`cnr_nav_slot2`: slot 2 only).
 5. **Clean** (no recorded id and no recorded data* left) → `AddNavMeshDataInternal(data, NULL)`, record `{id, native,
-   map}`, resume at `cnr_ret_stub` (the caller ignores w0).
+   map}`, resume at `cnr_ret_stub` (the caller ignores w0). The record is kept even when the re-read misses the
+   surface (by id, else by data*, else the returned id: UnloadData on a missing id is a no-op). A table unreadable
+   right after the add latches `failed` with this map pinned (the add ran, so this battle keeps its bots).
 6. **Not clean** (a surface survives both routes, or the table cannot be read with one of ours loaded) → nothing is
    added, `g_ms_botless = 1` (ms_h_initai skips InitAllAIPlayer, which runs next), the swap is latched `failed`: the
    session lock comes back with the map still loaded as the session map. Two overlapping meshes are never created.
-   After a failure a repeat of the pinned map still takes KEEP (no duplicate surface); anything else is the stock add.
+   After a failure a repeat of the pinned map still takes KEEP (no duplicate surface). Any other data while a surface
+   of ours is still loaded (or the table is unreadable with one recorded) adds nothing and makes that battle bot-less
+   too, whatever map it asks for (e.g. a battle reached without a new pick that reuses AIMapId); only with nothing of
+   ours left does the stock add run (the lock keeps the map).
 
 Scene-owned surfaces (scene NavMeshSettings) are never touched: only ids we added are unloaded. The only managed call
 is AddNavMeshDataInternal, after step 1; cnr_trace_common carries CFI, so if it threw anyway (e.g. the icall's thread
@@ -281,20 +291,21 @@ stock add run.
 row is offered again (15 rows: without the lock the session-safe first-map rule is gone too, so PartyWars on 15 is
 listed, as with `cnr_mapsel_multi`). `g_ms_session_map` keeps its meaning "the system map whose nav is loaded now".
 
-**State for the status page.** The loader writes `files/cnr_nav_state` (`pid N` / `state ready|off|failed` / `why
-...`) at the resolution and on a failure. The status page (`LoaderSwitches.NavSwap`, `GameServer.HideAndSeekSection`)
+**State for the status page.** The loader writes `files/cnr_nav_state` (`pid N` / `state ready|off|failed|unknown` /
+`why ...`) at the resolution, when the hook result arrives and on a failure. The status page (`LoaderSwitches.NavSwap`, `GameServer.HideAndSeekSection`)
 trusts it only with this process's pid; it drops the "restart before a team match" caveat only while the state is
 `ready`, and shows the state otherwise.
 
 **Logs (CNRBOOT, always on, one to three lines per battle):**
 
 ```
-mapsel: nav-swap ready (libunity f1ffdb3a3a4ea748 bias=0x..., 14 word groups ok): ...   # once; or: nav-swap off: <reason>
+mapsel: nav-swap ready (libunity f1ffdb3a3a4ea748 bias=0x..., 14 word groups ok, AddNavMeshData hooked): ...   # once; or: nav-swap off: <reason>
 nav: before map=3 surfaces=1 [id=1 data=0x.. tiles=N links=0]
 nav: unload UnloadData -> surfaces 1 -> 0, id1(map 32)=gone data 0x..=gone           (+ " slot2" if used; "(stale: ...)")
 nav: added map=3 id=2 tiles=M links=0 surfaces=1 (asset tiles M')
 nav: keep surface id=.. map=32 (same data 0x.. still loaded, tiles=..): nothing added
 nav: removal NOT verified (...): map 3 not added, this battle is bot-less, ...       # the failure path
+nav: map=55 not added after the failed removal (a surface of ours is still loaded): this battle is bot-less ...
 ```
 
 With `cnr_diag` each table line also carries ` dt=N` (the dtNavMesh surface count). Pass criteria for one swap: the old
@@ -312,6 +323,10 @@ NavMesh" lines, bots do not walk over floors of the previous map.
   the first battle (all latch the old rule without touching the engine).
 - After a failure the design returned the stock add for every later battle; a repeat of the pinned map now takes KEEP
   (no second identical surface, which is what a repeat added before the swap: log 11_12-00-59, second HnS on 32).
+- Review fixes (N1): `ready` waits for the installed AddNavMeshData hook (before, the libunity check alone dropped the
+  lock, even if the hook was then refused); the add's record survives a missed re-read and an unreadable table after
+  the add latches `failed`; after a failure no other data is added next to a surface of ours; the table log line is
+  clamped to its buffer.
 - The room list after an HnS match lists 15 rows, not 14 (PartyWars on 15, see above).
 - mapsel_hosttest did not redirect `MS_FILES` yet; it now runs in a scratch dir (build-boot.sh passes it).
 - Not built: the design's `cnr_diag` ghost probe (Warp a bot to a tile only the old map had): the Detour tile header
@@ -324,7 +339,10 @@ slot-2 only, unreadable, scene-owned surfaces), verification, the build-id note 
 fake slot 2 and a fake AddNavMeshDataInternal: the sequence 32 → 3 → 55 → 32 → 33 → 32 → 32 (one record after each
 step, ids increasing, KEEP on the direct repeat, no `botless=hns-session`), a released bundle, null / dead / unreadable
 data, the slot-2 fallback, the failure path (bot-less, latched, the next pick locked on the old map, KEEP after it),
-the HnS failure (the HnS session rule back, LoadNavMeshScenes skipped, records unchanged), `cnr_nav_slot2`, the slot-2
+the HnS failure (the HnS session rule back, LoadNavMeshScenes skipped, records unchanged), no add next to a leftover
+after a failure (other data, another map, an unreadable table), the add's surface missing from the re-read or the
+table unreadable after the add, `ready` only with both the libunity check and the hook (in either order; refused or
+never decoded = `off`), a garbage 7-record table log line, `cnr_nav_slot2`, the slot-2
 vptr check, a non-NavMeshData, unreadable tables, no manager, `cnr_nav_lock` (beats `cnr_mapsel_multi`, today's
 behaviour) and `cnr_no_mapsel`, and the state file. `browser_hosttest`: 15 rows after an HnS session with the swap
 ready, the HnS-only row after a failure. `diag_selftest`: the row, its flags and the quiet-mode install.
@@ -333,8 +351,10 @@ ready, the HnS-only row after a failure. `diag_selftest`: the row, its flags and
 
 **Device checklist (expected; to be confirmed on a device).**
 
-0. Fresh start, no markers: `mapsel: nav-swap ready (libunity f1ffdb3a3a4ea748 ...)`; `diag: quiet log ... 12 of 54
-   entry-trace hooks`; the status page shows "Bot map swap: active" and no restart caveat.
+0. Fresh start, no markers: `mapsel: nav-swap: libunity words ok; the one-map-per-session lock stays until the
+   AddNavMeshData hook is installed`, then `trace: hooked NavMesh::AddNavMeshData` and `mapsel: nav-swap ready
+   (libunity f1ffdb3a3a4ea748 ..., AddNavMeshData hooked)`; `diag: quiet log ... 12 of 54 entry-trace hooks`; the
+   status page shows "Bot map swap: active" and no restart caveat.
 1. HnS on 32: `nav: before map=32 surfaces=0` → `nav: added map=32 id=1 ... surfaces=1`; bots as in embROOM1.
 2. Team on 3 in the same run: `mapsel: mode=2 ... lock=off (nav swap)` without `botless=hns-session`; `nav: before
    map=3 surfaces=1 [id=1 ...]` (or `surfaces=0` and `(stale ...)`: then the stock teardown already released the

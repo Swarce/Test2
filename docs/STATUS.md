@@ -2326,8 +2326,23 @@ project key (cert bfa12fc0…4928). Content and device checklist: [embROOM1 buil
   `d6d3a67e339e5f66c81527491ddb515ffa9afa113401e17206aa2fafb127904b`; libcnrsrv.so (build-srv13.sh; generators OK: 615
   weapon grades, baked tables, 464 armors, 129 endpoints) sha256
   `fd4376079b387e19639bcbe1b7ac07d4a9c9fc6c089a94d94243abbac19f2ee6`; exports unchanged.
-- **What the next device log should show** (expected; to be confirmed on a device): at start `mapsel: nav-swap ready
-  (libunity f1ffdb3a3a4ea748 ...)` and `diag: quiet log ... 12 of 54 entry-trace hooks`; HnS on 32 `nav: before map=32
+- **N1 review fixes (2026-12-11):** the swap goes `ready` (lock off, every row, "Bot map swap: active") only once the
+  libunity check passed **and** the `NavMesh::AddNavMeshData` hook is installed (boot.c reports the row's install
+  result through `mapsel_nav_hook_result`; until then `unknown` with the lock on, a refused or never-decoded hook =
+  `off`); the added surface is recorded even when the re-read misses it, and a table unreadable right after the add
+  latches `failed` with that map pinned; after a failure no other data is added while a surface of ours is still loaded
+  (or the table is unreadable with one recorded): that battle is bot-less whatever map it asks for; the table log line
+  is clamped to its buffer; the status page text is worded as expected behaviour ("should keep their bots ...
+  (expected; not yet confirmed on a device)"); hook counts in embedded-server.md / server-browser.md are 12 + 42.
+  Tests: mapsel_hosttest gains the hook-order cases, the post-failure no-add cases, the missed / unreadable re-read and a
+  garbage-table log line (also run under ASan/UBSan on the host); NavSwapLoaderTests checks the boot.c hook-result
+  calls and the hedged page text. dotnet: 1106 tests (1105 pass + 1 skipped with the real-game variables, 1079 + 27
+  without); build-boot.sh all host self-tests pass; libcnrboot.so sha256
+  `dc608e8b04c935b0917ce426116371c1be49a3ec78d082f279b158229526175b`; libcnrsrv.so (status page text; generators OK)
+  sha256 `1b6f3ea34af9d3f5ac1e7d1bfb238f9baec5011605ef0ca373977f94e33f0d8b`.
+- **What the next device log should show** (expected; to be confirmed on a device): at start `mapsel: nav-swap: libunity
+  words ok; the one-map-per-session lock stays until the AddNavMeshData hook is installed`, `trace: hooked
+  NavMesh::AddNavMeshData`, then `mapsel: nav-swap ready (libunity f1ffdb3a3a4ea748 ..., AddNavMeshData hooked)` and `diag: quiet log ... 12 of 54 entry-trace hooks`; HnS on 32 `nav: before map=32
   surfaces=0` → `nav: added map=32 id=1`; then Team in the same run `mapsel: mode=2 ... lock=off (nav swap)` with no
   `botless=hns-session`, `nav: unload UnloadData -> surfaces 1 -> 0, id1(map 32)=gone ...` (or `surfaces=0` with
   `(stale ...)`, meaning the stock teardown already released the bundle: record which), `nav: added map=3 id=2`, moving

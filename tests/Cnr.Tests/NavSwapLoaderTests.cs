@@ -32,6 +32,13 @@ public sealed partial class NavSwapLoaderTests
         Assert.Matches(new Regex(@"#define\s+CNR_TRACE_DIAG_EXPECTED\s+42\b"), t);
         Assert.Matches(new Regex(@"#include\s+""mapsel_nav\.c"""), Native("mapsel.c"));
         Assert.Matches(new Regex(@"mapsel_nav_install\(\);"), Native("boot.c"));
+        // READY waits for the hook: boot.c reports the row's install result, a refusal, an unwanted row and a row never hooked
+        var boot = Native("boot.c");
+        Assert.Matches(new Regex(@"handler == ms_h_addnav\) mapsel_nav_hook_result\(r > 0,"), boot);
+        Assert.Matches(new Regex(@"handler == ms_h_addnav\) mapsel_nav_hook_result\(0, ""row not wanted""\)"), boot);
+        Assert.Matches(new Regex(@"NOT hooked[^\n]*\n[^\n]*handler == ms_h_addnav\) mapsel_nav_hook_result\(0,"), boot);
+        var nav = Native("mapsel_nav.c");
+        Assert.Contains("if (g_nav_hook > 0) { nav_set_state(NAV_READY, why);", nav, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -90,6 +97,8 @@ public sealed partial class NavSwapLoaderTests
         Assert.DoesNotContain("Restart the game before a team match", page);
         Assert.Contains(GameServer.HideAndSeekSwapNote, page);
         Assert.Contains("Bot map swap: <b>active</b>", page);
+        Assert.Contains("should keep their bots after a Hide and Seek match (expected; not yet confirmed on a device)", page);
+        Assert.DoesNotContain("every mode keeps its bots", page);                  // no device claim while unconfirmed
 
         File.WriteAllText(state, $"pid {Environment.ProcessId}\nstate failed\nwhy a removal did not verify (a surface survived): one AI map per session again, map 32 pinned\n");
         page = await Page();

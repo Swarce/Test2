@@ -66,6 +66,7 @@ static uint8_t f_vtbl[0x40], f_badvtbl[0x40], f_tiles[0x30 * 64];
 #define NMAPS 6
 static uint8_t f_nat[NMAPS][0x100], f_wrap[NMAPS][0x20];   // native NavMeshData objects and their managed wrappers
 static int f_n, f_next_id, f_unload_works, f_slot2_works, f_unload_calls, f_slot2_calls, f_add_calls;
+static int f_add_hides, f_add_corrupts;   // the add's surface is not in the re-read table / the table is unreadable after it
 static void f_sync(void) {   // vector end and the dtNavMesh mirror follow the record count
     p64(f_mgr + NAV_MGR_BEGIN, f_vec); p64(f_mgr + NAV_MGR_END, f_vec + (size_t)f_n * NAV_REC_STRIDE);
     p64(f_mgr + NAV_MGR_DT, f_dt); p64(f_dt + NAV_DT_BEGIN, f_dtvec); p64(f_dt + NAV_DT_END, f_dtvec + (size_t)f_n * NAV_DT_STRIDE);
@@ -99,12 +100,13 @@ static int32_t f_addnav(void *data, const void *mi) {
     CHECK(mi == 0, "AddNavMeshDataInternal called with a MethodInfo");
     memcpy(&native, (uint8_t *)data + NAV_WRAPPER_PTR, 8);
     f_next_id++;
-    f_append(f_next_id, native, 10 + (uint64_t)f_next_id);
+    if (!f_add_hides) f_append(f_next_id, native, 10 + (uint64_t)f_next_id);
+    if (f_add_corrupts) p64(f_mgr + NAV_MGR_END, f_vec + 5);
     return f_next_id;
 }
 static void nav_world(int state) {   // a fresh app session with the swap in `state`
     memset(f_mgr, 0, sizeof f_mgr); f_n = 0; f_sync();
-    f_next_id = 0; f_unload_works = f_slot2_works = 1; f_unload_calls = f_slot2_calls = f_add_calls = 0;
+    f_next_id = 0; f_unload_works = f_slot2_works = 1; f_unload_calls = f_slot2_calls = f_add_calls = 0; f_add_hides = f_add_corrupts = 0;
     for (int i = 0; i < NMAPS; i++) {
         memset(f_nat[i], 0, sizeof f_nat[i]); memset(f_wrap[i], 0, sizeof f_wrap[i]);
         p64(f_nat[i], f_vtbl);
@@ -114,6 +116,7 @@ static void nav_world(int state) {   // a fresh app session with the swap in `st
     g_nav_eng.getmgr = f_getmgr; g_nav_eng.unload = f_unload; g_nav_eng.cleanup = f_cleanup; g_nav_eng.addnav = f_addnav;
     g_nav_eng.vptr = (uintptr_t)f_vtbl;
     g_nav_nrec = 0; g_nav_slot2 = 0; g_nav_force_lock = 0; g_ms_botless_next = 0;
+    g_nav_hook = g_nav_verified = state == NAV_READY;   // READY = libunity verified and the AddNavMeshData hook installed
     nav_set_state(state, "host test");
 }
 // One battle: LoadNavMeshScenes(map), then (unless it took the bot-less path) AddNavMeshData(wrapper), as the game does.
@@ -190,7 +193,60 @@ static void test_nav_swap(void) {
     CHECK(AIM(28, 28), "next pick locked on the map still loaded (28)");
     CHECK(battle(28, 5) == stub && f_add_calls == adds && f_n == 1 && g_ms_botless == 0, "after the failure: same map kept, bots");
     p64(f_wrap[5] + NAV_WRAPPER_PTR, f_nat[0]);   // the bundle was reloaded: same map, another object
-    CHECK(battle(28, 5) == 0, "after the failure: anything else is the stock add (the lock keeps the map)");
+    CHECK(battle(28, 5) == stub && f_add_calls == adds && f_n == 1 && g_ms_botless == 1,
+          "after the failure: other data while a surface of ours is loaded -> nothing added, bot-less");
+    CHECK(battle(55, 2) == stub && f_add_calls == adds && f_n == 1 && g_ms_botless == 1,
+          "after the failure: another map without a new pick (AIMapId reused) -> nothing added, bot-less");
+    f_n = 0; f_sync();   // our surface went away after all
+    CHECK(battle(28, 5) == 0 && g_ms_botless == 0, "after the failure, nothing of ours left: the stock add (the lock keeps the map)");
+    nav_world(NAV_READY);
+    CHECK(battle(32, 0) == stub, "32");
+    f_unload_works = f_slot2_works = 0;
+    CHECK(battle(3, 1) == stub && g_nav_state == NAV_FAILED, "failure on 3");
+    p64(f_mgr + NAV_MGR_END, f_vec + 5);   // the table turns unreadable
+    adds = f_add_calls;
+    CHECK(battle(32, 0) == stub && f_add_calls == adds && g_ms_botless == 1, "after the failure, table unreadable with ours recorded: nothing added");
+
+    printf("nav swap: the add's surface missing from the re-read table / the table unreadable after the add\n");
+    nav_world(NAV_READY);
+    f_add_hides = 1;
+    CHECK(battle(32, 0) == stub && f_n == 0 && g_nav_nrec == 1 && g_nav_rec[0].id == 1 && g_nav_state == NAV_READY,
+          "id not in the table: recorded by the returned id anyway");
+    f_add_hides = 0;
+    CHECK(battle(3, 1) == stub && only(2, 1) && g_nav_state == NAV_READY, "next battle: the missing id is stale, plain add");
+    f_add_corrupts = 1;
+    CHECK(battle(55, 2) == stub && g_nav_state == NAV_FAILED && g_nav_nrec == 1 && g_nav_rec[0].id == 3 && g_ms_session_map == 55 &&
+          g_ms_botless == 0 && ms_session_lock_now() == 1 && state_file_has("state failed"),
+          "unreadable after the add: recorded, latched FAILED, 55 pinned, bots kept");
+    f_add_corrupts = 0; f_sync();
+    adds = f_add_calls;
+    CHECK(battle(55, 2) == stub && f_add_calls == adds && only(3, 2) && g_ms_botless == 0, "then the same map: kept");
+    CHECK(battle(3, 1) == stub && f_add_calls == adds && only(3, 2) && g_ms_botless == 1, "then another map: nothing added, bot-less");
+
+    printf("nav swap: READY needs the AddNavMeshData hook (boot.c install result), in either order\n");
+    reset(); g_ms_ready = ~0ULL; g_ms_loadable = ~0ULL;
+    nav_world(NAV_UNKNOWN);
+    nav_tlock(); nav_verified_locked("libunity test words ok"); nav_tunlock();
+    CHECK(g_nav_state == NAV_UNKNOWN && ms_session_lock_now() == 1 && state_file_has("state unknown"), "verified, hook pending: lock on");
+    CHECK(ms_h_addnav((uintptr_t)f_wrap[0], 0, 0, 0, 0) == 0 && f_add_calls == 0, "hook pending: stock add");
+    mapsel_nav_hook_result(0, "install refused");
+    CHECK(g_nav_state == NAV_OFF && strstr(g_nav_why, "AddNavMeshData hook not installed (install refused)") && ms_session_lock_now() == 1,
+          "hook refused: off, lock on (%s)", g_nav_why);
+    join(7); CHECK(battle(32, 0) == 0, "32 (stock add)"); join(2);
+    CHECK(g_ms_botless_next == 1, "hook refused: the old rule (botless=hns-session after an HnS match)");
+    nav_world(NAV_UNKNOWN);
+    mapsel_nav_hook_result(1, "x");
+    CHECK(g_nav_state == NAV_UNKNOWN && ms_session_lock_now() == 1, "hook in, libunity not verified yet: lock on");
+    nav_tlock(); nav_verified_locked("libunity test words ok"); nav_tunlock();
+    CHECK(g_nav_state == NAV_READY && ms_session_lock_now() == 0 && state_file_has("state ready\nwhy libunity test words ok"), "hook then verified: ready");
+    nav_world(NAV_UNKNOWN);
+    nav_tlock(); nav_verified_locked("libunity test words ok"); nav_tunlock();
+    mapsel_nav_hook_result(1, "x");
+    CHECK(g_nav_state == NAV_READY && ms_session_lock_now() == 0 && state_file_has("state ready\nwhy libunity test words ok"), "verified then hook: ready");
+    nav_world(NAV_UNKNOWN);
+    mapsel_nav_hook_result(0, "first word never matched");
+    nav_tlock(); nav_verified_locked("libunity test words ok"); nav_tunlock();
+    CHECK(g_nav_state == NAV_OFF && ms_session_lock_now() == 1, "hook never installed, then verified: off, lock on");
 
     printf("nav swap: HnS failure -> the HnS session rule is back (other modes bot-less, LoadNavMeshScenes skipped, no add)\n");
     reset(); g_ms_ready = ~0ULL; g_ms_loadable = ~0ULL; nav_world(NAV_READY);
@@ -246,6 +302,10 @@ static void test_nav_swap(void) {
     unlink(MS_MARKER_MULTI);
     touch(MS_MARKER_OFF); nav_world(NAV_UNKNOWN); mapsel_nav_install(); unlink(MS_MARKER_OFF);
     CHECK(g_nav_state == NAV_OFF && strstr(g_nav_why, "cnr_no_mapsel"), "no_mapsel: %s", g_nav_why);
+    static nav_table_t big;   // a garbage table: 7 records of the widest values the log line can print
+    big.ok = 1; big.n = 7;
+    for (int i = 0; i < 7; i++) { big.s[i].id = INT32_MIN; big.s[i].data = ~0ULL; big.s[i].tiles = ~0ULL; big.s[i].links = INT32_MIN; }
+    nav_log_table("garbage", 0, &big, 0);   // stays inside its buffer (truncated line, no " ..." past the end)
     g_diag = 1; nav_world(NAV_READY);   // the cnr_diag witness only adds a dt= count to the lines
     CHECK(battle(32, 0) == stub && battle(3, 1) == stub && only(2, 1), "with cnr_diag");
     g_diag = 0;
