@@ -202,7 +202,8 @@ public sealed class GameServer : IAsyncDisposable
 
     /// <summary>
     /// The status page's live-workshop controls (design §L.3.8, checker C2), all on loopback: POST
-    /// <c>/cnr/live-workshop/off|on</c> (writes or deletes the internal kill-switch marker), POST <c>/cnr/bridge-check</c>
+    /// <c>/cnr/live-workshop/off|on</c> (writes or deletes the internal kill-switch marker), POST
+    /// <c>/cnr/diagnostics/on|off</c> and <c>/cnr/navswap/on|off</c> (the loader's markers, from the next start), POST <c>/cnr/bridge-check</c>
     /// (the HTTPS bridge self-check, expected E_IO on the device) and GET <c>/cnr/bridge-echo</c> (the URL that check
     /// names; it logs only the header names). Null for any other path.
     /// </summary>
@@ -222,6 +223,14 @@ public sealed class GameServer : IAsyncDisposable
                 return Task.FromResult(StatusPage(!Loader.SetDiag(diag) ? "The diagnostics switch could not be changed (see the log)."
                     : diag ? "Full diagnostics switched on: they start at the next start of the game."
                     : "Diagnostics switched off: the log is quiet from the next start of the game."));
+            }
+            case ("POST", "/cnr/navswap/on" or "/cnr/navswap/off"):
+            {
+                bool swap = req.Path.EndsWith("/on", StringComparison.Ordinal);
+                if (!Loader.Available) return Task.FromResult(StatusPage("There is no loader in this build."));
+                return Task.FromResult(StatusPage(!Loader.SetNavSwap(swap) ? "The bot map swap switch could not be changed (see the log)."
+                    : swap ? "Bot map swap switched on: the loader tries it again from the next start of the game."
+                    : "Bot map swap switched off: from the next start of the game, one bot map per game run (restart before a team match after Hide and Seek)."));
             }
             case ("POST", "/cnr/bridge-check"):
                 return BridgeCheck();
@@ -295,6 +304,21 @@ public sealed class GameServer : IAsyncDisposable
         return HideAndSeekNote + "<p>Bot map swap: <b>" + System.Net.WebUtility.HtmlEncode(state) + "</b>.</p>";
     }
 
+    /// <summary>The status page's bot map swap switch (embNAV2): it writes or deletes the loader's <c>cnr_nav_lock</c>
+    /// marker, read at the next start. Off shows who switched it off (the player here, or the loader after a run that
+    /// stopped inside a swap).</summary>
+    public static string NavSwapSwitch(bool switchedOff, string note)
+    {
+        var sb = new StringBuilder("<p>Bot map swap switch: <b>");
+        sb.Append(switchedOff ? "off" : "on").Append("</b> from the next start of the game");
+        if (switchedOff && note.Length > 0) sb.Append(" (").Append(System.Net.WebUtility.HtmlEncode(note)).Append(')');
+        sb.Append(".</p>");
+        sb.Append(switchedOff
+            ? "<form method=\"post\" action=\"/cnr/navswap/on\"><button>Switch the bot map swap back on</button></form>"
+            : "<form method=\"post\" action=\"/cnr/navswap/off\"><button>Switch the bot map swap off (one bot map per game run)</button></form>");
+        return sb.ToString();
+    }
+
     private HttpResponse StatusPage(string? notice)
     {
         var sb = new StringBuilder();
@@ -325,7 +349,11 @@ public sealed class GameServer : IAsyncDisposable
                 ? "<form method=\"post\" action=\"/cnr/diagnostics/off\"><button>Switch diagnostics off</button></form>"
                 : "<form method=\"post\" action=\"/cnr/diagnostics/on\"><button>Switch diagnostics on</button></form>");
         }
-        if (Loader.Available) sb.Append(HideAndSeekSection(Loader.NavSwap));
+        if (Loader.Available)
+        {
+            sb.Append(HideAndSeekSection(Loader.NavSwap));
+            sb.Append(NavSwapSwitch(Loader.NavSwapSwitchedOff, Loader.NavLockNote));
+        }
         sb.Append("<h2>Counters</h2><pre>").Append(System.Net.WebUtility.HtmlEncode(Stats.Line())).Append("</pre>");
         sb.Append("</body></html>");
         return HttpResponse.Html(sb.ToString());

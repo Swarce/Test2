@@ -198,7 +198,10 @@ nothing from then on; `AIMapId` is a static that keeps the last pick, so full st
 exist, e.g. `1` for the first map-1 test; works with `--no-nav-pools` too), and since embNAV2, read once at the start:
 `cnr_nav_lock` (no nav swap, session lock on whatever `cnr_mapsel_multi` says: exactly the pre-embNAV2 behaviour) and
 `cnr_nav_slot2` (the swap uses only its slot-2 route; device test). `cnr_no_mapsel` present at the start also keeps
-the swap off.
+the swap off; created mid-run it stops the picker and guard as before, but the swap stays as decided at the start (a
+swap that stopped mid-run would leave the next stock add next to a surface of ours). `cnr_nav_lock` needs no adb: the
+status page's "Bot map swap switch" writes or deletes it (POST `/cnr/navswap/off|on`, from the next start), and the
+loader writes it itself after a run that stopped inside a swap (crash breadcrumb, below).
 
 Breadcrumbs: `mapsel: nav marker ok ... N maps nav-ready ...; pools on|off` (or the reason it is not trusted),
 `mapsel: mode=%d pool=%s pick=%d src=force|session|pending|pool|fallback|keep tag_was=...`,
@@ -291,6 +294,16 @@ stock add run.
 row is offered again (15 rows: without the lock the session-safe first-map rule is gone too, so PartyWars on 15 is
 listed, as with `cnr_mapsel_multi`). `g_ms_session_map` keeps its meaning "the system map whose nav is loaded now".
 
+**Crash breadcrumb (critic F1).** None of the engine calls has run on a device yet, so a fault in one must not repeat at
+every start. `ms_h_addnav` writes `files/cnr_nav_inflight` (`pid N map M`) just before the first engine call (all of
+UnloadData, slot 2 and AddNavMeshDataInternal live in `nav_swap_engine`, called only between the write and the
+unlink) and removes it after the last table re-read. A run that faults, is killed by an ANR, or has a managed exception
+unwind past the handler leaves it behind; the next resolution deletes it, writes `cnr_nav_lock` ("switched off by the
+loader: the previous run stopped inside a nav swap ...") and goes `off` with that reason (`mapsel: nav-swap:
+files/cnr_nav_inflight found ...`). The old rule then holds at every start until the player presses "Switch the bot
+map swap back on" on the status page, which shows the marker's first line. A kill in the few milliseconds of the
+calls (swiping the app away exactly then) gives a false positive with the same outcome.
+
 **State for the status page.** The loader writes `files/cnr_nav_state` (`pid N` / `state ready|off|failed|unknown` /
 `why ...`) at the resolution, when the hook result arrives and on a failure. The status page (`LoaderSwitches.NavSwap`, `GameServer.HideAndSeekSection`)
 trusts it only with this process's pid; it drops the "restart before a team match" caveat only while the state is
@@ -302,13 +315,16 @@ trusts it only with this process's pid; it drops the "restart before a team matc
 mapsel: nav-swap ready (libunity f1ffdb3a3a4ea748 bias=0x..., 14 word groups ok, AddNavMeshData hooked): ...   # once; or: nav-swap off: <reason>
 nav: before map=3 surfaces=1 [id=1 data=0x.. tiles=N links=0]
 nav: unload UnloadData -> surfaces 1 -> 0, id1(map 32)=gone data 0x..=gone           (+ " slot2" if used; "(stale: ...)")
-nav: added map=3 id=2 tiles=M links=0 surfaces=1 (asset tiles M')
-nav: keep surface id=.. map=32 (same data 0x.. still loaded, tiles=..): nothing added
-nav: removal NOT verified (...): map 3 not added, this battle is bot-less, ...       # the failure path
+nav: added map=3 id=2 tiles=M links=0 surfaces=1 (asset tiles M') in T ms (removal R ms, add A ms)
+nav: keep surface id=.. map=32 (same data 0x.. still loaded, tiles=..): nothing added in T ms
+nav: removal NOT verified (...) after T ms: map 3 not added, this battle is bot-less, ...   # the failure path
 nav: map=55 not added after the failed removal (a surface of ours is still loaded): this battle is bot-less ...
 ```
 
-With `cnr_diag` each table line also carries ` dt=N` (the dtNavMesh surface count). Pass criteria for one swap: the old
+With `cnr_diag` each table line also carries ` dt=N` (the dtNavMesh surface count). Battle-start cost (design §8.9,
+critic F3): `T` is the handler's time from entry; `A` is the AddNavMeshDataInternal call alone, the same icall the stock
+method makes, so the swap's extra cost per battle is `T - A` (removal, table reads, logging) without needing a stock run
+to compare against. Pass criteria for one swap: the old
 id and data are `gone`, the count is back to its pre-add value, the new record's tile count matches the asset's.
 Behavioural evidence: bots move on the new map, no "Failed to create agent because it is not close enough to the
 NavMesh" lines, bots do not walk over floors of the previous map.
@@ -331,6 +347,12 @@ NavMesh" lines, bots do not walk over floors of the previous map.
 - mapsel_hosttest did not redirect `MS_FILES` yet; it now runs in a scratch dir (build-boot.sh passes it).
 - Not built: the design's `cnr_diag` ghost probe (Warp a bot to a tile only the old map had): the Detour tile header
   layout in `m_NavMeshTiles` is unconfirmed and the probe moves a bot; the table witness and the tile counts stand in.
+  No `Warp(probe)` line is expected on a device; the ` dt=N` count (with `cnr_diag`) and the asset tile count replace it.
+- The research design's checklist step 3 said "FFA on 55"; FFA has no pool (`MS_POOL_FFA` is 0 in mapsel_pure.h) and
+  plays 33, as the checklist below says.
+- Critic fixes (embNAV2 final): the status-page switch for `cnr_nav_lock` and the crash breadcrumb (above), the
+  battle-start timings on the added / keep / failure lines, and host coverage of a removal that fails before a Hide and
+  Seek battle (a bot-less mode-7 battle; hns_hosttest runs a zero-bot round).
 
 **Tests.** `mapsel_selftest` (build-boot.sh): the session lock in all 32 combinations, the table geometry (stride,
 end < begin, > 64 records, null-ish base), parse / find, every plan (add, unload + add, keep, stale, several records,
@@ -344,9 +366,15 @@ after a failure (other data, another map, an unreadable table), the add's surfac
 table unreadable after the add, `ready` only with both the libunity check and the hook (in either order; refused or
 never decoded = `off`), a garbage 7-record table log line, `cnr_nav_slot2`, the slot-2
 vptr check, a non-NavMeshData, unreadable tables, no manager, `cnr_nav_lock` (beats `cnr_mapsel_multi`, today's
-behaviour) and `cnr_no_mapsel`, and the state file. `browser_hosttest`: 15 rows after an HnS session with the swap
+behaviour) and `cnr_no_mapsel`, the state file, a removal failing before an HnS battle (Team on 3 then HnS on 32: a
+bot-less mode-7 battle, 3 pinned, the next Team pick on 3 with bots), and the crash breadcrumb (present during every
+fake engine call, gone after every handler return; found at the start: `off`, deleted, `cnr_nav_lock` written; the next
+start still off; off until the marker is deleted). `hns_hosttest`: a zero-bot HnS round (only the human: edges logged,
+no roles, the round ends at the draw). `browser_hosttest`: 15 rows after an HnS session with the swap
 ready, the HnS-only row after a failure. `diag_selftest`: the row, its flags and the quiet-mode install.
-`NavSwapLoaderTests` (dotnet): the row, the lock call sites, the state file format and the status page; with
+`NavSwapLoaderTests` (dotnet): the row, the lock call sites, the state file format, the status page, the swap switch
+(POST `/cnr/navswap/off|on` writes / deletes `cnr_nav_lock`, the loader's note shown encoded) and the breadcrumb
+bracketing (every engine call inside `nav_swap_engine`, called only between the write and the unlink); with
 `CNR_XAPK` every libunity word, the build-id, the vtable relocations and the libil2cpp words on the player's copy.
 
 **Device checklist (expected; to be confirmed on a device).**
@@ -363,11 +391,20 @@ ready, the HnS-only row after a failure. `diag_selftest`: the row, its flags and
 3. FFA (33), HnS on 32 again, Team on stock 33, a mode on stock 1: one surface after each step; HnS bots hide and seek.
 4. HnS on 32 twice in a row: `nav: keep surface id=.. map=32 (same data ...)`; bots fine.
 5. With `cnr_diag`: the ` dt=` counts follow the surface counts.
-6. `cnr_nav_slot2`: `nav: unload slot2 -> ...`, same pass criteria.
-7. `cnr_nav_lock`: `nav-swap off: files/cnr_nav_lock ...` and today's behaviour (`botless=hns-session` after HnS).
+6. `cnr_nav_slot2` (adb, device test only): `nav: unload slot2 -> ...`, same pass criteria.
+7. Status page "Switch the bot map swap off", then a restart: `nav-swap off: files/cnr_nav_lock at the start (forced)`,
+   "Bot map swap switch: off" and today's behaviour (`botless=hns-session` after HnS); "Switch the bot map swap back
+   on" and a restart: ready again.
 8. Room list after an HnS match: every row (15) with bots.
-9. No crash or ANR at battle start; battle-start time unchanged. A `removal NOT verified` line is a device result to
-   analyse (bot-less battle, lock back, the status page says "failed"), not a crash.
+9. No crash or ANR at battle start. The `added` lines carry `in T ms (removal R ms, add A ms)`: record `T - A` (the
+   swap's own cost; expected a few ms). A `removal NOT verified` line is a device result to analyse (bot-less battle,
+   lock back, the status page says "failed"), not a crash.
+10. If a removal is NOT verified right before a Hide and Seek battle: that HnS round has no bots (only the player; the
+   stock draw hands out no roles with 5 or fewer characters, so it may end at the draw); it should start and end
+   without errors, and the next pick stays on the pinned map with bots.
+11. After a crash or a forced stop during a battle start: the next start logs `mapsel: nav-swap: files/cnr_nav_inflight
+   found ...` and `nav-swap off: the previous run stopped inside a nav swap`, the status page shows the switch off with
+   the loader's note. No ghost-probe (`Warp`) line is expected anywhere.
 
 ## Dev CLI
 

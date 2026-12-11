@@ -527,14 +527,20 @@ K6/K7.8), map 32 first, with the accepted caveat that a team match later in the 
   bot-less match plays on the stock map 33 (S4 review R1; KEEP modes too): 32 has no cop / robber / solo births, so a
   team or FFA human would have no spawn point on it, and a bot-less pick loads no nav mesh, so 33 costs nothing. The
   room list then shows only the HnS row. A session that started on a team map plays HnS
-  on that map (with the W0 spawn fallbacks). Without the nav bundle (32 not nav-ready) HnS keeps map 33, as before.
+  on that map (with the W0 spawn fallbacks). One more bot-less case since embNAV2: when the swap's removal does not
+  verify right before an HnS battle (e.g. Team on 3, then HnS on 32), that HnS battle adds no nav and has no bots (only
+  the human; the stock draw hands out no roles with 5 or fewer characters, so the round may end at the draw; W1's
+  controller idles with an empty table), and the session stays on 3 (host-tested in mapsel_hosttest and hns_hosttest;
+  expected; to be confirmed on a device). Without the nav bundle (32 not nav-ready) HnS keeps map 33, as before.
   `files/cnr_no_hns` (hide and seek off) turns the pool and the session class off as well (S4 review R4; `ms_in_t.no_hns`,
   checked at every Match): HnS then plays the stock map 33 (`hns=off` in the mapsel line).
 - **Room list:** the HnS row is on 32 before the first match; after a session that started on 33 it stays listed on 33
   (`ms_stock_row`); after an HnS session it is the only row.
 - **Status page:** the caveat is on `/cnr/status` ("Hide and Seek ... Restart the game before a team match") unless the
   loader reports the nav swap as active in this run (`files/cnr_nav_state`, embNAV2): then the page says "Bot map swap:
-  active" instead; otherwise it shows the swap state (off / failed / not reported) under the caveat.
+  active" instead; otherwise it shows the swap state (off / failed / not reported) under the caveat. Below it the "Bot
+  map swap switch" turns the swap off or back on from the next start (`cnr_nav_lock`); the loader switches it off
+  itself after a run that stopped inside a swap ([navmesh.md](navmesh.md#nav-mesh-swap-embnav2), crash breadcrumb).
 - **Nav coverage of 32 (checker K4):** the mesh keeps 644 of 4108 m2 (16 %), 17 nav points, 3 with cover. Every hider
   and seeker birth is on the kept island, so bot hiders and seekers start and stay there; a human who hides on the
   other 84 % can only be found from line-of-sight positions on the mesh. Cheap mitigations in W1: bot targeting and

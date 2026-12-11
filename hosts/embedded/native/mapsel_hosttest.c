@@ -67,6 +67,8 @@ static uint8_t f_vtbl[0x40], f_badvtbl[0x40], f_tiles[0x30 * 64];
 static uint8_t f_nat[NMAPS][0x100], f_wrap[NMAPS][0x20];   // native NavMeshData objects and their managed wrappers
 static int f_n, f_next_id, f_unload_works, f_slot2_works, f_unload_calls, f_slot2_calls, f_add_calls;
 static int f_add_hides, f_add_corrupts;   // the add's surface is not in the re-read table / the table is unreadable after it
+static int f_no_crumb;                    // engine calls made while files/cnr_nav_inflight was missing (must stay 0)
+static void f_crumb(void) { if (access(MS_NAV_INFLIGHT, F_OK) != 0) f_no_crumb++; }
 static void f_sync(void) {   // vector end and the dtNavMesh mirror follow the record count
     p64(f_mgr + NAV_MGR_BEGIN, f_vec); p64(f_mgr + NAV_MGR_END, f_vec + (size_t)f_n * NAV_REC_STRIDE);
     p64(f_mgr + NAV_MGR_DT, f_dt); p64(f_dt + NAV_DT_BEGIN, f_dtvec); p64(f_dt + NAV_DT_END, f_dtvec + (size_t)f_n * NAV_DT_STRIDE);
@@ -85,18 +87,18 @@ static void f_append(int32_t id, uintptr_t native, uint64_t tiles) {
 }
 static void *f_getmgr(void) { return f_mgr; }
 static void f_unload(void *mgr, int32_t id) {
-    f_unload_calls++;
+    f_unload_calls++; f_crumb();
     if (mgr != f_mgr || !f_unload_works) return;
     for (int i = 0; i < f_n; i++) if (f_id(i) == id) { f_del(i); return; }   // a missing id is a no-op, as in the engine
 }
 static void f_cleanup(void *native) {
-    f_slot2_calls++;
+    f_slot2_calls++; f_crumb();
     if (!f_slot2_works) return;
     for (int i = f_n - 1; i >= 0; i--) if (f_data(i) == (uintptr_t)native) f_del(i);   // PurgeData: by data pointer
 }
 static int32_t f_addnav(void *data, const void *mi) {
     uintptr_t native = 0;
-    f_add_calls++;
+    f_add_calls++; f_crumb();
     CHECK(mi == 0, "AddNavMeshDataInternal called with a MethodInfo");
     memcpy(&native, (uint8_t *)data + NAV_WRAPPER_PTR, 8);
     f_next_id++;
@@ -123,7 +125,9 @@ static void nav_world(int state) {   // a fresh app session with the swap in `st
 static uintptr_t battle(int map, int w) {
     mapsel_battle_start();
     if (ms_h_navload(0, (uintptr_t)map, 0, 0, 0)) return 1;   // bot-less: LoadNavMeshScenes skipped, no add
-    return ms_h_addnav(w < 0 ? 0 : (uintptr_t)f_wrap[w], 0, 0, 0, 0);
+    uintptr_t r = ms_h_addnav(w < 0 ? 0 : (uintptr_t)f_wrap[w], 0, 0, 0, 0);
+    CHECK(access(MS_NAV_INFLIGHT, F_OK) != 0, "map %d: the crash breadcrumb is still there after the handler returned", map);
+    return r;
 }
 static int only(int32_t id, int w) { return f_n == 1 && f_id(0) == id && f_data(0) == (uintptr_t)f_nat[w] && g_nav_nrec == 1 && g_nav_rec[0].id == id; }
 static void touch(const char *f) { int fd = open(f, O_WRONLY | O_CREAT, 0600); if (fd >= 0) close(fd); }
@@ -309,6 +313,44 @@ static void test_nav_swap(void) {
     g_diag = 1; nav_world(NAV_READY);   // the cnr_diag witness only adds a dt= count to the lines
     CHECK(battle(32, 0) == stub && battle(3, 1) == stub && only(2, 1), "with cnr_diag");
     g_diag = 0;
+
+    printf("nav swap: a removal fails before a Hide and Seek battle (Team on 3, then HnS on 32) -> a bot-less mode-7 battle\n");
+    reset(); g_ms_ready = ~0ULL; g_ms_loadable = ~0ULL; nav_world(NAV_READY);
+    ms_set_pending(3); join(2);
+    CHECK(AIM(3, 3) && battle(3, 1) == stub && only(1, 1), "Team on 3 added as id 1");
+    join(7);
+    CHECK(AIM(32, 32) && g_ms_botless_next == 0, "HnS on 32 with the swap ready");
+    f_unload_works = f_slot2_works = 0;   // both removal routes are no-ops
+    adds = f_add_calls;
+    CHECK(battle(32, 0) == stub && f_add_calls == adds && g_ms_botless == 1 && g_nav_state == NAV_FAILED, "HnS on 32: nothing added, bot-less");
+    CHECK(ms_h_initai(0, 0, 0, 0, 0) == stub, "the HnS battle has no bots (InitAllAIPlayer skipped; hns_hosttest runs a zero-bot round)");
+    CHECK(f_n == 1 && f_id(0) == 1 && g_ms_session_map == 3 && ms_session_lock_now() == 1, "3 still loaded, pinned, lock back");
+    join(2);
+    CHECK(AIM(3, 3) && g_ms_botless_next == 0, "next Team pick locked on 3, with bots");
+    CHECK(battle(3, 1) == stub && f_add_calls == adds && only(1, 1) && g_ms_botless == 0, "3 kept (KEEP), bots");
+
+    printf("nav swap: crash breadcrumb files/cnr_nav_inflight -> off at the next start, cnr_nav_lock written, and it stays off\n");
+    nav_world(NAV_READY);
+    CHECK(battle(32, 0) == stub && battle(3, 1) == stub && f_no_crumb == 0, "every engine call ran with the breadcrumb present");
+    touch(MS_NAV_INFLIGHT);   // a run that stopped inside the engine calls
+    nav_world(NAV_UNKNOWN); mapsel_nav_install();
+    CHECK(g_nav_state == NAV_OFF && strstr(g_nav_why, "the previous run stopped inside a nav swap") && g_nav_force_lock == 1,
+          "after a crash: %s", g_nav_why);
+    CHECK(access(MS_NAV_INFLIGHT, F_OK) != 0 && access(MS_MARKER_NAV_LOCK, F_OK) == 0, "breadcrumb deleted, lock marker written");
+    CHECK(ms_session_lock_now() == 1 && state_file_has("state off\nwhy the previous run stopped inside a nav swap"), "lock on, state file says why");
+    {
+        char b[256] = { 0 };
+        int fd = open(MS_MARKER_NAV_LOCK, O_RDONLY);
+        ssize_t n = fd >= 0 ? read(fd, b, sizeof b - 1) : -1;
+        if (fd >= 0) close(fd);
+        CHECK(n > 0 && strstr(b, "switched off by the loader") && strstr(b, "status page"), "lock marker text: %s", b);
+    }
+    nav_world(NAV_UNKNOWN); mapsel_nav_install();   // the next start: still off (the marker), until the status-page switch
+    CHECK(g_nav_state == NAV_OFF && strstr(g_nav_why, "cnr_nav_lock at the start") && g_nav_force_lock == 1, "next start: %s", g_nav_why);
+    unlink(MS_MARKER_NAV_LOCK);   // the status page's "switch the bot map swap back on"
+    nav_world(NAV_UNKNOWN); mapsel_nav_install();
+    CHECK(g_nav_force_lock == 0 && strstr(g_nav_why, "libunity.so not loaded"), "switched back on: the normal resolution (%s)", g_nav_why);
+    CHECK(f_no_crumb == 0, "%d engine call(s) without the breadcrumb", f_no_crumb);
 }
 
 int main(int argc, char **argv) {
@@ -316,7 +358,7 @@ int main(int argc, char **argv) {
     if (img == MAP_FAILED) { printf("mmap failed\n"); return 1; }
     if (argc < 2 || chdir(argv[1]) != 0) { printf("usage: mapsel_hosttest <scratch dir>\n"); return 1; }
     mkdir("mapsel_hosttest_files", 0700);
-    unlink(MS_MARKER_OFF); unlink(MS_MARKER_MULTI); unlink(MS_MARKER_NAV_LOCK); unlink(MS_MARKER_NAV_SLOT2);
+    unlink(MS_MARKER_OFF); unlink(MS_MARKER_MULTI); unlink(MS_MARKER_NAV_LOCK); unlink(MS_MARKER_NAV_SLOT2); unlink(MS_NAV_INFLIGHT);
     g_il2cpp_base = (uintptr_t)img;
 
     printf("stock (no marker): every pool mode -> 33 in both slots; the room mode is written to +0x10\n");

@@ -177,7 +177,25 @@ int main(void) {
     set_phase(2);
     CHECK(g_hns_last.n == 1 && g_hns_last.hide == 1, "class not initialised");
 
+    // embNAV2 F2: a bot-less HnS round (a nav removal that did not verify before a mode-7 battle: InitAllAIPlayer skipped),
+    // only the human in the list. The edges are logged and read nothing wrongly; the stock draw hands out no roles with 5 or
+    // fewer characters, so the round ends at the draw. (On the device W1's controller idles: g_hns_tab.n == 0.)
+    world(1);
+    add_char(0, 1, 1);
+    hns_battle_start();
+    int e4 = g_hns_edges, t4 = ctl_ticks;
+    set_phase(0); set_phase(1);
+    CHECK(g_hns_edges == e4 + 1 && g_hns_last.n == 1 && g_hns_last.bots == 0 && g_hns_last.humans == 1 && g_hns_last.human_present,
+          "zero bots 0->1: n=%d bots=%d", g_hns_last.n, g_hns_last.bots);
+    CHECK(hns_draw_seekers(g_hns_last.n) == 0, "one character: the stock draw picks no seeker");
+    set_phase(2);
+    CHECK(g_hns_edges == e4 + 2 && g_hns_rpc.n == 0 && g_hns_last.seek == 0 && g_hns_last.hide == 0, "zero bots 1->2: no roles");
+    set_phase(4);
+    CHECK(g_hns_edges == e4 + 3 && strstr(hns_end_reading(&g_hns_last, g_hns_seek_ms != 0), "aborted at the draw") != 0,
+          "zero bots: the round ends at the draw (%s)", hns_end_reading(&g_hns_last, g_hns_seek_ms != 0));
+    CHECK(ctl_ticks == t4 + 4 && ctl_last_phase == 4, "W1's controller still ticked on every set_CurPhase (it idles on the device)");
+
     if (g_bad) { printf("hns host test FAILED\n"); return 1; }
-    printf("hns host test passed (phase edges, no-change fast path, W1 tick and reset, draw counters, battle reset, id collision, undecoded calls)\n");
+    printf("hns host test passed (phase edges, no-change fast path, W1 tick and reset, draw counters, battle reset, id collision, undecoded calls, zero-bot round)\n");
     return 0;
 }

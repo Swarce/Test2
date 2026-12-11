@@ -32,12 +32,18 @@
 // or never decoded = NAV_OFF, so the lock never drops while nothing would remove the previous surface.
 // Start markers (read once, at the resolution): files/cnr_no_mapsel or files/cnr_nav_lock = NAV_OFF (cnr_nav_lock also
 // forces the session lock, whatever cnr_mapsel_multi says); files/cnr_nav_slot2 = use only the slot-2 route (device test).
+// The status page's "bot map swap" switch writes / deletes cnr_nav_lock (server/Services/LoaderSwitches.cs SetNavSwap).
+// Crash breadcrumb: files/cnr_nav_inflight exists only while the handler is inside its engine calls (UnloadData, slot 2,
+// AddNavMeshDataInternal). Found at the next start, it means that run stopped there (a fault, an ANR kill, or an exception
+// that unwound past us): the resolution deletes it, writes cnr_nav_lock (the old rule from then on, until the player
+// switches the swap back on from the status page) and stays NAV_OFF, so a crash in the swap can never repeat every run.
 // The state is written to files/cnr_nav_state (pid, state, reason) for the status page (server/Services/LoaderSwitches.cs).
 #include <link.h>
 
 #define MS_MARKER_NAV_LOCK  MS_FILES "cnr_nav_lock"
 #define MS_MARKER_NAV_SLOT2 MS_FILES "cnr_nav_slot2"
 #define MS_NAV_STATE_FILE   MS_FILES "cnr_nav_state"
+#define MS_NAV_INFLIGHT     MS_FILES "cnr_nav_inflight"
 
 // The engine entry points the handler calls. On the device they are bias + vaddr (libunity) and il2cpp base + RVA, set
 // only after every check passed; the host test injects fakes.
@@ -88,6 +94,35 @@ static void nav_set_state(int st, const char *why) {
     snprintf(g_nav_why, sizeof g_nav_why, "%s", why);
     __atomic_store_n(&g_nav_state, st, __ATOMIC_RELEASE);
     nav_write_state();
+}
+
+// The crash breadcrumb (main thread): written just before the first engine call of a swap, removed after the last table
+// re-read. A plain create is enough: a process that faults leaves the file in the kernel's cache.
+static void nav_inflight_set(int map) {
+    char b[64];
+    int n = snprintf(b, sizeof b, "pid %d map %d\n", (int)getpid(), map);
+    int fd = open(MS_NAV_INFLIGHT, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    if (n > 0 && n < (int)sizeof b && write(fd, b, (size_t)n) != n) { /* the file's presence is what counts */ }
+    close(fd);
+}
+static void nav_inflight_clear(void) { unlink(MS_NAV_INFLIGHT); }
+// The resolution found the breadcrumb: the old rule from now on, until the player switches the swap back on (status page).
+static void nav_after_crash(void) {
+    unlink(MS_NAV_INFLIGHT);
+    char b[200];
+    int n = snprintf(b, sizeof b, "Bot map swap switched off by the loader: the previous run stopped inside a nav swap "
+                     "(detected by pid %d). Switch it back on from the status page.\n", (int)getpid());
+    int fd = open(MS_MARKER_NAV_LOCK, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd >= 0) {
+        if (n > 0 && n < (int)sizeof b && write(fd, b, (size_t)n) != n) { /* the file's presence is what counts */ }
+        close(fd);
+    }
+}
+static double nav_ms_since(const struct timespec *t0) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)(t.tv_sec - t0->tv_sec) * 1000.0 + (double)(t.tv_nsec - t0->tv_nsec) / 1e6;
 }
 
 typedef struct { uintptr_t bias; uintptr_t note; size_t notesz; int found; } nav_lu_find_t;
@@ -150,7 +185,13 @@ static void mapsel_nav_install(void) {
     if (__atomic_exchange_n(&g_nav_busy, 1, __ATOMIC_ACQUIRE)) return;
     char why[120];
     __atomic_store_n(&g_nav_notfound, 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_nav_force_lock, access(MS_MARKER_NAV_LOCK, F_OK) == 0, __ATOMIC_RELAXED);
+    int crashed = access(MS_NAV_INFLIGHT, F_OK) == 0;   // the previous run stopped inside a swap's engine calls
+    if (crashed) {
+        nav_after_crash();
+        LOGW("mapsel: nav-swap: files/cnr_nav_inflight found: the previous run stopped inside a nav swap; files/cnr_nav_lock "
+             "written (the old rule until the bot map swap is switched back on from the status page)");
+    }
+    __atomic_store_n(&g_nav_force_lock, access(MS_MARKER_NAV_LOCK, F_OK) == 0 || crashed, __ATOMIC_RELAXED);
     __atomic_store_n(&g_nav_slot2, access(MS_MARKER_NAV_SLOT2, F_OK) == 0, __ATOMIC_RELAXED);
     nav_lu_find_t f = { 0, 0, 0, 0 };
     uint8_t note[256];
@@ -158,6 +199,10 @@ static void mapsel_nav_install(void) {
     uintptr_t slot = 0;
     if (access(MS_MARKER_OFF, F_OK) == 0) {
         snprintf(why, sizeof why, "files/cnr_no_mapsel at the start");
+        goto off;
+    }
+    if (crashed) {
+        snprintf(why, sizeof why, "the previous run stopped inside a nav swap (files/cnr_nav_lock written)");
         goto off;
     }
     if (g_nav_force_lock) {
@@ -260,7 +305,7 @@ static int nav_vptr_ok(uintptr_t native) {
 }
 
 // The failure path (step 6): no add, a bot-less battle, the old rule back with the map still loaded as the session map.
-static uintptr_t nav_fail(const nav_table_t *t, int map, const char *why) {
+static uintptr_t nav_fail(const nav_table_t *t, int map, const char *why, const struct timespec *t0) {
     int still = nav_map_still_loaded(t, g_nav_rec, g_nav_nrec, __atomic_load_n(&g_ms_session_map, __ATOMIC_RELAXED));
     char w[120];
     snprintf(w, sizeof w, "a removal did not verify (%s): one AI map per session again, map %d pinned", why, still);
@@ -270,8 +315,8 @@ static uintptr_t nav_fail(const nav_table_t *t, int map, const char *why) {
     char nleft[16];
     if (t->ok) snprintf(nleft, sizeof nleft, "%d", nav_leftovers(t, g_nav_rec, g_nav_nrec, 0, 0));
     else snprintf(nleft, sizeof nleft, "unknown");
-    LOGW("nav: removal NOT verified (%s; surfaces of ours left: %s): map %d not added, this battle is bot-less, the "
-         "one-map-per-session rule is back for this run with map %d as the session map", why, nleft, map, still);
+    LOGW("nav: removal NOT verified (%s; surfaces of ours left: %s) after %.1f ms: map %d not added, this battle is bot-less, "
+         "the one-map-per-session rule is back for this run with map %d as the session map", why, nleft, nav_ms_since(t0), map, still);
     return (uintptr_t)cnr_ret_stub;
 }
 
@@ -282,51 +327,12 @@ static uintptr_t nav_failed_no_add(int map, const char *why) {
     return (uintptr_t)cnr_ret_stub;
 }
 
-// AddNavMeshData(NavMeshData x0): returns 0 to run the stock method, or cnr_ret_stub (the caller ignores w0).
-static uintptr_t ms_h_addnav(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
-    (void)a1; (void)a2; (void)a3; (void)a4;
-    int st = nav_state(), map = g_nav_cur_map;
-    if (st != NAV_READY && st != NAV_FAILED) return 0;   // NAV_OFF / NAV_UNKNOWN: stock add, the old rule
-    uintptr_t native = 0;
-    // 1. validate first: a null or dead wrapper runs the stock method, which throws its own ArgumentNullException
-    if (!a0 || safe_read(a0 + NAV_WRAPPER_PTR, &native, 8) || !native) {
-        LOGW("nav: map=%d data %p has no native object; stock AddNavMeshData (it throws as before)", map, (void *)a0);
-        return 0;
-    }
-    void *mgr = g_nav_eng.getmgr ? g_nav_eng.getmgr() : 0;
-    nav_table_t t;
-    nav_read(mgr, &t);
-    if (!nav_vptr_ok(native)) {   // not a NavMeshData we can reason about: never feed it to the engine ourselves
-        if (st == NAV_READY && g_nav_nrec && nav_leftovers(&t, g_nav_rec, g_nav_nrec, 0, 0)) return nav_fail(&t, map, "incoming data is not a NavMeshData");
-        if (st == NAV_READY) nav_set_state(NAV_FAILED, "incoming nav data is not a NavMeshData: stock add, one AI map per session");
-        LOGW("nav: map=%d native %p is not a NavMeshData (vptr check); stock AddNavMeshData, one-map-per-session rule from now on",
-             map, (void *)native);
-        return 0;
-    }
-    nav_log_table("before", map, &t, mgr);
-    int slot2_only = __atomic_load_n(&g_nav_slot2, __ATOMIC_RELAXED);
-    nav_plan_t p = nav_plan(&t, g_nav_rec, g_nav_nrec, native, slot2_only);
-    if (p.unreadable) {
-        if (st == NAV_FAILED) return g_nav_nrec ? nav_failed_no_add(map, "the surface table is unreadable") : 0;
-        if (!g_nav_nrec) {   // nothing of ours can be loaded: the old rule from here on, starting with this (stock) add
-            nav_set_state(NAV_FAILED, "surface table unreadable: stock add, one AI map per session");
-            LOGW("nav: map=%d surface table unreadable (mgr %p); stock AddNavMeshData, one-map-per-session rule from now on", map, mgr);
-            return 0;
-        }
-        return nav_fail(&t, map, "surface table unreadable");
-    }
-    // 3. a repeat of the loaded map: keep its surface (even after a failure: nothing is added)
-    if (p.keep_id && !p.nunload && !p.nslot2 && nav_clean(&t, g_nav_rec, g_nav_nrec, p.keep_id, native)) {
-        int i = nav_find_id(&t, p.keep_id);
-        LOGI("nav: keep surface id=%d map=%d (same data %p still loaded, tiles=%llu): nothing added", p.keep_id, map,
-             (void *)native, i >= 0 ? (unsigned long long)t.s[i].tiles : 0ULL);
-        g_nav_rec[0].id = p.keep_id; g_nav_rec[0].native = native; g_nav_rec[0].map = map; g_nav_nrec = 1;
-        nav_set_session(map);
-        return (uintptr_t)cnr_ret_stub;
-    }
-    // after a failure: never add next to a surface of ours that is still loaded (whatever map this battle asks for); with
-    // none left, the stock add (the lock keeps this map the loaded one)
-    if (st == NAV_FAILED) return nav_leftovers(&t, g_nav_rec, g_nav_nrec, 0, 0) > 0 ? nav_failed_no_add(map, "a surface of ours is still loaded") : 0;
+// Steps 4-6: the engine calls (UnloadData, slot 2, AddNavMeshDataInternal) and the re-reads, between the breadcrumb's
+// write and removal in ms_h_addnav. t holds the table read at the handler's entry; t0 is the handler's entry time.
+static uintptr_t nav_swap_engine(uintptr_t a0, uintptr_t native, int map, void *mgr, const nav_table_t *tp, const nav_plan_t *pp,
+                                 int slot2_only, const struct timespec *t0) {
+    nav_table_t t = *tp;
+    const nav_plan_t p = *pp;
     // 4. remove our surfaces
     int before = t.n, unloaded = 0, slot2 = 0;
     for (int i = 0; i < p.nunload; i++) { g_nav_eng.unload(mgr, p.unload[i]); unloaded++; }
@@ -351,16 +357,20 @@ static uintptr_t ms_h_addnav(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t
         LOGI("nav: unload%s%s%s -> surfaces %d -> %s%d,%s%s", unloaded ? " UnloadData" : "", slot2 ? " slot2" : "",
              p.stale ? " (stale: the bundle was already released)" : "", before, t.ok ? "" : "unreadable ", t.ok ? t.n : -1, ids, dt);
     }
-    if (!nav_clean(&t, g_nav_rec, g_nav_nrec, p.keep_id, p.keep_id ? native : 0)) return nav_fail(&t, map, t.ok ? "a surface survived" : "table unreadable after the unload");
+    double removal_ms = nav_ms_since(t0);
+    if (!nav_clean(&t, g_nav_rec, g_nav_nrec, p.keep_id, p.keep_id ? native : 0)) return nav_fail(&t, map, t.ok ? "a surface survived" : "table unreadable after the unload", t0);
     if (p.keep_id) {   // our other surfaces are gone, the incoming one is still loaded
-        LOGI("nav: keep surface id=%d map=%d (same data) after removing the others", p.keep_id, map);
+        LOGI("nav: keep surface id=%d map=%d (same data) after removing the others in %.1f ms", p.keep_id, map, removal_ms);
         g_nav_rec[0].id = p.keep_id; g_nav_rec[0].native = native; g_nav_rec[0].map = map; g_nav_nrec = 1;
         nav_set_session(map);
         return (uintptr_t)cnr_ret_stub;
     }
     // 5. add (the stock method's own work, by its icall wrapper)
     g_nav_nrec = 0;   // every recorded surface is verified gone
+    struct timespec ta;
+    clock_gettime(CLOCK_MONOTONIC, &ta);
     int32_t id = g_nav_eng.addnav((void *)a0, 0);
+    double add_ms = nav_ms_since(&ta);   // the stock method's own work (the same icall): the swap's extra cost is the rest
     nav_read(mgr, &t);
     int i = nav_find_id(&t, id), j = i < 0 ? nav_find_data(&t, native) : -1;
     int32_t rid = (id && i >= 0) ? id : j >= 0 ? t.s[j].id : id;   // by id; else by its data pointer; else the returned id
@@ -377,11 +387,67 @@ static uintptr_t ms_h_addnav(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t
     }
     char dt[24] = "";
     if (g_diag) snprintf(dt, sizeof dt, " dt=%d", nav_dt_count(mgr));
+    char tm[64];
+    snprintf(tm, sizeof tm, " in %.1f ms (removal %.1f ms, add %.1f ms)", nav_ms_since(t0), removal_ms, add_ms);
     if (i >= 0 && id)
-        LOGI("nav: added map=%d id=%d tiles=%llu links=%d surfaces=%d (asset tiles %d)%s", map, id, (unsigned long long)t.s[i].tiles,
-             t.s[i].links, t.ok ? t.n : -1, nav_asset_tiles(native), dt);
+        LOGI("nav: added map=%d id=%d tiles=%llu links=%d surfaces=%d (asset tiles %d)%s%s", map, id, (unsigned long long)t.s[i].tiles,
+             t.s[i].links, t.ok ? t.n : -1, nav_asset_tiles(native), tm, dt);
     else
-        LOGW("nav: added map=%d returned id=%d but no such surface in the table (surfaces=%d, asset tiles %d)%s%s", map, id,
-             t.n, nav_asset_tiles(native), j >= 0 ? "; recorded by its data pointer" : g_nav_nrec ? "; recorded by the returned id" : "", dt);
+        LOGW("nav: added map=%d returned id=%d but no such surface in the table (surfaces=%d, asset tiles %d)%s%s%s", map, id,
+             t.n, nav_asset_tiles(native), j >= 0 ? "; recorded by its data pointer" : g_nav_nrec ? "; recorded by the returned id" : "", tm, dt);
     return (uintptr_t)cnr_ret_stub;
+}
+
+// AddNavMeshData(NavMeshData x0): returns 0 to run the stock method, or cnr_ret_stub (the caller ignores w0).
+static uintptr_t ms_h_addnav(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
+    (void)a1; (void)a2; (void)a3; (void)a4;
+    int st = nav_state(), map = g_nav_cur_map;
+    if (st != NAV_READY && st != NAV_FAILED) return 0;   // NAV_OFF / NAV_UNKNOWN: stock add, the old rule
+    struct timespec t0;   // the battle-start cost of the swap: printed on the added / keep / failure lines
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    uintptr_t native = 0;
+    // 1. validate first: a null or dead wrapper runs the stock method, which throws its own ArgumentNullException
+    if (!a0 || safe_read(a0 + NAV_WRAPPER_PTR, &native, 8) || !native) {
+        LOGW("nav: map=%d data %p has no native object; stock AddNavMeshData (it throws as before)", map, (void *)a0);
+        return 0;
+    }
+    void *mgr = g_nav_eng.getmgr ? g_nav_eng.getmgr() : 0;
+    nav_table_t t;
+    nav_read(mgr, &t);
+    if (!nav_vptr_ok(native)) {   // not a NavMeshData we can reason about: never feed it to the engine ourselves
+        if (st == NAV_READY && g_nav_nrec && nav_leftovers(&t, g_nav_rec, g_nav_nrec, 0, 0)) return nav_fail(&t, map, "incoming data is not a NavMeshData", &t0);
+        if (st == NAV_READY) nav_set_state(NAV_FAILED, "incoming nav data is not a NavMeshData: stock add, one AI map per session");
+        LOGW("nav: map=%d native %p is not a NavMeshData (vptr check); stock AddNavMeshData, one-map-per-session rule from now on",
+             map, (void *)native);
+        return 0;
+    }
+    nav_log_table("before", map, &t, mgr);
+    int slot2_only = __atomic_load_n(&g_nav_slot2, __ATOMIC_RELAXED);
+    nav_plan_t p = nav_plan(&t, g_nav_rec, g_nav_nrec, native, slot2_only);
+    if (p.unreadable) {
+        if (st == NAV_FAILED) return g_nav_nrec ? nav_failed_no_add(map, "the surface table is unreadable") : 0;
+        if (!g_nav_nrec) {   // nothing of ours can be loaded: the old rule from here on, starting with this (stock) add
+            nav_set_state(NAV_FAILED, "surface table unreadable: stock add, one AI map per session");
+            LOGW("nav: map=%d surface table unreadable (mgr %p); stock AddNavMeshData, one-map-per-session rule from now on", map, mgr);
+            return 0;
+        }
+        return nav_fail(&t, map, "surface table unreadable", &t0);
+    }
+    // 3. a repeat of the loaded map: keep its surface (even after a failure: nothing is added)
+    if (p.keep_id && !p.nunload && !p.nslot2 && nav_clean(&t, g_nav_rec, g_nav_nrec, p.keep_id, native)) {
+        int i = nav_find_id(&t, p.keep_id);
+        LOGI("nav: keep surface id=%d map=%d (same data %p still loaded, tiles=%llu): nothing added in %.1f ms", p.keep_id, map,
+             (void *)native, i >= 0 ? (unsigned long long)t.s[i].tiles : 0ULL, nav_ms_since(&t0));
+        g_nav_rec[0].id = p.keep_id; g_nav_rec[0].native = native; g_nav_rec[0].map = map; g_nav_nrec = 1;
+        nav_set_session(map);
+        return (uintptr_t)cnr_ret_stub;
+    }
+    // after a failure: never add next to a surface of ours that is still loaded (whatever map this battle asks for); with
+    // none left, the stock add (the lock keeps this map the loaded one)
+    if (st == NAV_FAILED) return nav_leftovers(&t, g_nav_rec, g_nav_nrec, 0, 0) > 0 ? nav_failed_no_add(map, "a surface of ours is still loaded") : 0;
+    // 4-6. the engine calls, bracketed by the crash breadcrumb (files/cnr_nav_inflight; see the top of this file)
+    nav_inflight_set(map);
+    uintptr_t r = nav_swap_engine(a0, native, map, mgr, &t, &p, slot2_only, &t0);
+    nav_inflight_clear();
+    return r;
 }

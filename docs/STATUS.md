@@ -5,13 +5,13 @@
 
 A short summary; the full record is below (Build 01, then the M2 history, oldest first).
 
-**Current delivered build: embPOL1** ([build entry](#embpol1)): the embLIVE3 config split
-([embLIVE3](#emblive3-build): libcnrsrv.so `b25098b8…`, libcnrboot.so `d658989f…`) with both libraries replaced by the
-[polish pass](#polish-pass) (libcnrsrv.so `584d2531…`, libcnrboot.so `fce97f85…`), installed with the unchanged no-PAD
-base `cnr-b01embONL1b-base.apk` (embNAV1 base with the Play-Asset-Delivery runtime off); signer `bfa12fc0…c43928`
+**Current delivered build: embROOM1** ([delivery entry](#embroom1-delivered), [device result](#embroom1-device)): the
+embPOL1 config split ([embPOL1](#embpol1), itself the embLIVE3 split with the [polish pass](#polish-pass) libraries)
+with libcnrsrv.so `a6eb2396…` and libcnrboot.so `72b967dd…`, installed with the unchanged no-PAD base
+`cnr-b01embONL1b-base.apk` (embNAV1 base with the Play-Asset-Delivery runtime off); signer `bfa12fc0…c43928`
 (v1/v2/v3). The server runs inside the app: `libcnrsrv.so` (NativeAOT) loaded by `libcnrboot.so`, which `libmain.so`
-loads through `DT_NEEDED`; no PC is needed. Later commits on the branch ([embROOM1](#embroom1-build)) are not in a
-delivered build yet. `build-srv13.sh` / `build-srv.sh`, named in the history, are local scripts for the steps in
+loads through `DT_NEEDED`; no PC is needed. Later commits on the branch ([embNAV2](#embnav2-build)) are not
+in a delivered build yet. `build-srv13.sh` / `build-srv.sh`, named in the history, are local scripts for the steps in
 [DEV-LOOP.md](DEV-LOOP.md#embedded-build); packaging into a config split is manual and outside the repo.
 
 **Device-confirmed** (each with its device-result entry):
@@ -27,6 +27,8 @@ delivered build yet. `build-srv13.sh` / `build-srv.sh`, named in the history, ar
   rewards: [embONL1b](#embonl1b-device).
 - The live read-only official workshop with the held guest session: [embLIVE2](#emblive2-device),
   [embLIVE3](#emblive3-device).
+- The room list (local bot rooms, Join from a recent row, create-room Match) and a Hide and Seek round on map 32 with
+  bot roles, disguise, hiding and seeking; shooting a bot's disguise damages it: [embROOM1](#embroom1-device).
 
 **Built and delivered, without a device-result entry of their own yet** (record one at the next device run): the
 generated nav meshes with map and mode selection ([embNAV1](#embnav1), in the base since embNAV1), the run-time game
@@ -39,16 +41,18 @@ Expected; to be confirmed on a device.
   cap and the 60 s settle window are estimates); embLIVE3 leftovers: one official suit preview took 8 s to come back
   404, and the own creator icon 10000001 was requested three times (404 each). The official servers close on
   16 January 2027; the live workshop sends nothing after 1 February 2027.
-- **embROOM1** is complete on the branch, not delivered yet ([build content](#embroom1-build), device checklist
-  [here](#embroom1-checklist)): polish tier 1 (official suits, recharge tiers, crafting-VIP daily reward, version
-  history, the inventory double run, quiet logs with a status-page diagnostics switch), the room list (local bot rooms,
-  Join, Create, recent rooms) and hide and seek W0-W3 (countdown, bot roles and disguise, basic hider and seeker
-  behaviour, the real map 32). Expected; to be confirmed on a device. Accepted caveats (user decisions): after a Hide
-  and Seek match on map 32 every other mode in the same run plays on map 33 without bots until the game restarts (also
-  on the status page; unloading the old nav mesh through the engine icall is ruled out for this build, see
-  [hide-and-seek.md](design/hide-and-seek.md)); Peace and Parkour rooms start, but their bots may be idle or missing.
-  That caveat is being removed on the branch by the per-battle nav-mesh swap ([embNAV2 work in progress](#embnav2-wip);
-  not delivered yet; expected; to be confirmed on a device).
+- **embROOM1** (delivered; [build content](#embroom1-build), [checklist](#embroom1-checklist), [device
+  result](#embroom1-device)): the items of its checklist not seen in log 11_12-00-59 (polish tier 1: official suits,
+  recharge tiers, crafting-VIP daily reward, version history, the inventory double run; the diagnostics switch) are
+  still to be confirmed on a device. The device run showed the accepted caveat four times: after a Hide and Seek match on
+  map 32 every other mode in the same run played on map 33 without bots (`botless=hns-session`), and a bot seeker shot
+  the disguised player. Peace and Parkour rooms start, but their bots may be idle or missing.
+- **embNAV2** is complete on the branch, not delivered yet ([build content and device checklist](#embnav2-build);
+  libcnrboot.so `42a15676…`, libcnrsrv.so `b70684a5…`): the per-battle nav-mesh swap removes the previous match's bot
+  map before the next loads, so any map order keeps its bots when the swap works (the embROOM1 caveat above goes away
+  while the status page says "Bot map swap: active"), with a status-page switch to turn it off and an automatic switch-off
+  after a run that stopped inside the swap; and fair bot seekers in Hide and Seek (a still, disguised player is found
+  only up close or after moving / firing). Expected; to be confirmed on a device.
 - Matchmaking-only mode buttons still have no offline route and are left as they are (user default 2026-12-10) until
   the modes wave routes each one to bots: Abyss single start, Boss, SpecialBoss, NutsWars, MatchBattle and GuildWar.
 - PLAYER-SETUP step 3 (copying `ff_late` from the phone) still has no tested method; adding the embedded split to a
@@ -2286,110 +2290,187 @@ project key (cert bfa12fc0…4928). Content and device checklist: [embROOM1 buil
   about 30 s each time, then a re-login worked (61 s and 70 s after the EOF). Three guest logins this run, 9 of 16 in 24 h.
   The third session closed by the idle rule 120 s after the player left the workshop.
 
-<a id="embnav2-wip"></a>**embNAV2 work in progress (2026-12-11)** — not delivered; expected; to be confirmed on a device.
+<a id="embnav2-build"></a>**embNAV2 build content (2026-12-11)** — complete on the branch (commits 49efab5, 97890c6, 81ded5b, cae876d
+and the critic-fix commit that records this entry); not delivered yet; expected; to be confirmed on a device.
 
-- **N1, nav-mesh swap: remove the previous map before the next loads** (design
-  [navmesh.md, Nav-mesh swap](design/navmesh.md#nav-mesh-swap-embnav2)). The embROOM1 device result showed the accepted
-  caveat four times (`botless=hns-session` after the HnS match). The loader now replaces `NavMesh::AddNavMeshData`
-  0x6C68CEC (the former TF_DIAG row became `TF_FUNC | TF_ARM`, handler `ms_h_addnav` in the new `mapsel_nav.c`;
-  functional, outside the cnr_diag gate): it validates the incoming NavMeshData first (wrapper, `m_CachedPtr`,
-  NavMeshData vptr; anything else runs the stock method), reads the engine's surface table, keeps the surface on a
-  direct repeat of the loaded map, otherwise removes every surface this session added with the engine's own
-  `NavMeshManager::UnloadData` (libunity 0x80504C, through `GetNavMeshManager` 0x806B04), falls back to the NavMeshData
-  slot-2 cleanup (0x836FF4 = PurgeData by data pointer), verifies on the table that nothing of ours is left, then adds
-  through `AddNavMeshDataInternal` 0x6C68DC4 and records the id. If a removal cannot be verified nothing is added, the
-  battle is bot-less and the one-map-per-session lock comes back for the run with the map still loaded (never two
-  overlapping meshes). libunity is resolved once with `dl_iterate_phdr`: build-id `f1ffdb3a3a4ea748` from its PT_NOTE,
-  14 word groups (`NAV_LU_WORDS` in `navswap_pure.h`), the relocated vtable slot and AddNavMeshDataInternal's four
-  words; any mismatch = the old rule (`mapsel: nav-swap off: <reason>`). Every address and word was re-checked against
-  the player's libunity.so (config split) and the decrypted libil2cpp dump.
-- **Session lock** = `ms_nav_session_lock(cnr_nav_lock, cnr_mapsel_multi, state)`: off while the swap is ready; the
-  room list uses the same call, so after an HnS match it lists every row again (15, as with `cnr_mapsel_multi`). New
-  start markers: `cnr_nav_lock` (force the old rule) and `cnr_nav_slot2` (slot-2 route only, device test).
-- **Status page:** the loader writes `files/cnr_nav_state` (pid, state, reason); the page drops the "Restart the game
-  before a team match" caveat only while this run's state is `ready` ("Bot map swap: active"), and shows the state
-  (off / failed / not reported) under the caveat otherwise.
-- **Corrections to the design:** the caller words 0x330AE94/98 are HTProtect-encrypted at rest (checked with dg6 on
-  the dump); the markers are read once at the start (a mid-run lock marker would make the stock add overlap a surface of
-  ours); extra validation (vptr of the incoming object, missing manager, unreadable table at the first battle); KEEP
-  still applies after a failure; the room list shows 15 rows, not 14; the dtNavMesh witness table and `m_NavMeshTiles`
-  offsets, left open by the research, were verified (0x827080/0x826F7C, 0x803B14/0x803BA4). Not built: the diag-only
-  ghost probe (Detour tile header layout unconfirmed; it moves a bot).
-- **Tests:** `mapsel_selftest` (lock in 32 cases, table geometry, plans, verification, build-id, words),
-  `mapsel_hosttest` (the handler on fake engine functions: 32 → 3 → 55 → 32 → 33 → 32 → 32, released bundle, null /
-  dead data, slot-2 fallback, failure and HnS failure paths, markers, unreadable tables, the state file),
-  `browser_hosttest` (15 rows with the swap, HnS-only after a failure), `diag_selftest` (the row), and
-  `NavSwapLoaderTests` (row, lock call sites, state file, status page; with `CNR_XAPK` every libunity word, the
-  build-id, the vtable relocations and the libil2cpp words on the player's copy). dotnet: 1106 tests; with the
-  real-game variables 1105 pass and 1 is skipped, without them 1079 pass and 27 are skipped. build-boot.sh: all host
-  self-tests pass (`boot_selftest`: 77 hooks in 2 pages); libcnrboot.so sha256
-  `d6d3a67e339e5f66c81527491ddb515ffa9afa113401e17206aa2fafb127904b`; libcnrsrv.so (build-srv13.sh; generators OK: 615
-  weapon grades, baked tables, 464 armors, 129 endpoints) sha256
-  `fd4376079b387e19639bcbe1b7ac07d4a9c9fc6c089a94d94243abbac19f2ee6`; exports unchanged.
-- **N1 review fixes (2026-12-11):** the swap goes `ready` (lock off, every row, "Bot map swap: active") only once the
-  libunity check passed **and** the `NavMesh::AddNavMeshData` hook is installed (boot.c reports the row's install
-  result through `mapsel_nav_hook_result`; until then `unknown` with the lock on, a refused or never-decoded hook =
-  `off`); the added surface is recorded even when the re-read misses it, and a table unreadable right after the add
-  latches `failed` with that map pinned; after a failure no other data is added while a surface of ours is still loaded
-  (or the table is unreadable with one recorded): that battle is bot-less whatever map it asks for; the table log line
-  is clamped to its buffer; the status page text is worded as expected behaviour ("should keep their bots ...
-  (expected; not yet confirmed on a device)"); hook counts in embedded-server.md / server-browser.md are 12 + 42.
-  Tests: mapsel_hosttest gains the hook-order cases, the post-failure no-add cases, the missed / unreadable re-read and a
-  garbage-table log line (also run under ASan/UBSan on the host); NavSwapLoaderTests checks the boot.c hook-result
-  calls and the hedged page text. dotnet: 1106 tests (1105 pass + 1 skipped with the real-game variables, 1079 + 27
-  without); build-boot.sh all host self-tests pass; libcnrboot.so sha256
-  `dc608e8b04c935b0917ce426116371c1be49a3ec78d082f279b158229526175b`; libcnrsrv.so (status page text; generators OK)
-  sha256 `1b6f3ea34af9d3f5ac1e7d1bfb238f9baec5011605ef0ca373977f94e33f0d8b`.
-- **What the next device log should show** (expected; to be confirmed on a device): at start `mapsel: nav-swap: libunity
-  words ok; the one-map-per-session lock stays until the AddNavMeshData hook is installed`, `trace: hooked
-  NavMesh::AddNavMeshData`, then `mapsel: nav-swap ready (libunity f1ffdb3a3a4ea748 ..., AddNavMeshData hooked)` and `diag: quiet log ... 12 of 54 entry-trace hooks`; HnS on 32 `nav: before map=32
-  surfaces=0` → `nav: added map=32 id=1`; then Team in the same run `mapsel: mode=2 ... lock=off (nav swap)` with no
-  `botless=hns-session`, `nav: unload UnloadData -> surfaces 1 -> 0, id1(map 32)=gone ...` (or `surfaces=0` with
-  `(stale ...)`, meaning the stock teardown already released the bundle: record which), `nav: added map=3 id=2`, moving
-  bots and no "not close enough to the NavMesh" lines; a direct HnS repeat logs `nav: keep surface ...`; the room list
-  after HnS shows every row; the status page says "Bot map swap: active". A `removal NOT verified` line is a result to
-  analyse (bot-less battle, lock back, page says "failed"), not a crash. Full checklist in the design section.
-
-- **N2, fair bot seekers against a disguised player** (design
-  [hide-and-seek.md, N2](design/hide-and-seek.md#n2-fair-bot-seekers-against-a-disguised-player-embnav2)). Which path
-  acquired the human in embROOM1: SearchState / WarnningState -> `CheckEnemy` -> H_CHK -> `hns_chk`'s human branch, which
-  took the human hider as a normal target whenever the stock state getter read 0 (two candidate reasons, see the review
-  fixes below: disguised but not snapped, or the getters read 0 for the local human); the window's counters rule out the others
-  (`patrol acquisitions=0`, Tier 3 OnDamaged calls unchanged at 43, `heard=0/0`; AttackState::Execute and shots rose and
-  Tier 3 learned PlayerStateManager, i.e. a bot targeted the human, at 1670.9 s). Only detection counted the human, and it
-  required state 1, so `human detections` and the T4b verdict stayed 0. Now a disguised or hidden human hider is acquired
-  only by the bots' close-range detection (5 m, clear line, the same chance per 0.5 s), in view when it moved more than
-  1 m or fired a gun within 3 s, or while found (10 s after the last detection, in-view acquisition or seeker hit; then
-  normal combat); an undisguised human hider is a normal target; team modes untouched. One line per human detection
-  (`hns: human detection seeker=.. reason=close|moved|shot d=..`), one line per bot-seeker hit on the human hider
-  (`hns: T4b: bot seeker N damaged the human hider: hp a->b, ..., found (..)`, from a 0.1 s HP watcher), the round end
-  splits detections by reason and adds `hns: N2 round end: human acquisitions ...`. No new hook or patched word (the
-  shot tell rides on the existing H_SHOT hooks; all functional, outside the cnr_diag gate). Tests: `hns_selftest`
-  `n2_fair_human`, `HideAndSeekLoaderTests.N2_...`. dotnet: 1107 tests (1106 pass + 1 skipped with the real-game
-  variables, 1080 + 27 without); build-boot.sh all host self-tests pass (77 hooks in 2 pages); libcnrboot.so sha256
-  `8be091e0f9d8c8e5c4e217b247a979050c8a1a9acf779373e7269b94369f8196`; no server change (libcnrsrv.so as N1).
-  Expected; to be confirmed on a device: a still, disguised player is shot only after a `reason=close` detection (or
-  `moved` / `shot`), and every bot hit logs a `T4b:` line with `T4b hit=` > 0 at the round end.
-- **N2 review fixes** (two reviews, each finding checked against the code and the binary). Held and fixed:
-  the embROOM1 diagnosis is now stated as two candidates, not a fact: (a) disguised but not snapped (state 0, block id
-  set) or (b) the stock getters read 0 for the local human (`GetHideNSeekState` 0x32AABEC returns 0 when
-  `photonPlayer` at +0xF0 is null, `cbz x19` at 0x32AAC68, else reads custom property `s`; never seen on a device). Under
-  (b) N2 would change nothing; a new line `hns: human hider state=S block=B (level)` (on change in the seek phase, first 16
-  per match; functional, outside cnr_diag) decides. `T4b hit` now counts only hits on a disguised or hidden human;
-  seeker hits on an undisguised human hider count apart (`undisguised hits=` in the N2 round-end line, their own log
-  line). A hit on a disguised human while no seeker targets it at that 0.1 s sample but a T4b episode runs is that
-  episode's seeker's T4b hit (`(episode seeker, no longer targeting it)`), and the episode verdict reads the same HP
-  samples (start HP too), so a HIT verdict always comes with a counted hit (`hns_hit_class` in hns_pure.h, self-tested).
-  For a hidden (state 1) human, `hns_chk`'s in-view line ends 0.6 m in front of its cell as detection's does (it would end
-  inside the block otherwise); the design no longer promises that every seeker fights a found hidden human, the stock
-  AttackState's own checks are left to the device. Held as a guard only: the B5 re-pick and the B3 hearing / damage
-  reaction can `SetTarget` without the N2 rule, but both read the stock enemy list, which `RandomPlayer` fills with team
-  2 / 3 players (0x322EFD4 `cmp w8,#2` / `cinc`), so it is empty in mode 7 (`repick=0`, `heard=0/0` in embROOM1); both
-  now ask `hns_t3_gate` (a disguised, unfound human without a tell is skipped; a re-pick needs a tell within 25 m) and a
-  switch that takes is counted as a human acquisition / detection (`by Tier 3 re-pick N, hearing M`). Doc only: the shot
-  tell matters only if a hider can fire, not expected with stock hider weapons (`SwitchHider` turns weapons off).
-  dotnet: 1107 tests (1106 pass + 1 skipped with the real-game variables, 1080 + 27 without); build-boot.sh all host
-  self-tests pass (77 hooks in 2 pages); libcnrboot.so sha256
-  `13a4f02016e7c1702f933f078e3e70f4fcc7ccf184d5f15d27adb2e428aebe2a`; no server change. Expected; to be confirmed on a
-  device: the raw-value line shows a block id while the player is disguised, and bot hits on the disguised player log
-  `T4b:` lines counted in `T4b hit=`.
+- **What each part does for the player.**
+  - **N1, bot map swap:** before each match the loader removes the previous match's bot navigation map with the
+    engine's own routine and only then loads the new one, checking on the engine's surface table that nothing of the
+    old map is left. So the one-bot-map-per-run rule of embROOM1 is no longer needed while the swap is active.
+  - **N2, fair bot seekers:** in Hide and Seek a bot seeker no longer sees through the player's disguise: a still,
+    disguised (or hidden) player is found only up close (5 m, clear line, the same odds as bot hiders), or after
+    moving more than 1 m or firing in view; once found, normal combat for 10 s.
+  - **Safety switches (critic fixes):** the status page has a "Bot map swap switch" (off = the embROOM1 rule from the
+    next start, back on with one press; no adb). If a run stops inside the swap's engine calls (a crash, an ANR kill),
+    the next start switches the swap off by itself and the status page says why, so a fault there cannot repeat at
+    every start. The `nav: added` lines carry the swap's own time per battle.
+- **What changed for the player (expected; to be confirmed on a device).** Any order of maps and modes keeps its bots
+  while the swap works: Team, FFA, Stronghold, Peace and the rest after a Hide and Seek match on map 32 now play on their
+  usual maps with bots (Peace / Parkour bots may still be idle, as before), without a restart; the room list lists every row (15) again after an HnS match; the status page
+  drops the "Restart the game before a team match" caveat while this run's swap is active ("Bot map swap: active"). In
+  Hide and Seek, a player who stays disguised and still is no longer shot from across the map.
+- **Remaining caveats.**
+  - No engine call of the swap (UnloadData 0x80504C, slot-2 cleanup 0x836FF4, AddNavMeshDataInternal from our frame) has
+    run on a device yet. Any failed verification brings the embROOM1 rule back for the run (the battle that failed is
+    bot-less, the map still loaded stays the session map); a crash switches the swap off from the next start.
+  - A removal that fails right before a Hide and Seek battle gives a bot-less HnS round (only the player; the stock
+    draw hands out no roles with 5 or fewer characters, so it may end at the draw). Host-tested, not seen on a device.
+  - The design's ghost probe was not built (Detour tile header layout unconfirmed, it moves a bot); the surface table,
+    the `dt=` count (with diagnostics) and the asset tile count stand in. Whether the stock teardown already releases
+    the nav bundle between battles is a device question (`surfaces=0` with `(stale ...)` would say yes).
+  - N2: whether the stock state getters read 0 for the local human (candidate (b) of the N2 review) is decided by the
+    new raw-value line; under (b) N2 changes nothing. Removing the player's disguise when found is not done.
+  - Unchanged from embROOM1: Peace and Parkour rooms start, but their bots may be idle or missing; FFA bots stay
+    passive until the FFA fix; the matchmaking-only buttons have no offline route.
+- **Device checklist (what the next log should show; all expected; to be confirmed on a device).**
+  - *Start (N1):* `mapsel: nav-swap: libunity words ok; the one-map-per-session lock stays until the AddNavMeshData hook
+    is installed`, `trace: hooked NavMesh::AddNavMeshData`, `mapsel: nav-swap ready (libunity f1ffdb3a3a4ea748 bias=0x...,
+    14 word groups ok, AddNavMeshData hooked)`; `diag: quiet log ... 12 of 54 entry-trace hooks`; no refused hooks; the
+    status page shows "Bot map swap: active", no restart caveat, and "Bot map swap switch: on".
+  - *HnS on 32 (N1):* `nav: before map=32 surfaces=0`, then `nav: added map=32 id=1 tiles=N links=0 surfaces=1 (asset
+    tiles N) in T ms (removal R ms, add A ms)`.
+  - *Team on 3 in the same run (N1):* `mapsel: mode=2 ... lock=off (nav swap)` without `botless=hns-session`; `nav: before
+    map=3 surfaces=1 [id=1 ...]` (or `surfaces=0` with `(stale ...)`: record which); `nav: unload UnloadData -> surfaces 1
+    -> 0, id1(map 32)=gone data 0x..=gone`; `nav: added map=3 id=2 ... in T ms (...)`; bots move; no "not close enough to
+    the NavMesh" lines. Record `T - A` (the swap's own cost; expected a few ms).
+  - *FFA (33), HnS on 32 again, Team on stock 33, a stock-1 mode (N1):* one surface after each step; HnS bots as before.
+    *HnS twice in a row:* `nav: keep surface id=.. map=32 (same data ...): nothing added in T ms`.
+  - *Room list after an HnS match (N1):* every row (15), each playing with bots.
+  - *With diagnostics on (N1):* the ` dt=N` counts follow the surface counts. No `Warp` (ghost probe) line anywhere.
+  - *Switch (critic F1):* "Switch the bot map swap off" and a restart: `nav-swap off: files/cnr_nav_lock at the start
+    (forced)`, "Bot map swap switch: off", `botless=hns-session` after an HnS match (the embROOM1 rule); "Switch the bot
+    map swap back on" and a restart: ready again.
+  - *After a crash or forced stop during a battle start (critic F1):* `mapsel: nav-swap: files/cnr_nav_inflight found:
+    the previous run stopped inside a nav swap ...`, `nav-swap off: the previous run stopped inside a nav swap
+    (files/cnr_nav_lock written)`, and the switch off on the status page with the loader's note.
+  - *Failures (N1 / critic F2):* no crash or ANR at battle start. A `nav: removal NOT verified (...) after T ms` line means a
+    bot-less battle, the lock back and the status page saying "failed": a result to analyse, not a crash. Right before
+    an HnS battle, that round has no bots and should start and end without errors; the next pick stays on the pinned
+    map with bots.
+  - *HnS on 32 with the player hiding (N2):* a disguised, still player is shot by a bot seeker only after `hns: human
+    detection seeker=N reason=close d=<5.0 (disguised|hidden, hp=..)` (or `reason=moved` / `reason=shot`, up to 25 m);
+    each bot hit logs `hns: T4b: bot seeker N damaged the human hider: hp a->b, ...`; `hns: human hider state=S block=B
+    (level)` shows a block id while disguised; at the round end `hns: W2 round end: ... human detections=N (close a moved b
+    shot c) T4b hit=M ...` with M > 0 if a bot shot the player, and `hns: N2 round end: human acquisitions ...`. Bot-hider
+    behaviour unchanged (the same `hns: detect` and T4a lines).
+- **Tests and binaries.** dotnet: 1109 tests; with the real-game variables 1108 pass and 1 is skipped, without them
+  1082 pass and 27 are skipped. build-boot.sh: all host self-tests pass (`boot_selftest`: 77 hooks in 2 pages;
+  mapsel_hosttest and hns_hosttest also clean under ASan/UBSan on the host). libcnrboot.so (build-boot.sh) sha256
+  `42a1567608d0438198d4bcb6f9edff4f9296a34082cfe284ceac8b0b8a69503d`; exports `cnrboot_https_init` / `_request` / `_free`
+  / `_state` / `_transport`. libcnrsrv.so (build-srv13.sh; generators OK: 615 weapon grades, baked tables, 464 armors, 129
+  endpoints) sha256 `b70684a5e448482a0b1821eef3c0db23160ff30fae211a30b2a098dcf3e7d3c6`; exports `cnr_start`, `cnr_stop`,
+  `cnr_set_native_transport`, `cnr_game_state` (unchanged). Not delivered yet; expected; to be confirmed on a device.
+- **Critic fixes (embNAV2 final; each finding checked against the code).**
+  - F1 (held): no player-reachable way to turn the swap off and no self-recovery from a crash in an engine call. Added
+    the status-page switch (POST `/cnr/navswap/off|on`, `LoaderSwitches.SetNavSwap`, writes / deletes `cnr_nav_lock`, the
+    marker's first line shown encoded) and the crash breadcrumb `files/cnr_nav_inflight`: written just before the first
+    engine call (every UnloadData, slot-2 and AddNavMeshDataInternal call now lives in `nav_swap_engine`, called only
+    between the write and the unlink), removed after the last re-read. Found at the start, it is deleted and the swap
+    goes `off` ("the previous run stopped inside a nav swap"). Deviation from the suggested fix: the loader also writes
+    `cnr_nav_lock`, so the swap stays off at later starts until the player switches it back on (a one-run off would let
+    a crash repeat every other start).
+  - F2 (held, coverage): mapsel_hosttest now runs Team on 3, then HnS on 32 with both removal routes failing (a bot-less
+    mode-7 battle, 3 pinned with the lock back, the next Team pick on 3 with bots via KEEP); hns_hosttest runs a zero-bot
+    round (only the human: edges logged, no roles, the round ends at the draw). Checklist item added.
+  - F3 (held): the `nav: added` line prints `in T ms (removal R ms, add A ms)`, the keep lines `in T ms`, the failure line
+    `after T ms`. `A` is the stock icall alone, so `T - A` answers design §8.9 without a stock run.
+  - F4 (held, doc only): navmesh.md now says that a `cnr_no_mapsel` created mid-run leaves the swap as decided at the
+    start.
+  - F5 (held, doc only): navmesh.md's checklist keeps "FFA (33)", notes that the research design's "FFA on 55" was
+    wrong, and says no ghost-probe (`Warp`) line is expected (the `dt=` witness replaces it).
+- **Build record (the steps above, as committed).**
+  - **N1, nav-mesh swap: remove the previous map before the next loads** (design
+    [navmesh.md, Nav-mesh swap](design/navmesh.md#nav-mesh-swap-embnav2)). The embROOM1 device result showed the accepted
+    caveat four times (`botless=hns-session` after the HnS match). The loader now replaces `NavMesh::AddNavMeshData`
+    0x6C68CEC (the former TF_DIAG row became `TF_FUNC | TF_ARM`, handler `ms_h_addnav` in the new `mapsel_nav.c`;
+    functional, outside the cnr_diag gate): it validates the incoming NavMeshData first (wrapper, `m_CachedPtr`,
+    NavMeshData vptr; anything else runs the stock method), reads the engine's surface table, keeps the surface on a
+    direct repeat of the loaded map, otherwise removes every surface this session added with the engine's own
+    `NavMeshManager::UnloadData` (libunity 0x80504C, through `GetNavMeshManager` 0x806B04), falls back to the NavMeshData
+    slot-2 cleanup (0x836FF4 = PurgeData by data pointer), verifies on the table that nothing of ours is left, then adds
+    through `AddNavMeshDataInternal` 0x6C68DC4 and records the id. If a removal cannot be verified nothing is added, the
+    battle is bot-less and the one-map-per-session lock comes back for the run with the map still loaded (never two
+    overlapping meshes). libunity is resolved once with `dl_iterate_phdr`: build-id `f1ffdb3a3a4ea748` from its PT_NOTE,
+    14 word groups (`NAV_LU_WORDS` in `navswap_pure.h`), the relocated vtable slot and AddNavMeshDataInternal's four
+    words; any mismatch = the old rule (`mapsel: nav-swap off: <reason>`). Every address and word was re-checked against
+    the player's libunity.so (config split) and the decrypted libil2cpp dump.
+  - **Session lock** = `ms_nav_session_lock(cnr_nav_lock, cnr_mapsel_multi, state)`: off while the swap is ready; the
+    room list uses the same call, so after an HnS match it lists every row again (15, as with `cnr_mapsel_multi`). New
+    start markers: `cnr_nav_lock` (force the old rule) and `cnr_nav_slot2` (slot-2 route only, device test).
+  - **Status page:** the loader writes `files/cnr_nav_state` (pid, state, reason); the page drops the "Restart the game
+    before a team match" caveat only while this run's state is `ready` ("Bot map swap: active"), and shows the state
+    (off / failed / not reported) under the caveat otherwise.
+  - **Corrections to the design:** the caller words 0x330AE94/98 are HTProtect-encrypted at rest (checked with dg6 on
+    the dump); the markers are read once at the start (a mid-run lock marker would make the stock add overlap a surface of
+    ours); extra validation (vptr of the incoming object, missing manager, unreadable table at the first battle); KEEP
+    still applies after a failure; the room list shows 15 rows, not 14; the dtNavMesh witness table and `m_NavMeshTiles`
+    offsets, left open by the research, were verified (0x827080/0x826F7C, 0x803B14/0x803BA4). Not built: the diag-only
+    ghost probe (Detour tile header layout unconfirmed; it moves a bot).
+  - **Tests:** `mapsel_selftest` (lock in 32 cases, table geometry, plans, verification, build-id, words),
+    `mapsel_hosttest` (the handler on fake engine functions: 32 → 3 → 55 → 32 → 33 → 32 → 32, released bundle, null /
+    dead data, slot-2 fallback, failure and HnS failure paths, markers, unreadable tables, the state file),
+    `browser_hosttest` (15 rows with the swap, HnS-only after a failure), `diag_selftest` (the row), and
+    `NavSwapLoaderTests` (row, lock call sites, state file, status page; with `CNR_XAPK` every libunity word, the
+    build-id, the vtable relocations and the libil2cpp words on the player's copy). dotnet: 1106 tests; with the
+    real-game variables 1105 pass and 1 is skipped, without them 1079 pass and 27 are skipped. build-boot.sh: all host
+    self-tests pass (`boot_selftest`: 77 hooks in 2 pages); libcnrboot.so sha256
+    `d6d3a67e339e5f66c81527491ddb515ffa9afa113401e17206aa2fafb127904b`; libcnrsrv.so (build-srv13.sh; generators OK: 615
+    weapon grades, baked tables, 464 armors, 129 endpoints) sha256
+    `fd4376079b387e19639bcbe1b7ac07d4a9c9fc6c089a94d94243abbac19f2ee6`; exports unchanged.
+  - **N1 review fixes (2026-12-11):** the swap goes `ready` (lock off, every row, "Bot map swap: active") only once the
+    libunity check passed **and** the `NavMesh::AddNavMeshData` hook is installed (boot.c reports the row's install
+    result through `mapsel_nav_hook_result`; until then `unknown` with the lock on, a refused or never-decoded hook =
+    `off`); the added surface is recorded even when the re-read misses it, and a table unreadable right after the add
+    latches `failed` with that map pinned; after a failure no other data is added while a surface of ours is still loaded
+    (or the table is unreadable with one recorded): that battle is bot-less whatever map it asks for; the table log line
+    is clamped to its buffer; the status page text is worded as expected behaviour ("should keep their bots ...
+    (expected; not yet confirmed on a device)"); hook counts in embedded-server.md / server-browser.md are 12 + 42.
+    Tests: mapsel_hosttest gains the hook-order cases, the post-failure no-add cases, the missed / unreadable re-read and a
+    garbage-table log line (also run under ASan/UBSan on the host); NavSwapLoaderTests checks the boot.c hook-result
+    calls and the hedged page text. dotnet: 1106 tests (1105 pass + 1 skipped with the real-game variables, 1079 + 27
+    without); build-boot.sh all host self-tests pass; libcnrboot.so sha256
+    `dc608e8b04c935b0917ce426116371c1be49a3ec78d082f279b158229526175b`; libcnrsrv.so (status page text; generators OK)
+    sha256 `1b6f3ea34af9d3f5ac1e7d1bfb238f9baec5011605ef0ca373977f94e33f0d8b`.
+  - **N2, fair bot seekers against a disguised player** (design
+    [hide-and-seek.md, N2](design/hide-and-seek.md#n2-fair-bot-seekers-against-a-disguised-player-embnav2)). Which path
+    acquired the human in embROOM1: SearchState / WarnningState -> `CheckEnemy` -> H_CHK -> `hns_chk`'s human branch, which
+    took the human hider as a normal target whenever the stock state getter read 0 (two candidate reasons, see the review
+    fixes below: disguised but not snapped, or the getters read 0 for the local human); the window's counters rule out the others
+    (`patrol acquisitions=0`, Tier 3 OnDamaged calls unchanged at 43, `heard=0/0`; AttackState::Execute and shots rose and
+    Tier 3 learned PlayerStateManager, i.e. a bot targeted the human, at 1670.9 s). Only detection counted the human, and it
+    required state 1, so `human detections` and the T4b verdict stayed 0. Now a disguised or hidden human hider is acquired
+    only by the bots' close-range detection (5 m, clear line, the same chance per 0.5 s), in view when it moved more than
+    1 m or fired a gun within 3 s, or while found (10 s after the last detection, in-view acquisition or seeker hit; then
+    normal combat); an undisguised human hider is a normal target; team modes untouched. One line per human detection
+    (`hns: human detection seeker=.. reason=close|moved|shot d=..`), one line per bot-seeker hit on the human hider
+    (`hns: T4b: bot seeker N damaged the human hider: hp a->b, ..., found (..)`, from a 0.1 s HP watcher), the round end
+    splits detections by reason and adds `hns: N2 round end: human acquisitions ...`. No new hook or patched word (the
+    shot tell rides on the existing H_SHOT hooks; all functional, outside the cnr_diag gate). Tests: `hns_selftest`
+    `n2_fair_human`, `HideAndSeekLoaderTests.N2_...`. dotnet: 1107 tests (1106 pass + 1 skipped with the real-game
+    variables, 1080 + 27 without); build-boot.sh all host self-tests pass (77 hooks in 2 pages); libcnrboot.so sha256
+    `8be091e0f9d8c8e5c4e217b247a979050c8a1a9acf779373e7269b94369f8196`; no server change (libcnrsrv.so as N1).
+    Expected; to be confirmed on a device: a still, disguised player is shot only after a `reason=close` detection (or
+    `moved` / `shot`), and every bot hit logs a `T4b:` line with `T4b hit=` > 0 at the round end.
+  - **N2 review fixes** (two reviews, each finding checked against the code and the binary). Held and fixed:
+    the embROOM1 diagnosis is now stated as two candidates, not a fact: (a) disguised but not snapped (state 0, block id
+    set) or (b) the stock getters read 0 for the local human (`GetHideNSeekState` 0x32AABEC returns 0 when
+    `photonPlayer` at +0xF0 is null, `cbz x19` at 0x32AAC68, else reads custom property `s`; never seen on a device). Under
+    (b) N2 would change nothing; a new line `hns: human hider state=S block=B (level)` (on change in the seek phase, first 16
+    per match; functional, outside cnr_diag) decides. `T4b hit` now counts only hits on a disguised or hidden human;
+    seeker hits on an undisguised human hider count apart (`undisguised hits=` in the N2 round-end line, their own log
+    line). A hit on a disguised human while no seeker targets it at that 0.1 s sample but a T4b episode runs is that
+    episode's seeker's T4b hit (`(episode seeker, no longer targeting it)`), and the episode verdict reads the same HP
+    samples (start HP too), so a HIT verdict always comes with a counted hit (`hns_hit_class` in hns_pure.h, self-tested).
+    For a hidden (state 1) human, `hns_chk`'s in-view line ends 0.6 m in front of its cell as detection's does (it would end
+    inside the block otherwise); the design no longer promises that every seeker fights a found hidden human, the stock
+    AttackState's own checks are left to the device. Held as a guard only: the B5 re-pick and the B3 hearing / damage
+    reaction can `SetTarget` without the N2 rule, but both read the stock enemy list, which `RandomPlayer` fills with team
+    2 / 3 players (0x322EFD4 `cmp w8,#2` / `cinc`), so it is empty in mode 7 (`repick=0`, `heard=0/0` in embROOM1); both
+    now ask `hns_t3_gate` (a disguised, unfound human without a tell is skipped; a re-pick needs a tell within 25 m) and a
+    switch that takes is counted as a human acquisition / detection (`by Tier 3 re-pick N, hearing M`). Doc only: the shot
+    tell matters only if a hider can fire, not expected with stock hider weapons (`SwitchHider` turns weapons off).
+    dotnet: 1107 tests (1106 pass + 1 skipped with the real-game variables, 1080 + 27 without); build-boot.sh all host
+    self-tests pass (77 hooks in 2 pages); libcnrboot.so sha256
+    `13a4f02016e7c1702f933f078e3e70f4fcc7ccf184d5f15d27adb2e428aebe2a`; no server change. Expected; to be confirmed on a
+    device: the raw-value line shows a block id while the player is disguised, and bot hits on the disguised player log
+    `T4b:` lines counted in `T4b hit=`.

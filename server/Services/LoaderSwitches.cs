@@ -38,6 +38,64 @@ public sealed class LoaderSwitches(string? filesDir)
     /// earlier run, with another pid, counts as not reported); null on the desktop host or when nothing was reported.</summary>
     public NavSwapState? NavSwap => Available ? NavSwapState.Read(Path.Combine(filesDir!, NavStateFile), Environment.ProcessId) : null;
 
+    /// <summary>The loader's nav-swap lock marker (embNAV2, hosts/embedded/native/mapsel_nav.c): present at the start =
+    /// no per-battle nav-mesh swap, the one-bot-map-per-run rule of embROOM1. The status page's "bot map swap" switch
+    /// writes it (off) or deletes it (on); the loader also writes it itself when it finds that the previous run stopped
+    /// inside a swap (its crash breadcrumb <c>cnr_nav_inflight</c>), so a crash there cannot repeat at every start.</summary>
+    public const string NavLockMarker = "cnr_nav_lock";
+
+    public string? NavLockPath => Available ? Path.Combine(filesDir!, NavLockMarker) : null;
+
+    /// <summary>True when the swap is switched off now (the lock marker is present; the loader uses it from the next start).</summary>
+    public bool NavSwapSwitchedOff
+    {
+        get
+        {
+            try { return NavLockPath is { } p && File.Exists(p); }
+            catch (Exception) { return false; }
+        }
+    }
+
+    /// <summary>The first line of the lock marker (who switched the swap off and why), at most 200 characters; empty when
+    /// the marker is missing, empty or unreadable.</summary>
+    public string NavLockNote
+    {
+        get
+        {
+            try
+            {
+                if (NavLockPath is not { } p || !File.Exists(p)) return "";
+                using var r = new StreamReader(p);
+                var line = (r.ReadLine() ?? "").Trim();
+                return line.Length > 200 ? line[..200] : line;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return ""; }
+        }
+    }
+
+    /// <summary>Switch the per-battle nav-mesh swap on (delete the lock marker) or off (write it), from the next start.
+    /// Returns false (and logs) when that failed or there is no files dir.</summary>
+    public bool SetNavSwap(bool on)
+    {
+        if (NavLockPath is not { } p) return false;
+        try
+        {
+            if (!on)
+            {
+                Directory.CreateDirectory(filesDir!);
+                File.WriteAllText(p, "Bot map swap switched off from the status page; read at the next start.\n");
+            }
+            else if (File.Exists(p)) File.Delete(p);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Warn("server", $"cannot {(on ? "delete" : "write")} the nav-swap lock marker: {e.Message}");
+            return false;
+        }
+        Log.Info("server", on ? "bot map swap switched on (from the next start)" : "bot map swap switched off (from the next start)");
+        return true;
+    }
+
     /// <summary>Write (on) or delete (off) the marker. Returns false (and logs) when that failed or there is no files dir.</summary>
     public bool SetDiag(bool on)
     {

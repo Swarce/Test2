@@ -61,7 +61,7 @@ public sealed partial class NavSwapLoaderTests
         // validate first: the native pointer is read and checked before any engine or managed call
         var h = nav[nav.IndexOf("static uintptr_t ms_h_addnav(", StringComparison.Ordinal)..];
         Assert.True(h.IndexOf("!native", StringComparison.Ordinal) < h.IndexOf("g_nav_eng.getmgr()", StringComparison.Ordinal));
-        Assert.True(h.IndexOf("nav_vptr_ok(native)", StringComparison.Ordinal) < h.IndexOf("g_nav_eng.addnav(", StringComparison.Ordinal));
+        Assert.True(h.IndexOf("nav_vptr_ok(native)", StringComparison.Ordinal) is var v && v >= 0 && v < h.IndexOf("nav_swap_engine(", StringComparison.Ordinal));   // the engine calls (incl. the add) live there
     }
 
     [Fact]
@@ -112,6 +112,68 @@ public sealed partial class NavSwapLoaderTests
         File.WriteAllText(state, $"pid {Environment.ProcessId}\nstate off\nwhy <b>x</b>\n");          // encoded
         page = await Page();
         Assert.Contains("off (&lt;b&gt;x&lt;/b&gt;)", page);
+    }
+
+    [Fact]
+    public async Task The_status_page_switches_the_swap_off_and_on_through_the_lock_marker()
+    {
+        string files = TestData.TempDir();
+        var settings = new ServerSettings { DataDir = Path.Combine(files, "cnr-data"), LoaderFilesDir = files };
+        await using var server = new GameServer(settings, new OnlineKit.Clock(OnlineKit.T0));
+        string lockFile = Path.Combine(files, LoaderSwitches.NavLockMarker);
+        Assert.Equal("cnr_nav_lock", LoaderSwitches.NavLockMarker);
+        Assert.Contains($"MS_FILES \"{LoaderSwitches.NavLockMarker}\"", Native("mapsel_nav.c"), StringComparison.Ordinal);
+
+        var page = Encoding.UTF8.GetString((await server.Handle(Req("GET", "/cnr/status"))).Body);
+        Assert.Contains("Bot map swap switch: <b>on</b>", page);
+        Assert.Contains("action=\"/cnr/navswap/off\"", page);
+
+        page = Encoding.UTF8.GetString((await server.Handle(Req("POST", "/cnr/navswap/off"))).Body);
+        Assert.True(File.Exists(lockFile));
+        Assert.Contains("Bot map swap switched off", page);
+        Assert.Contains("Bot map swap switch: <b>off</b> from the next start of the game (Bot map swap switched off from the status page", page);
+        Assert.Contains("action=\"/cnr/navswap/on\"", page);
+
+        page = Encoding.UTF8.GetString((await server.Handle(Req("POST", "/cnr/navswap/on"))).Body);
+        Assert.False(File.Exists(lockFile));
+        Assert.Contains("Bot map swap switched on", page);
+        Assert.Contains("Bot map swap switch: <b>on</b>", page);
+
+        // the loader wrote the marker after a run that stopped inside a swap: the page says so (encoded)
+        File.WriteAllText(lockFile, "Bot map swap switched off by the loader: the previous run stopped inside a nav swap <x>.\nsecond line\n");
+        page = Encoding.UTF8.GetString((await server.Handle(Req("GET", "/cnr/status"))).Body);
+        Assert.Contains("(Bot map swap switched off by the loader: the previous run stopped inside a nav swap &lt;x&gt;.)", page);
+        Assert.DoesNotContain("second line", page);
+        Assert.Equal(404, (await server.Handle(Req("GET", "/cnr/navswap/on"))).Status);
+
+        await using var plain = new GameServer(new ServerSettings { DataDir = Path.Combine(files, "plain") }, new OnlineKit.Clock(OnlineKit.T0));
+        Assert.Contains("no loader", Encoding.UTF8.GetString((await plain.Handle(Req("POST", "/cnr/navswap/off"))).Body));
+        Assert.False(plain.Loader.SetNavSwap(false));
+    }
+
+    [Fact]
+    public void A_run_that_stopped_inside_a_swap_switches_it_off_at_the_next_start()
+    {
+        var nav = Native("mapsel_nav.c");
+        Assert.Contains("#define MS_NAV_INFLIGHT     MS_FILES \"cnr_nav_inflight\"", nav, StringComparison.Ordinal);
+        // every engine call (UnloadData, slot 2, AddNavMeshDataInternal) lives in nav_swap_engine, which ms_h_addnav calls
+        // only between writing and removing the breadcrumb
+        var eng = nav[nav.IndexOf("static uintptr_t nav_swap_engine(", StringComparison.Ordinal)..nav.IndexOf("static uintptr_t ms_h_addnav(", StringComparison.Ordinal)];
+        foreach (var call in new[] { "g_nav_eng.unload(", "g_nav_eng.cleanup(", "g_nav_eng.addnav(" })
+        {
+            Assert.Single(Regex.Matches(nav, Regex.Escape(call)));
+            Assert.Contains(call, eng, StringComparison.Ordinal);
+        }
+        var h = nav[nav.IndexOf("static uintptr_t ms_h_addnav(", StringComparison.Ordinal)..];
+        Assert.Matches(new Regex(@"nav_inflight_set\(map\);\s*uintptr_t r = nav_swap_engine\([^;]*\);\s*nav_inflight_clear\(\);\s*return r;"), h);
+        // the resolution: breadcrumb found -> deleted, cnr_nav_lock written, off with the reason
+        var inst = nav[nav.IndexOf("static void mapsel_nav_install(void)", StringComparison.Ordinal)..];
+        Assert.Matches(new Regex(@"int crashed = access\(MS_NAV_INFLIGHT, F_OK\) == 0;[\s\S]*nav_after_crash\(\);"), inst);
+        Assert.Contains("\"the previous run stopped inside a nav swap (files/cnr_nav_lock written)\"", inst, StringComparison.Ordinal);
+        var crash = nav[nav.IndexOf("static void nav_after_crash(void)", StringComparison.Ordinal)..];
+        Assert.True(crash.IndexOf("unlink(MS_NAV_INFLIGHT)", StringComparison.Ordinal) < crash.IndexOf("open(MS_MARKER_NAV_LOCK", StringComparison.Ordinal));
+        // the battle-start cost is on the added line (the add's own share is the stock method's work)
+        Assert.Contains("\" in %.1f ms (removal %.1f ms, add %.1f ms)\"", nav, StringComparison.Ordinal);
     }
 
     // ---- the player's own copy --------------------------------------------------------------------------------------
