@@ -41,8 +41,8 @@ Expected; to be confirmed on a device.
 - The embMATCH8b follow-up (drop the redundant WarehouseWindow forcehook), hide-and-seek W0, W1 (bot roles, disguise,
   death rule) and W3 (the real HnS map 32) and the room list (local bot rooms, Create, create-room redirects) are done
   on the branch, not delivered yet: [embROOM1 work in progress](#embroom1-wip). Known limit (user decision): after a
-  Hide and Seek match on map 32 a team match in the same run has no moving bots until the game restarts (also on the
-  status page).
+  Hide and Seek match on map 32 every other mode in the same run plays on map 33 without bots until the game restarts
+  (also on the status page).
 - PLAYER-SETUP step 3 (copying `ff_late` from the phone) still has no tested method; adding the embedded split to a
   patched build is manual.
 
@@ -2009,3 +2009,43 @@ device.
   seekers win when every hider is out, hiders on time; at the round end `hns: unhide cell=.. why=cleanup (round end)`
   and `hns: W1 round end: ...`, no block left. A Team match afterwards in the same run: `botless=hns-session` and no
   moving bots (as the status page says); after a restart Team has bots again.
+
+*Stage S4 review fixes* (two independent reviews; each finding checked against the code and dg6 first, all held).
+Loader, plus the status-page wording. Expected; to be confirmed on a device.
+- **Run-time off restores frozen bots (BIN-1 / R3):** with the kill switch or `cnr_no_hns` appearing in the hide phase
+  before any hider had hidden (or with every hide refused), the restore pass never ran, so bot seekers frozen at the
+  draw kept their NavMeshAgent off for the round. Now `hns_off_restore_due` (hns_pure.h) runs one pass when any voxel
+  is placed OR any agent is frozen: `hns: W1 off at run time: N cell(s) removed, M frozen agent(s) given back`.
+- **Hiding cell in single precision (BIN-2 / R7):** dg6 0x355A720 `fsub s13,s12,s13` then 0x355A730 `fcvt d12,s13`
+  (same at 0x355A808/818 and 0x355A8BC/8CC): the game subtracts the offset as floats, then widens. `hns_cell` now does
+  `(double)(float)(pos - off)`; new tie cases (101.6f - 0.1f = 101.5f -> 102, 100.8f - 0.3f = 100.5f -> 100) would
+  round the other way in double.
+- **After an HnS session other modes play on map 33 (R1):** the bot-less pick wrote the session map 32, which has no
+  cop / robber / solo births, so a team human had no defined spawn. Now a bot-less pick under an HnS session map
+  writes the stock map 33 (team births; still no second nav mesh, since a bot-less pick skips LoadNavMeshScenes), and
+  KEEP modes get the same rule. Status page, design and the summary above say "plays on map 33 without bots".
+- **Bot hiders off the seeker births (R2):** all_Spawn on 32 includes the 12 seeker births, so about half of the bot
+  hiders started, and hid, next to the bot seekers. In the hide phase a bot hider within 6 m of a seeker birth is moved
+  once to a hider birth (`hider_Spawn` +0x80, case 5's field) that is 6 m clear of every seeker birth, in turn
+  (`hns_near_any` / `hns_pick_hider_birth`, host-tested), with the same agent-off / move / agent-on pattern and within
+  the one-move-per-frame budget. Birth positions are read once per match (also used for the seekers now).
+- **`cnr_no_hns` turns the map-32 pool off (R4):** `ms_in_t.no_hns` (boot's start value or the marker at the Match);
+  mode 7 then has no pool and no session class and plays 33 as before W3 (`hns=off` in the mapsel line); the room list
+  shows HnS on 33. trace_targets.h documents it.
+- **Off-mesh move cap (R5):** at most 3 moves per seeker per match and 8 log lines per match (`hns_offmesh_may_move`).
+- **Tests that can fail (R6):** the four draw callers are checked against the BL words read with dg6 (0x97FF3135,
+  0x97FF2FC0, 0x97FF2F9F, 0x97FF2F59 at 0x3353668 / 0x3353C3C / 0x3353CC0 / 0x3353DD8, each `bl 0x331FB3C`); the
+  Linecast budget moved to `hns_pure.h` (`hns_lc_take`) and is tested (4 per frame, refill on a new frame); the slab
+  window test lists the six hns slots (0x30 role slot, five 0x28) and drops the old W0 trace slot on 0x331FB3C: 72
+  hooks in 2 pages.
+- **W0 says when W1 is missing (R8):** at the edge into phase 2, `hns: W1 group hns not installed or switched off: no
+  bot roles and no role lines this match ...` when the group does not run (hns_hosttest checks it is asked once).
+- Tests: 1100 (unchanged count; with the real-game variables 1099 pass, 1 skipped; without, 1074 pass, 26 skipped).
+  build-boot.sh: all host self-tests pass (extended: `hns_selftest` callers, tie cases, budget, off-mesh cap, hider
+  births, off restore; `hns_hosttest` the R8 query; `mapsel_selftest` / `mapsel_hosttest` the HnS-session map 33 rule,
+  KEEP modes and `cnr_no_hns`; `boot_selftest` the slab window). libcnrboot.so sha256 4e5c4f7a…; libcnrsrv.so rebuilt
+  with build-srv13.sh (generators OK: 615 weapon grades, baked tables, 464 armors, 129 endpoints), sha256 8e87cfe0….
+- What the next device log should add (expected; to be confirmed on a device): `hns: births on this map: 12 seeker,
+  14 hider` on 32; `hns: hider bot=.. stood by seeker birth .. -> moved to hider birth ..` for some bot hiders; no
+  bot hider hidden next to a seeker at the start of the seek phase; a Team match after HnS: `mapsel: mode=2 ... pick=33
+  src=session ... botless=hns-session`, the human at a team spawn on 33, no bots.

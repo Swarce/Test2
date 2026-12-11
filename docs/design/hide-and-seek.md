@@ -155,7 +155,8 @@ only on transitions (a hide, an unhide, a death, a seeker placed), at most one h
   which removes only cells registered by a hider); a death stages team 4 for the next frame.
 - **Hiding (W1 rule):** hiders hide where they stand 10 s into the hide phase (35 s left), retrying every second until
   the seek phase. The cell is the human's rule from `HideNSeekModeHidingCtrl::HideNSeekCheckCanHide` (0x355A6F0..0x355A980,
-  read with dg6): each axis `Math.Round(pos - NewMapEngineOffsetX0Z)` in double, ties to even, then `CanHide(ref cell)`;
+  read with dg6): each axis `Math.Round(pos - NewMapEngineOffsetX0Z)`, the subtraction in single precision and then
+  widened (0x355A720 `fsub s13,s12,s13`, 0x355A730 `fcvt d12,s13`), ties to even, then `CanHide(ref cell)`;
   if that refuses, the four neighbours and the cell above are tried; cells outside 0..255 are skipped (the byte[3]).
   A hidden bot's NavMeshAgent is disabled (K3.5): `AILogic::SetDestination` tests `agent.enabled` first (0x32302B8), so
   the stock state machine's moves become no-ops.
@@ -163,6 +164,12 @@ only on transitions (a hide, an unhide, a death, a seeker placed), at most one h
   (as `AILogic::Respawn` does: transform, then agent on). Where: a seeker birth (`SpawnPositionManager.mInstance` via
   .got 0x7304AB8, `seeker_Spawn` +0x78) when the map has them (map 32), else the nav point farthest from the hiders
   (map 33). At the seek phase the agents go back on.
+- **Hiders at the draw (S4 review R2):** the bots spawn on all_Spawn, which on 32 holds the 12 seeker births next to the
+  14 hider births, so about half of the bot hiders would start, and hide, right by the bot seekers placed there. In the
+  hide phase each bot hider standing within 6 m (x/z) of a seeker birth is moved once (agent off, transform, agent on)
+  to a hider birth (`hider_Spawn` +0x80) that is itself 6 m clear of every seeker birth, taken in turn
+  (`hns_pick_hider_birth`); `hns: hider bot=.. stood by seeker birth .. -> moved to hider birth ..`. Maps without
+  hider births (33) move nothing. Births are read once per match (`hns: births on this map: N seeker, M hider`).
 - **Targeting (H_CHK):** hiders never acquire. Seekers, in the seek phase only, acquire the nearest hider that is not
   hidden (bot hiders by our state, the human by the stock getter and `GetTeam` = 5) within 25 m, inside the view cone
   (CheckEnemy's angle, full cone) and with a clear eye line (`Physics.Linecast`, ~enemyLayer as the stock code), then
@@ -171,7 +178,7 @@ only on transitions (a hide, an unhide, a death, a seeker placed), at most one h
 - **Detection (minimal, ahead of W2):** every 0.5 s per seeker, a hidden bot hider within 5 m with a clear line to a
   point 0.6 m in front of its cell is found with chance 0.15 + 0.35 (1 - d/5); at most 4 Linecasts per frame (targeting
   and detection together). A found hider is flushed out (unhidden, agent back on) and becomes a normal target; it may
-  re-hide 8 s later when no seeker is within 6 m.
+  re-hide 8 s later when no seeker is within 6 m. The budget is `hns_lc_take` in `hns_pure.h` (host-tested).
 - **Death rule** (mirrors `ProcessRespawnModeEvent` 0x327EC40): a hider whose status is dead (+0x98 == 3) or whose HP is
   0 is unhidden at once, its hide time frozen, and the next frame it gets team 4; the stock respawn brings it back as a
   seeker (`AILogic::GetSpawnPosition` sends teams other than 2/3 to all_Spawn). HIDERLEFTNUM drops, so seekers can win.
@@ -181,7 +188,11 @@ only on transitions (a hide, an unhide, a death, a seeker placed), at most one h
   the death.
 - **Cleanup:** at the edge into phase 4 every voxel of ours is removed (each exactly once, `hns_cleanup_list`), hide
   times stop and frozen agents go back on; teams stay as they are for the result screen. With the kill switch or
-  `cnr_no_hns` appearing at run time, the next tick removes every voxel. A character that disappears takes its voxel
+  `cnr_no_hns` appearing at run time, the next tick runs one restore pass (`hns_off_restore_due`): every voxel out and
+  every agent we disabled back on, also when no hider has hidden yet (S4 review BIN-1/R3: before, seekers frozen at the
+  draw stayed frozen for the round); `hns: W1 off at run time: N cell(s) removed, M frozen agent(s) given back`. Without
+  the group the edge into phase 2 says `hns: W1 group hns not installed or switched off: no bot roles and no role
+  lines ...` (the role lines come from H_ROLE; S4 review R8). A character that disappears takes its voxel
   with it. At the next battle start the table is reset (the old scene's voxels went with the scene) and the GC handles
   are freed.
 
@@ -248,9 +259,13 @@ K6/K7.8), map 32 first, with the accepted caveat that a team match later in the 
   The mode tag (+0x10) is now written for mode 7 too (it already is 7).
 - **Session rule:** mode 7 may start a session on an HnS map although it is not session-safe (`ms_session_own`: its own
   session class). Once the session map is 32, HnS keeps it and every other mode is bot-less (`botless=hns-session ...
-  restart the game for a match with bots` in the mapsel line): 32 has no cop / robber / solo births, and the old nav
-  mesh is never removed. The room list then shows only the HnS row. A session that started on a team map plays HnS
+  restart the game for a match with bots` in the mapsel line), because the old nav mesh is never removed. That
+  bot-less match plays on the stock map 33 (S4 review R1; KEEP modes too): 32 has no cop / robber / solo births, so a
+  team or FFA human would have no spawn point on it, and a bot-less pick loads no nav mesh, so 33 costs nothing. The
+  room list then shows only the HnS row. A session that started on a team map plays HnS
   on that map (with the W0 spawn fallbacks). Without the nav bundle (32 not nav-ready) HnS keeps map 33, as before.
+  `files/cnr_no_hns` (hide and seek off) turns the pool and the session class off as well (S4 review R4; `ms_in_t.no_hns`,
+  checked at every Match): HnS then plays the stock map 33 (`hns=off` in the mapsel line).
 - **Room list:** the HnS row is on 32 before the first match; after a session that started on 33 it stays listed on 33
   (`ms_stock_row`); after an HnS session it is the only row.
 - **Status page:** the caveat is on `/cnr/status` ("Hide and Seek ... Restart the game before a team match").
@@ -259,7 +274,8 @@ K6/K7.8), map 32 first, with the accepted caveat that a team match later in the 
   other 84 % can only be found from line-of-sight positions on the mesh. Cheap mitigations in W1: bot targeting and
   detection need only a line of sight, not a path; a bot seeker whose agent is back on but not on the mesh (a seeker
   birth or respawn point off the kept part) is moved to the nearest nav point (`hns: seeker bot=.. off the nav mesh ->
-  moved .. m to the nearest nav point (K4)`, checked every 2 s per seeker). Not done (research): regenerating 32 with
+  moved .. m to the nearest nav point (K4, move k of at most 3)`, checked every 2 s per seeker; at most 3 moves per
+  seeker and 8 such lines per match, S4 review R5). Not done (research): regenerating 32 with
   the dropped components explained (step, slope, radius, jump gaps) and off-mesh links; adding 0x800A (wait) to the
   generator's anchors.
 - **Research: unloading the old nav mesh** (would remove the one-map-per-session rule for every mode, the room list
@@ -276,8 +292,10 @@ K6/K7.8), map 32 first, with the accepted caveat that a team match later in the 
 
 Fresh run, Hide and Seek tab (or the HnS room-list row on 32): `mapsel: mode=7 pool=hns{32} pick=32 src=pool|pending
 ... session=0`, `LoadNavMeshScenes map=32`, no NavMesh errors, bot seekers placed at seeker births (`(seeker birth)`),
-the round as in W1. Then a Team match in the same run: `mapsel: mode=2 ... src=session ... botless=hns-session ...`
-and a match without moving bots, as the status page says; after a restart Team plays with bots again.
+the round as in W1, with `hns: hider bot=.. stood by seeker birth .. -> moved to hider birth ..` for the bot hiders that
+spawned by a seeker birth (no bot hider should hide within 6 m of a seeker at the start of the seek phase). Then a Team
+match in the same run: `mapsel: mode=2 ... pick=33 src=session ... botless=hns-session ...`, the Team match on map 33
+with the human at a team spawn and no bots, as the status page says; after a restart Team plays with bots again.
 
 ## Entry points from the room list (embROOM1)
 

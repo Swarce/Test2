@@ -139,10 +139,14 @@ static void w1_role(void) {
     CHECK(N_HNS_ROLE_CALLERS == 4, "%d draw callers", N_HNS_ROLE_CALLERS);
     CHECK(hns_role_caller(0x335366CULL) == 1 && hns_role_caller(0x3353C40ULL) == 1 && hns_role_caller(0x3353CC4ULL) == 0 &&
           hns_role_caller(0x3353DDCULL) == 0 && hns_role_caller(0x3353668ULL) == -1 && hns_role_caller(0) == -1, "draw callers");
-    // every caller is the BL+4 of a bl to the hooked method (dg6: bl at ra-4 targets 0x331FB3C)
+    // every caller is the BL+4 of a bl to the hooked method: the words dg6 read at ra-4 decode to `bl 0x331FB3C`
+    CHECK((int)(sizeof HNS_ROLE_CALLER_BL / sizeof HNS_ROLE_CALLER_BL[0]) == N_HNS_ROLE_CALLERS, "one BL word per caller");
     for (int i = 0; i < N_HNS_ROLE_CALLERS; i++) {
         uint64_t bl_at = HNS_ROLE_CALLERS[i].ra - 4;
-        CHECK((cnr_encode_branch(bl_at, HNS_ROLE_RVA) | 0x80000000u) != 0 && HNS_ROLE_CALLERS[i].ra > HNS_ROLE_RVA, "caller %d", i);
+        uint32_t w = HNS_ROLE_CALLER_BL[i];
+        int64_t imm = (int64_t)((w & 0x03FFFFFFu) ^ 0x02000000u) - 0x02000000;   // signed imm26
+        CHECK((w & 0xFC000000u) == 0x94000000u && bl_at + (uint64_t)(imm * 4) == HNS_ROLE_RVA, "caller %d: %08x is not bl 0x331FB3C", i, w);
+        CHECK(cnr_encode_branch(bl_at, HNS_ROLE_RVA) == (w & ~0x80000000u), "caller %d: the encoder's b differs from the bl's offset", i);
     }
     CHECK(HNS_ROLE_RVA >= 0x2CC6000ULL && HNS_ROLE_RVA < 0x36C6000ULL && HNS_ROLE_W0 == 0xD10103FFu, "role site: decoded word of an encrypted site");
     CHECK(HNS_ROLE_NC_SP == 0x30, "nc at the caller's sp+0x30");
@@ -266,6 +270,11 @@ static void w1_hiding(void) {
     float pos[3] = { 130.5f, 12.2f, 64.49f }, off[3] = { 64.f, 0.f, 0.f };
     int32_t c[3]; hns_cell(pos, off, c);
     CHECK(c[0] == 66 && c[1] == 12 && c[2] == 64, "cell %d,%d,%d", c[0], c[1], c[2]);
+    // the subtraction is single precision, as the game's fsub (S4 review BIN-2): 101.6f - 0.1f is exactly 101.5f (ties to
+    // even: 102; in double it would be 101.4999.. -> 101), 100.8f - 0.3f is exactly 100.5f (-> 100; in double 101)
+    float tp[3] = { 101.6f, 100.8f, 2.5f }, to[3] = { 0.1f, 0.3f, 0.f };
+    int32_t tc[3]; hns_cell(tp, to, tc);
+    CHECK(tc[0] == 102 && tc[1] == 100 && tc[2] == 2, "single-precision ties: %d,%d,%d", tc[0], tc[1], tc[2]);
     int32_t o[3], seen[HNS_HIDE_TRIES][3];
     for (int k = 0; k < HNS_HIDE_TRIES; k++) {
         hns_hide_try_cell(c, k, o);
@@ -294,8 +303,54 @@ static void w1_seekers(void) {
     float c0 = hns_detect_chance(0.f), c25 = hns_detect_chance(2.5f), c5 = hns_detect_chance(5.f);
     CHECK(c0 > 0.499f && c0 < 0.501f && c25 > 0.324f && c25 < 0.326f && c5 == 0.f && hns_detect_chance(-1.f) == 0.f &&
           hns_detect_chance(NAN) == 0.f, "detection chance %.3f %.3f %.3f", c0, c25, c5);
-    CHECK(HNS_DETECT_LC == 4 && HNS_DETECT_EVERY == 0.5f && HNS_SEE_M == 25.f, "budget and ranges");
-    printf("ok   W1 seekers: far point from the hiders, view cone, detection 0.50 / 0.325 / 0 at 0 / 2.5 / 5 m, 4 Linecasts per frame\n");
+    CHECK(HNS_DETECT_EVERY == 0.5f && HNS_SEE_M == 25.f, "ranges");
+    // the Linecast budget: 4 per frame, shared, refilled on a new frame only
+    hns_lc_t lc = { INT32_MIN, 0 };
+    int got = 0;
+    for (int i = 0; i < 10; i++) got += hns_lc_take(&lc, 7);
+    CHECK(got == 4, "frame 7: %d Linecasts", got);
+    CHECK(!hns_lc_take(&lc, 7) && hns_lc_take(&lc, 8) && lc.left == 3, "refill on the next frame");
+    hns_lc_t lz = { 0, 0 };
+    CHECK(!hns_lc_take(&lz, 0) && hns_lc_take(&lz, 1), "a zeroed budget waits for the first new frame");
+    // the off-mesh move cap
+    hns_bot_t sk; memset(&sk, 0, sizeof sk);
+    int moves = 0;
+    for (int i = 0; i < 150; i++) if (hns_offmesh_may_move(&sk)) { sk.offmesh_n++; moves++; }
+    CHECK(moves == HNS_OFFMESH_MAX && HNS_OFFMESH_MAX == 3 && HNS_OFFMESH_LINES == 8, "off-mesh moves per seeker: %d", moves);
+    printf("ok   W1 seekers: far point from the hiders, view cone, detection 0.50 / 0.325 / 0 at 0 / 2.5 / 5 m, 4 Linecasts per frame, "
+           "3 off-mesh moves per seeker\n");
+}
+
+// Hiders at the draw: one standing by a seeker birth goes to a clear hider birth, in turn (S4 review R2).
+static void w1_hider_births(void) {
+    const float sb[2][3] = { { 0, 0, 0 }, { 20, 0, 0 } };
+    const float hb[4][3] = { { 3, 0, 0 }, { 40, 0, 0 }, { 21, 5, 2 }, { 0, 0, 30 } };   // 0 and 2 are by a seeker birth
+    float by[3] = { 1.f, 9.f, 2.f }, away[3] = { 10.f, 0.f, 10.f }, edge[3] = { 26.f, 0.f, 0.f };
+    CHECK(hns_near_any(by, sb, 2, HNS_HIDER_CLEAR_M) == 0 && hns_near_any(away, sb, 2, HNS_HIDER_CLEAR_M) < 0 &&
+          hns_near_any(edge, sb, 2, HNS_HIDER_CLEAR_M) < 0 && hns_near_any(by, sb, 0, HNS_HIDER_CLEAR_M) < 0, "near a seeker birth (x/z)");
+    CHECK(hns_pick_hider_birth(hb, 4, sb, 2, 0) == 1 && hns_pick_hider_birth(hb, 4, sb, 2, 1) == 3 &&
+          hns_pick_hider_birth(hb, 4, sb, 2, 2) == 1 && hns_pick_hider_birth(hb, 4, sb, 2, -1) == 1, "clear hider births in turn");
+    const float bad[1][3] = { { 1, 0, 1 } };
+    CHECK(hns_pick_hider_birth(bad, 1, sb, 2, 0) == -1 && hns_pick_hider_birth(hb, 0, sb, 2, 0) == -1, "no clear hider birth");
+    CHECK(hns_pick_hider_birth(hb, 4, sb, 0, 1) == 1, "no seeker births: every hider birth is clear");
+    printf("ok   W1 hiders at the draw: by a seeker birth (< 6 m) -> a clear hider birth, in turn\n");
+}
+
+// W1 switched off at run time: one restore pass, also with no voxel placed (S4 review BIN-1 / R3).
+static void w1_off_restore(void) {
+    hns_tab_t t; memset(&t, 0, sizeof t);
+    CHECK(!hns_off_restore_due(&t, 0), "an empty table: nothing to restore");
+    hns_tab_role(&t, NC(1), 1, 1, HNS_TEAM_SEEKER, 0, 10);
+    hns_tab_role(&t, NC(2), 1, 2, HNS_TEAM_HIDER, 4, 10);
+    CHECK(!hns_off_restore_due(&t, 0), "roles only, nothing frozen or placed");
+    t.b[0].frozen = 1;                               // the seeker frozen at the draw; no hider hid yet
+    CHECK(hns_placed_count(&t) == 0 && hns_frozen_count(&t) == 1 && hns_off_restore_due(&t, 0), "kill in the hide phase before any hide");
+    CHECK(!hns_off_restore_due(&t, 1), "once per match");
+    t.b[0].frozen = 0;
+    int32_t c[3] = { 1, 2, 3 };
+    hns_did_hide(&t.b[1], c, 12);
+    CHECK(hns_off_restore_due(&t, 0), "a voxel placed");
+    printf("ok   W1 off at run time: restore when an agent is frozen or a voxel placed, once\n");
 }
 
 int main(void) {
@@ -314,6 +369,8 @@ int main(void) {
     w1_hidetime();
     w1_hiding();
     w1_seekers();
+    w1_hider_births();
+    w1_off_restore();
     if (g_bad) { printf("hns self-test FAILED\n"); return 1; }
     printf("hns self-test passed\n");
     return 0;

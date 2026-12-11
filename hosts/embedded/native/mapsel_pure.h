@@ -22,7 +22,8 @@
 // ---- per-mode policy (design §6, v1: stock agent, no off-mesh links, no spawn filter) ------------------------------
 // POOL: pick from the pool (intersected with the nav-ready set), else MS_STOCK_MAP.
 // KEEP: no pool. AIMapId is set to the stock map 33, or to the session map under the session lock, so a KEEP mode
-//       never inherits an older pick of another mode (it is written only if slot 0 differs).
+//       never inherits an older pick of another mode (it is written only if slot 0 differs). Under an HnS session map
+//       (32) a KEEP mode gets 33 and no bots (the HnS session rule below).
 // One rule for every pool, whatever the mode: every birth of the lists the mode uses (cop/robber for team modes, all
 // lists for no-team modes, since those bots spawn on all_Spawn) lies on the mesh and on ONE navmesh island, so every
 // bot can reach every other one; the kept walkable area is >= 350 m2; and the map's own description offers the mode.
@@ -44,9 +45,12 @@ typedef struct { int mode; int policy; uint64_t pool; const char *name; int warn
 // excluded, since all_Spawn never uses it); 17 splits its hiders over 2 islands, 35 over 3, 60 over 10. Map 32 keeps only
 // 644 of 4108 m2 (16 %) of its walkable floor in the nav mesh (17 nav points, 3 with cover; checker K4): bots stay on that
 // part (see docs/design/hide-and-seek.md, W3). The HnS maps are an own session class: mode 7 may START a session on one
-// of them (MS_SESSION_OWN), and once the session map is an HnS map, every other mode is bot-less (its births are not on
-// the map: 32 has no cop/robber/solo births) until the app restarts, because the old nav mesh is never removed (design
-// R3; NavMesh.RemoveNavMeshData is stripped from the build). Accepted caveat (user decision), shown on the status page.
+// of them (MS_SESSION_OWN), and once the session map is an HnS map, every other mode is bot-less until the app restarts,
+// because the old nav mesh is never removed (design R3; NavMesh.RemoveNavMeshData is stripped from the build). Such a
+// bot-less match plays on the stock map 33, not on 32 (S4 review R1): 32 has no cop/robber/solo births, so a team or FFA
+// human would have no spawn point there, and a bot-less pick loads no nav mesh anyway. Accepted caveat (user decision),
+// shown on the status page. files/cnr_no_hns (hide and seek off) also turns this pool off (S4 review R4): mode 7 then
+// plays the stock map 33 as before W3 (ms_mode_pool).
 #define MS_POOL_HNS (MS_BIT(32))
 static const ms_mode_t MS_MODES[] = {
     { 2,  MS_POOL, MS_BIT(1) | MS_BIT(3) | MS_BIT(5) | MS_BIT(28) | MS_BIT(33) | MS_BIT(55), "kc",        0 },
@@ -97,20 +101,28 @@ typedef struct {
     int session_lock;   // 1: one AI map per app session (design R3: NavMeshData is never removed)
     int force;          // device-test override (map id, 0 = none)
     uint32_t rnd;       // random value for the pool pick
+    int no_hns;         // files/cnr_no_hns: hide and seek off, so mode 7 has no pool and no session class of its own
 } ms_in_t;
 // map: the AIMapId to write (0 = write nothing). botless: the session map is not safe for this mode (bots could not
 // reach each other on it) and a second navmesh must not be loaded, so this battle runs without bots.
 typedef struct { int map; int src; int candidates; int warn_noobj; int botless; } ms_out_t;
+// The pool of a POOL mode as this pick sees it: the table's, except mode 7's HnS pool while hide and seek is off.
+static inline uint64_t ms_mode_pool(const ms_in_t *in, const ms_mode_t *md) {
+    return in->no_hns && md->mode == 7 ? 0 : md->pool;
+}
 
 static inline ms_out_t ms_pick(const ms_in_t *in) {
     ms_out_t o = { 0, MS_SRC_KEEP, 0, 0, 0 };
     const ms_mode_t *md = ms_mode(in->mode);
     int session = in->session_lock && in->session_map && ms_has(in->loadable, in->session_map) ? in->session_map : 0;
+    // an HnS session map (32): no other mode can have bots on it, and it has none of their births (team, solo)
+    int hns_session = session && ms_has(MS_POOL_HNS, session);
     if (!md || md->policy != MS_POOL) {   // KEEP: stock map, or the map this session already loaded
-        o.map = session ? session : MS_STOCK_MAP;
+        o.map = session && !hns_session ? session : MS_STOCK_MAP;
+        o.botless = hns_session;          // 33 would be a second nav mesh
         return o;
     }
-    uint64_t cand = md->pool & in->ready;
+    uint64_t cand = ms_mode_pool(in, md) & in->ready;
     o.candidates = ms_popcount(cand);
     o.warn_noobj = md->warn_noobj;
     if (in->force && ms_has(in->loadable, in->force)) { o.map = in->force; o.src = MS_SRC_FORCE; return o; }
@@ -118,11 +130,12 @@ static inline ms_out_t ms_pick(const ms_in_t *in) {
         o.map = session; o.src = MS_SRC_SESSION;
         // safe: session-safe, the stock map, or a map of this mode's own pool
         o.botless = !ms_has(MS_POOL_SESSION_SAFE | cand | MS_BIT(MS_STOCK_MAP), session);
+        if (o.botless && hns_session) o.map = MS_STOCK_MAP;   // bot-less anyway: on a map with this mode's births
         return o;
     }
     // under the lock this pick becomes the map of every later mode: session-safe maps only
     // (or a map of the mode's own session class: an HnS map for mode 7, whose session then stays HnS-only)
-    uint64_t first = in->session_lock ? cand & (MS_POOL_SESSION_SAFE | ms_session_own(in->mode)) : cand;
+    uint64_t first = in->session_lock ? cand & (MS_POOL_SESSION_SAFE | (in->no_hns ? 0 : ms_session_own(in->mode))) : cand;
     int n = ms_popcount(first);
     if (in->pending && ms_has(first, in->pending)) { o.map = in->pending; o.src = MS_SRC_PENDING; return o; }
     if (n > 0) { o.map = ms_nth(first, (int)(in->rnd % (uint32_t)n)); o.src = MS_SRC_POOL; return o; }

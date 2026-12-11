@@ -15,7 +15,7 @@
 // hidden bot's own hitbox (T4). The per-frame controller (hns_ctl_tick) runs from hns.c's set_CurPhase handler: the mode's
 // Update calls set_CurPhase every frame on the master client, which offline is the local game.
 //
-// Managed calls happen only on the main thread, only on transitions (the role, a hide, an unhide, a death, a seeker placed),
+// Managed calls happen only on the main thread, only on transitions (the role, a hide, an unhide, a death, a bot placed),
 // never per frame per bot, and only after their first word read its decoded value (group sentinels). Every log line starts
 // with `hns:`; they are functional (not behind cnr_diag) and rare. Expected; to be confirmed on a device.
 
@@ -36,6 +36,8 @@
 // adrp x8 ; ldr x8,[x8,#0xab8] ; ldr x8,[x8] ; ldr x8,[x8,#0xb8] ; ldr x0,[x8]); static mInstance at statics +0x0.
 #define HNS_RVA_GOT_SPM      0x7304AB8u
 #define HNS_SPM_SEEKERS      0x78         // SpawnPositionManager.seeker_Spawn (List<Transform>; hns_pure.h case 4's field)
+#define HNS_SPM_HIDERS       0x80         // SpawnPositionManager.hider_Spawn (case 5's field, `ldr x1,[x19,#0x80]`)
+#define HNS_BIRTHS_MAX       64
 #define HNS_NC_TEAM          0xC8         // NetworkCharacter._team (set_team 0x32A1ED4 ldrb w8,[x20,#0xc8])
 #define HNS_DEA_SIZE         0x60         // DamageEventArgs (passed by reference to a caller copy)
 
@@ -72,21 +74,21 @@ static uint16_t g_hns_blocks[64];
 static int g_hns_nblocks = -1;           // -1 = not read this match
 static uintptr_t g_hns_byte_klass;
 static int g_hns_seek_k;                 // seekers placed this match (seeker-birth index)
-static int g_hns_lc; static int32_t g_hns_lc_frame = INT32_MIN;   // Linecast budget (detection + targeting) per frame
+static int g_hns_hide_k;                 // hiders moved at the draw this match (hider-birth index)
+static float g_hns_sb[HNS_BIRTHS_MAX][3], g_hns_hb[HNS_BIRTHS_MAX][3];   // seeker / hider birth positions, read once per match
+static int g_hns_nsb = -1, g_hns_nhb = -1;   // -1 = not read this match
+static int g_hns_off_done;               // the run-time-off restore pass ran this match
+static hns_lc_t g_hns_lc = { INT32_MIN, 0 };   // Linecast budget (detection + targeting) per frame (hns_pure.h)
 static volatile int g_hns_fwd;           // 1 while H_HBX forwards to AILogic::OnDamaged (H_DMG tells the two paths apart)
 static int g_hns_cleaned;                // cleanup done for this match's round end
 static uint32_t g_hns_st_bots, g_hns_st_hide, g_hns_st_hide_fail, g_hns_st_found, g_hns_st_death, g_hns_st_t4fwd,
-                g_hns_st_t4body, g_hns_st_warp, g_hns_st_acq, g_hns_st_clean, g_hns_st_offmesh;
-static int g_hns_once_noai, g_hns_lines_t4, g_hns_lines_body;
+                g_hns_st_t4body, g_hns_st_warp, g_hns_st_acq, g_hns_st_clean, g_hns_st_offmesh, g_hns_st_hmove;
+static int g_hns_once_noai, g_hns_lines_t4, g_hns_lines_body, g_hns_lines_offmesh;
 
 // ---- small helpers ----------------------------------------------------------------------------------------------------
 static inline int hns_main(void) { return g_t3_main_tid && gettid() == g_t3_main_tid; }
 static inline int hns_live(void) { return g_hns_w1 && !g_t3_kill; }
-static int hns_lc_take(void) {
-    if (g_hns_lc_frame != g_hns_frame) { g_hns_lc_frame = g_hns_frame; g_hns_lc = HNS_DETECT_LC; }
-    if (g_hns_lc <= 0) return 0;
-    g_hns_lc--; return 1;
-}
+static int hns_w1_live(void) { return hns_live(); }   // hns.c's draw line (declared there)
 // The character behind an entry is still the one the draw saw (Unity object alive, same native object).
 static int hns_nc_ok(const hns_bot_t *b) {
     uintptr_t nat = 0;
@@ -315,7 +317,7 @@ static int hns_chk(void *ai, float angle) {
         t3_v3 p = hns_nc_pos(c);
         float d = t3_dxz(p, me);
         if (d >= bd || !hns_in_cone(fx, fz, p.x - me.x, p.z - me.z, angle)) continue;
-        if (!hns_lc_take() || t3_lc_blocked_h(me, p, CV_EYE_H, mask)) continue;
+        if (!hns_lc_take(&g_hns_lc, g_hns_frame) || t3_lc_blocked_h(me, p, CV_EYE_H, mask)) continue;
         best = (void *)c; bd = d;
     }
     if (!best) return 0;
@@ -328,8 +330,9 @@ static int hns_chk(void *ai, float angle) {
 // ---- the controller ---------------------------------------------------------------------------------------------------
 static void hns_log_stats(const char *when) {
     LOGI("hns: W1 %s: bots=%u hides=%u (failed %u) found=%u deaths=%u seekers placed=%u acquired=%u T4a forwarded=%u "
-         "T4 body hits while hidden=%u cleanup cells=%u off-mesh moves=%u", when, g_hns_st_bots, g_hns_st_hide, g_hns_st_hide_fail,
-         g_hns_st_found, g_hns_st_death, g_hns_st_warp, g_hns_st_acq, g_hns_st_t4fwd, g_hns_st_t4body, g_hns_st_clean, g_hns_st_offmesh);
+         "T4 body hits while hidden=%u cleanup cells=%u off-mesh moves=%u hiders moved off seeker births=%u", when, g_hns_st_bots,
+         g_hns_st_hide, g_hns_st_hide_fail, g_hns_st_found, g_hns_st_death, g_hns_st_warp, g_hns_st_acq, g_hns_st_t4fwd,
+         g_hns_st_t4body, g_hns_st_clean, g_hns_st_offmesh, g_hns_st_hmove);
 }
 static void hns_cleanup(const char *why) {
     int32_t cells[HNS_MAX_BOTS][3];
@@ -346,20 +349,38 @@ static void hns_cleanup(const char *why) {
         if (b->frozen && hns_nc_ok(b)) hns_agent(b, 1, "cleanup");
     }
 }
+// The positions of a SpawnPositionManager birth list (seeker_Spawn / hider_Spawn), read once per match; the count (0 when
+// the map has none or the manager is not readable).
+static int hns_read_births(uint32_t field, float (*out)[3]) {
+    uintptr_t var = 0, k = 0, st = 0, spm = 0, list = 0, items = 0; int32_t n = 0; int m = 0;
+    if (hns_ptr(g_t3_base + HNS_RVA_GOT_SPM, &var) || hns_ptr(var, &k) || hns_ptr(k + 0xB8, &st) || hns_ptr(st, &spm) ||
+        !t3_alive((void *)spm) || hns_ptr(spm + field, &list) || hns_ptr(list + 0x10, &items) || safe_read(list + 0x18, &n, 4) ||
+        n <= 0 || n > 256)
+        return 0;
+    for (int32_t i = 0; i < n && m < HNS_BIRTHS_MAX; i++) {
+        uintptr_t tr = 0;
+        if (hns_ptr(items + 0x20 + 8 * (uintptr_t)i, &tr) || !t3_alive((void *)tr)) continue;
+        t3_v3 p = T3C(t3_fn_v3, T3_RVA_GETPOS)((void *)tr, 0);
+        out[m][0] = p.x; out[m][1] = p.y; out[m][2] = p.z; m++;
+    }
+    return m;
+}
+static void hns_births(void) {
+    if (g_hns_nsb >= 0) return;
+    g_hns_nsb = hns_read_births(HNS_SPM_SEEKERS, g_hns_sb);
+    g_hns_nhb = hns_read_births(HNS_SPM_HIDERS, g_hns_hb);
+    LOGI("hns: births on this map: %d seeker, %d hider", g_hns_nsb, g_hns_nhb);
+}
 // A seeker at the draw: a seeker birth if the map has them, else the nav point farthest from the hiders; then frozen.
 static void hns_place_seeker(hns_bot_t *b) {
     b->warped = 1;
     void *ai = hns_ai_of(b);
     if (!ai) { LOGW("hns: seeker pid=%d: AILogic unknown, not placed", (int)b->pid); return; }
     t3_v3 at = { 0, 0, 0 }; const char *src = "none";
-    uintptr_t var = 0, k = 0, st = 0, spm = 0, list = 0, items = 0; int32_t n = 0;
-    if (!hns_ptr(g_t3_base + HNS_RVA_GOT_SPM, &var) && !hns_ptr(var, &k) && !hns_ptr(k + 0xB8, &st) && !hns_ptr(st, &spm) &&
-        t3_alive((void *)spm) && !hns_ptr(spm + HNS_SPM_SEEKERS, &list) && !hns_ptr(list + 0x10, &items) &&
-        !safe_read(list + 0x18, &n, 4) && n > 0 && n <= 256) {
-        uintptr_t tr = 0;
-        if (!hns_ptr(items + 0x20 + 8 * (uintptr_t)(g_hns_seek_k % n), &tr) && t3_alive((void *)tr)) {
-            at = T3C(t3_fn_v3, T3_RVA_GETPOS)((void *)tr, 0); src = "seeker birth";
-        }
+    hns_births();
+    if (g_hns_nsb > 0) {
+        const float *q = g_hns_sb[g_hns_seek_k % g_hns_nsb];
+        at = t3v(q[0], q[1], q[2]); src = "seeker birth";
     }
     if (!strcmp(src, "none")) {
         void *np = t3_nav_points();
@@ -388,6 +409,29 @@ static void hns_place_seeker(hns_bot_t *b) {
     }
     g_hns_seek_k++; g_hns_st_warp++;
     LOGI("hns: seeker bot=%d placed at %.1f,%.1f,%.1f (%s) and frozen for the hide phase", (int)b->pid, at.x, at.y, at.z, src);
+}
+// A hider at the draw: moved once to a clear hider birth when it stands next to a seeker birth (hns_pure.h); the agent
+// stays on (off around the move, as AILogic::Respawn does).
+static void hns_place_hider(hns_bot_t *b) {
+    b->warped = 1;
+    void *ai = hns_ai_of(b);
+    if (!ai) return;
+    hns_births();
+    if (g_hns_nsb <= 0 || g_hns_nhb <= 0) return;
+    t3_v3 p = t3_pos(ai);
+    float me[3] = { p.x, p.y, p.z };
+    int nb = hns_near_any(me, (const float (*)[3])g_hns_sb, g_hns_nsb, HNS_HIDER_CLEAR_M);
+    if (nb < 0) return;
+    int j = hns_pick_hider_birth((const float (*)[3])g_hns_hb, g_hns_nhb, (const float (*)[3])g_hns_sb, g_hns_nsb, g_hns_hide_k);
+    if (j < 0) return;
+    void *agent = T3_RD(void *, ai, AI_AGENT), *tr = T3C(t3_fn_tr, T3_RVA_GETTR)(ai, 0);
+    if (!t3_alive(agent) || !t3_alive(tr)) return;
+    t3_v3 at = t3v(g_hns_hb[j][0], g_hns_hb[j][1], g_hns_hb[j][2]);
+    T3C(hns_fn_setb, HNS_RVA_SETENABLED)(agent, 0, 0);
+    T3C(t3_fn_setv3, HNS_RVA_SETPOS)(tr, at, 0);
+    T3C(hns_fn_setb, HNS_RVA_SETENABLED)(agent, 1, 0);
+    g_hns_hide_k++; g_hns_st_hmove++;
+    LOGI("hns: hider bot=%d stood by seeker birth %d -> moved to hider birth %d at %.1f,%.1f,%.1f", (int)b->pid, nb, j, at.x, at.y, at.z);
 }
 static int hns_try_hide(hns_bot_t *b) {
     void *ai = hns_ai_of(b);
@@ -436,12 +480,14 @@ static float hns_nearest_seeker(t3_v3 p) {
 }
 // K4 mitigation (map 32 keeps only 16 % of its floor in the nav mesh): a seeker whose agent is back on but not on the mesh
 // (a seeker birth or respawn point off the kept part) is moved to the nearest nav point, the way AILogic::Respawn moves a
-// bot (agent off, transform, agent on). Checked every 2 s per seeker in the seek phase; one Unity call when on the mesh.
+// bot (agent off, transform, agent on). Checked every 2 s per seeker in the seek phase; one Unity call when on the mesh;
+// at most HNS_OFFMESH_MAX moves per seeker per match and HNS_OFFMESH_LINES log lines (hns_pure.h).
 #define HNS_ONMESH_EVERY 2.0f
 static void hns_onmesh_check(hns_bot_t *s) {
     void *ai = hns_ai_of(s);
     if (!ai) return;
     void *agent = T3_RD(void *, ai, AI_AGENT);
+    if (!hns_offmesh_may_move(s)) return;
     if (!t3_alive(agent) || !(T3C(t3_fn_b, T3_RVA_ENABLED)(agent, 0) & 1) || (T3C(t3_fn_b, T3_RVA_ONMESH)(agent, 0) & 1)) return;
     void *np = t3_nav_points();
     if (!np || ((uintptr_t)np & 7)) return;
@@ -460,8 +506,10 @@ static void hns_onmesh_check(hns_bot_t *s) {
     T3C(hns_fn_setb, HNS_RVA_SETENABLED)(agent, 0, 0);
     T3C(t3_fn_setv3, HNS_RVA_SETPOS)(tr, best, 0);
     T3C(hns_fn_setb, HNS_RVA_SETENABLED)(agent, 1, 0);
-    g_hns_st_offmesh++;
-    LOGI("hns: seeker bot=%d off the nav mesh -> moved %.1f m to the nearest nav point (K4)", (int)s->pid, bd);
+    g_hns_st_offmesh++; s->offmesh_n++;
+    if (++g_hns_lines_offmesh <= HNS_OFFMESH_LINES)
+        LOGI("hns: seeker bot=%d off the nav mesh -> moved %.1f m to the nearest nav point (K4, move %d of at most %d)", (int)s->pid,
+             bd, (int)s->offmesh_n, HNS_OFFMESH_MAX);
 }
 // Seekers' detection of hidden bot hiders (seek phase): within 5 m, a clear eye line to a point 0.6 m in front of the cell,
 // then the hns_pure.h chance per check. A found hider is flushed out.
@@ -478,7 +526,7 @@ static void hns_detect(hns_bot_t *s) {
         if (ch <= 0.f) continue;
         float dx = me.x - hp.x, dz = me.z - hp.z, l = sqrtf(dx * dx + dz * dz);
         t3_v3 front = l > 0.01f ? t3v(hp.x + dx / l * 0.6f, hp.y, hp.z + dz / l * 0.6f) : hp;
-        if (!hns_lc_take() || t3_lc_blocked_h(me, front, CV_EYE_H, mask)) continue;
+        if (!hns_lc_take(&g_hns_lc, g_hns_frame) || t3_lc_blocked_h(me, front, CV_EYE_H, mask)) continue;
         if (t3_rand(0.f, 1.f) >= ch) continue;
         g_hns_st_found++;
         LOGI("hns: detect seeker=%d hider=%d d=%.1f", (int)s->pid, (int)h->pid, d);
@@ -492,8 +540,15 @@ static void hns_ctl_tick(int phase) {
     if (f == g_hns_frame && g_hns_now != 0.f) return;        // set_CurPhase can run twice in one frame (Check + Update)
     g_hns_frame = f; g_hns_now = T3C(t3_fn_f, T3_RVA_TIME)(0);
     float now = g_hns_now;
-    if (!hns_live()) {                                       // kill switch or cnr_no_hns at run time: voxels out once
-        if (hns_placed_count(&g_hns_tab)) { hns_cleanup("hns off at run time"); hns_log_stats("off"); }
+    if (!hns_live()) {                                       // kill switch or cnr_no_hns at run time: voxels out and agents back, once
+        if (hns_off_restore_due(&g_hns_tab, g_hns_off_done)) {
+            g_hns_off_done = 1;
+            int cells = hns_placed_count(&g_hns_tab), frozen = hns_frozen_count(&g_hns_tab);
+            hns_cleanup("hns off at run time");
+            LOGI("hns: W1 off at run time: %d cell(s) removed, %d frozen agent(s) given back (%d still frozen)", cells, frozen,
+                 hns_frozen_count(&g_hns_tab));
+            hns_log_stats("off");
+        }
         return;
     }
     // The draw (Check) and Update's first set_CurPhase(2) can come in either order, and the controller idles until the
@@ -533,6 +588,9 @@ static void hns_ctl_tick(int phase) {
                  (b->flushed && hns_rehide_due(phase, now, b->unhide_t, hns_nearest_seeker(hns_nc_pos(b->nc)), b->next_try)))) {
                 budget--;
                 if (!hns_try_hide(b)) b->next_try = now + HNS_HIDE_RETRY_S;
+            } else if (phase == 2 && !b->warped && !b->placed && budget > 0) {
+                budget--;
+                hns_place_hider(b);
             }
         } else if (phase == 2 && !b->warped && !b->dead && budget > 0) {
             budget--;
@@ -557,7 +615,8 @@ static void hns_w1_reset(void) {
     memset(&g_hns_tab, 0, sizeof g_hns_tab);
     g_hns_ctl_phase = -1; g_hns_t2 = 0.f; g_hns_human = g_hns_human_native = 0;
     g_hns_nblocks = -1; g_hns_seek_k = 0; g_hns_cleaned = 0; g_hns_now = 0.f;
+    g_hns_hide_k = 0; g_hns_nsb = g_hns_nhb = -1; g_hns_off_done = 0;
     g_hns_st_bots = g_hns_st_hide = g_hns_st_hide_fail = g_hns_st_found = g_hns_st_death = g_hns_st_t4fwd = 0;
-    g_hns_st_t4body = g_hns_st_warp = g_hns_st_acq = g_hns_st_clean = g_hns_st_offmesh = 0;
-    g_hns_once_noai = g_hns_lines_t4 = g_hns_lines_body = 0;
+    g_hns_st_t4body = g_hns_st_warp = g_hns_st_acq = g_hns_st_clean = g_hns_st_offmesh = g_hns_st_hmove = 0;
+    g_hns_once_noai = g_hns_lines_t4 = g_hns_lines_body = g_hns_lines_offmesh = 0;
 }

@@ -157,7 +157,9 @@ static void test_pending_session_force(void) {
                 s2.session_map = sm;
                 ms_out_t o = ms_pick(&s2);
                 int safe = ms_has(MS_POOL_SESSION_SAFE | ms_mode(modes2[i])->pool, sm);
-                CHECK(o.map == sm && o.src == MS_SRC_SESSION && o.botless == !safe, "mode %d session %d botless %d", modes2[i], sm, o.botless);
+                int want = !safe && ms_has(MS_POOL_HNS, sm) ? MS_STOCK_MAP : sm;   // an HnS session map: bot-less on 33
+                CHECK(o.map == want && o.src == MS_SRC_SESSION && o.botless == !safe, "mode %d session %d: map %d botless %d", modes2[i],
+                      sm, o.map, o.botless);
             }
         ms_in_t s3 = in_for(20, ALL);
         s3.session_map = 15;
@@ -436,8 +438,29 @@ static void test_hns_pool(void) {
     for (int i = 0; i < 5; i++) {
         ms_in_t o = in_for(others[i], ALL); o.session_lock = 1; o.session_map = 32;
         ms_out_t r = ms_pick(&o);
-        CHECK(r.map == 32 && r.botless, "mode %d after an HnS session: bot-less on 32 (got %d, botless %d)", others[i], r.map, r.botless);
+        CHECK(r.map == 33 && r.botless && r.src == MS_SRC_SESSION, "mode %d after an HnS session: bot-less on 33, which has its "
+              "births (got %d, botless %d)", others[i], r.map, r.botless);
     }
+    int keeps[] = { 4, 8, 10 };
+    for (int i = 0; i < 3; i++) {
+        ms_in_t k = in_for(keeps[i], ALL); k.session_lock = 1; k.session_map = 32;
+        ms_out_t r = ms_pick(&k);
+        CHECK(r.map == 33 && r.botless && r.src == MS_SRC_KEEP, "KEEP mode %d after an HnS session: 33, bot-less", keeps[i]);
+        k.session_map = 3;
+        r = ms_pick(&k);
+        CHECK(r.map == 3 && !r.botless, "KEEP mode %d on a session-safe map: the session map, bots", keeps[i]);
+    }
+    // files/cnr_no_hns: no HnS pool and no own session class, so HnS plays the stock map 33 as before W3 (S4 review R4)
+    ms_in_t nh = in_for(7, ALL); nh.session_lock = 1; nh.session_map = 0; nh.no_hns = 1;
+    for (uint32_t r = 0; r < 5; r++) { nh.rnd = r; ms_out_t o = ms_pick(&nh); CHECK(o.map == 33 && o.src == MS_SRC_FALLBACK && !o.botless, "no_hns: HnS on 33"); }
+    nh.pending = 32;
+    CHECK(ms_pick(&nh).map == 33, "no_hns: pending 32 ignored");
+    nh.pending = 0; nh.session_lock = 0;
+    CHECK(ms_pick(&nh).map == 33, "no_hns, no lock: 33");
+    nh.session_lock = 1; nh.session_map = 32;        // the marker appeared after an HnS session started
+    CHECK(ms_pick(&nh).map == 33 && ms_pick(&nh).botless, "no_hns on an HnS session: 33, bot-less");
+    ms_in_t t2n = in_for(2, ALL); t2n.session_lock = 1; t2n.no_hns = 1;
+    CHECK(ms_pick(&t2n).map != 32 && ms_has(ms_mode(2)->pool, ms_pick(&t2n).map), "no_hns leaves the other pools alone");
     // a session that started on a team map: HnS plays there (W0 spawn fallbacks), with bots
     in.session_map = 3;
     CHECK(ms_pick(&in).map == 3 && !ms_pick(&in).botless, "HnS after a team session plays the session map");
@@ -449,7 +472,8 @@ static void test_hns_pool(void) {
     // cnr_mapsel_multi: no lock, 32 at once
     ms_in_t mu = in_for(7, ALL); mu.session_lock = 0; mu.session_map = 3;
     CHECK(ms_pick(&mu).map == 32, "multi: 32");
-    printf("ok   HnS pool: first pick 32 under the lock (own session class), HnS session keeps 32, later team modes bot-less, stock 33\n");
+    printf("ok   HnS pool: first pick 32 under the lock (own session class), HnS session keeps 32, later modes bot-less on 33, "
+           "cnr_no_hns -> 33, stock 33\n");
 }
 
 static void test_browser_rows(void) {
@@ -525,6 +549,11 @@ static void test_browser_rows(void) {
     n = ms_browser_rows(&s32, 0, r, MS_BROWSER_MAX_ROWS);
     CHECK(n == 1 && r[0].mode == 7 && r[0].map == 32 && r[0].src == MS_SRC_SESSION, "session 32: HnS only (%d rows)", n);
     check_rows_invariant(&s32, r, n, "s32");
+    // files/cnr_no_hns: the HnS row is on 33
+    ms_in_t nh = browser_in(ALL, 0, 1, 0); nh.no_hns = 1;
+    n = ms_browser_rows(&nh, 0, r, MS_BROWSER_MAX_ROWS);
+    CHECK(has_row(r, n, 7, 33) && !has_row(r, n, 7, 32), "no_hns: HnS@33");
+    check_rows_invariant(&nh, r, n, "no_hns");
     // without 32 nav-ready (no bundle), HnS keeps its stock-map row
     ms_in_t no32 = browser_in(ALL & ~MS_BIT(32), 0, 1, 0);
     n = ms_browser_rows(&no32, 0, r, MS_BROWSER_MAX_ROWS);

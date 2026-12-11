@@ -269,12 +269,12 @@ public sealed class GameServer : IAsyncDisposable
 
     /// <summary>The known limit of real hide-and-seek maps (hide and seek W3, user decision of 2026-12-10): the loader keeps one
     /// bot navigation map per game run (the old nav mesh cannot be removed in this game build), so after a Hide and Seek match
-    /// on its own map a team match in the same run has no moving bots until the game restarts. Shown on the embedded host's
+    /// on its own map every other mode in the same run plays on the standard map without bots until the game restarts. Shown on the embedded host's
     /// status page (the loader is there); docs/design/hide-and-seek.md has the details.</summary>
     public const string HideAndSeekNote =
         "<h2>Hide and Seek</h2><p>Hide and Seek plays on its own map (map 32) when the bot map bundle is installed. Known limit: "
-        + "after a Hide and Seek match, a team match in the same game run has no moving bots. Restart the game before a team "
-        + "match (the game keeps one bot navigation map per run).</p>";
+        + "after a Hide and Seek match, other modes in the same game run play on the standard map without bots. Restart the "
+        + "game before a team match (the game keeps one bot navigation map per run).</p>";
 
     private HttpResponse StatusPage(string? notice)
     {

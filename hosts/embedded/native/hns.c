@@ -17,6 +17,7 @@
 //                NetworkLogic::SendHideNSeekModeAllocRoleRPC(PhotonPlayer target, bool roleIsHider) 0x331FB3C (static):
 //                  hns: role rpc #k -> none|player id=.. as seeker|hider    (at most HNS_ROLE_LINES per match)
 //                (W0 had an entry trace on that first word; W1's H_ROLE replaced it: K3.1, it needs lr and sp.)
+//                Without the group (refused, cnr_no_t3/b2/b3, the kill switch) the edge into 2 says so in one line.
 // hns_h_phase also drives W1's per-frame controller (hns_ctl_tick in hns_bots.c) before its own no-change check.
 // Managed exceptions (S2 review BIN-1): GetAllCharacters is called only once the static dictionary reads non-null (its
 // only throw path); get_player has none; GetTeam is a plain byte read for a bot (NetworkCharacter::get_team, +0xC8) and
@@ -66,6 +67,7 @@ static hns_rpc_t g_hns_rpc;              // role RPCs of this match
 #ifndef HNS_W1_EXTERNAL
 static void hns_ctl_tick(int phase);
 static void hns_w1_reset(void);
+static int hns_w1_live(void);            // group "hns" installed and not switched off (the kill switch included)
 #endif
 
 static int64_t hns_now_ms(void) {
@@ -164,6 +166,10 @@ static uintptr_t hns_h_phase(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t
              "player %d); human %s team %d%s", s->n, hns_draw_seekers(s->n), r.n, r.seek, r.hide, r.to_none, r.to_local,
              s->human_present ? "in the list," : "NOT in the list,", s->human_team,
              s->human_present ? "" : " (W1 needs the human fallback: HideNSeekModeAllocRole at the 1->2 edge)");
+        // the role lines and these counters come from W1's H_ROLE: without the group they stay empty (S4 review R8)
+        if (!hns_w1_live())
+            LOGI("hns: W1 group hns not installed or switched off: no bot roles and no role lines this match (the stock draw "
+                 "runs; see the t3 group lines at the start)");
     }
     if (np == 4) {
         long long seek_ms = g_hns_seek_ms ? (long long)(now - g_hns_seek_ms) : -1;

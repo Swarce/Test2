@@ -35,6 +35,8 @@ static uintptr_t fake_fn(uint64_t rva);
 static int ctl_ticks, ctl_last_phase = -1, w1_resets;
 static void hns_ctl_tick(int phase) { ctl_ticks++; ctl_last_phase = phase; }
 static void hns_w1_reset(void) { w1_resets++; }
+static int w1_live_q, w1_live_v;   // hns.c asks at the edge into 2 whether W1's group runs (S4 review R8)
+static int hns_w1_live(void) { w1_live_q++; return w1_live_v; }
 #include "hns_pure.h"
 #include "hns.c"
 static uintptr_t fake_fn(uint64_t rva) {
@@ -116,10 +118,13 @@ int main(void) {
     CHECK(g_hns_rpc.n == 12 && g_hns_rpc.seek == 3 && g_hns_rpc.hide == 9 && g_hns_rpc.to_none == 11 && g_hns_rpc.to_local == 1,
           "rpc counters n=%d seek=%d hide=%d none=%d local=%d", g_hns_rpc.n, g_hns_rpc.seek, g_hns_rpc.hide, g_hns_rpc.to_none,
           g_hns_rpc.to_local);
+    int q0 = w1_live_q;
     for (int f = 0; f < 3; f++) set_phase(2);
     CHECK(g_hns_edges == e0 + 2 && g_hns_last.seek == 1 && g_hns_last.hide == 0 && g_hns_last.human_team == 4, "1->2");
+    CHECK(w1_live_q == q0 + 1, "the edge into 2 asks once whether W1 runs (the 'no role lines' line): %d", w1_live_q - q0);
     set_phase(3); set_phase(3);
     CHECK(g_hns_edges == e0 + 3 && g_hns_seek_ms != 0, "2->3");
+    CHECK(w1_live_q == q0 + 1, "only the edge into 2 asks");
     set_phase(4); set_phase(4);
     CHECK(g_hns_edges == e0 + 4 && g_hns_last.seek == 1 && g_hns_last.hide == 0, "3->4");
     CHECK(strstr(hns_end_reading(&g_hns_last, 1), "seekers win") != 0, "reading");

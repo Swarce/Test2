@@ -14,8 +14,10 @@
 //                     itself, and the pair made every inventory handler run twice. Dev fallback only (no page switch).
 //   cnr_no_hns        present = hide and seek off (hns_pure.h): W0 (the TF_HNS entry below, the wait-label word, the
 //                     spawn fallbacks for lists 4/5/6) and W1 (the Tier 3 group "hns": bot roles, disguise, death rule;
-//                     also at run time, when the next phase tick removes every voxel of ours) are not installed. Absent
-//                     (the default) = all of it on. Dev switch only (no page switch); nothing changes outside mode 7.
+//                     also at run time, when the next phase tick removes every voxel of ours and gives frozen bots their
+//                     agents back) are not installed, and W3's map-32 pool is off (mapsel.c, checked at every Match: mode 7
+//                     plays the stock map 33). Absent (the default) = all of it on. Dev switch only (no page switch);
+//                     nothing changes outside mode 7.
 //   cnr_no_rooms      present = the room list (embROOM1, browser.c) off: the two TF_ROOM entries below and the room-list
 //                     words of mapsel_pure.h (Create/Join shown, refresh, the create-room redirects) are not installed;
 //                     the list is empty and Create hidden, as before. Absent (the default) = on. Dev switch only.

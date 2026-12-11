@@ -49,6 +49,7 @@
 #define MS_MARKER_MULTI MS_FILES "cnr_mapsel_multi"
 #define MS_FORCE_FILE   MS_FILES "cnr_mapsel_force"
 #define MS_RECENT_FILE  MS_FILES "cnr_recent_rooms"
+#define MS_MARKER_NO_HNS MS_FILES "cnr_no_hns"   // = trace_targets.h CNR_MARKER_NO_HNS (boot.c's g_no_hns: present at the start)
 
 static uint64_t g_ms_ready = MS_STOCK_READY;          // pickable maps
 static uint64_t g_ms_loadable = MS_STOCK_LOADABLE;    // maps whose nav assets exist (guard)
@@ -227,6 +228,10 @@ static void ms_recent_battle(int map) {
     ms_recent_save();
 }
 
+// files/cnr_no_hns (hide and seek off; boot.c read it at the start, and it is checked again here so a marker made later
+// also counts): mode 7 then has no map pool of its own and plays the stock map 33 (S4 review R4).
+static int ms_no_hns(void) { return g_no_hns || access(MS_MARKER_NO_HNS, F_OK) == 0; }
+
 // H: MatchingJoinRoom(LobbyMatchCtrl* x0, GameMode w1, bool w2, MethodInfo* x3).
 static uintptr_t ms_h_join(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
     (void)a2; (void)a3; (void)a4;
@@ -257,13 +262,14 @@ static uintptr_t ms_h_join(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a
         .loadable = __atomic_load_n(&g_ms_loadable, __ATOMIC_RELAXED), .pending = pending,
         .session_map = __atomic_load_n(&g_ms_session_map, __ATOMIC_RELAXED),
         .session_lock = access(MS_MARKER_MULTI, F_OK) != 0, .force = ms_read_force(), .rnd = ms_rand(),
+        .no_hns = ms_no_hns(),
     };
     ms_out_t o = ms_pick(&in);
     g_ms_last_pick = o.map; g_ms_last_src = o.src;
     __atomic_store_n(&g_ms_botless_next, o.botless, __ATOMIC_RELAXED);   // every Match decides afresh
     const ms_mode_t *md = ms_mode(mode);
     char ps[200];
-    ms_mask_str(md ? md->name : "none", md ? md->pool & in.ready : 0, ps, sizeof ps);
+    ms_mask_str(md ? md->name : "none", md && md->policy == MS_POOL ? ms_mode_pool(&in, md) & in.ready : 0, ps, sizeof ps);
     uintptr_t st = 0, arr = 0; uint32_t len = 0;
     if (safe_ptr(k + 0xB8, &st) || safe_ptr(st + 8, &arr) || safe_read(arr + 0x18, &len, 4) || len < 2) {
         __atomic_store_n(&g_ms_botless_next, 0, __ATOMIC_RELAXED);
@@ -273,7 +279,8 @@ static uintptr_t ms_h_join(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a
     int32_t was0 = -1, was1 = -1;
     safe_read(arr + 0x20, &was0, 4); safe_read(arr + 0x24, &was1, 4);
     if (o.src == MS_SRC_KEEP && was0 == o.map) {   // KEEP: slot 0 (the one read offline) already right: untouched
-        LOGI("mapsel: mode=%d pool=- pick=%d src=keep tag_was=%d aimap={%d,%d} unchanged (no pool for this mode)", mode, o.map, tag_was, was0, was1);
+        LOGI("mapsel: mode=%d pool=- pick=%d src=keep tag_was=%d aimap={%d,%d} unchanged (no pool for this mode)%s", mode, o.map,
+             tag_was, was0, was1, o.botless ? " botless=hns-session (an HnS map is the session map: restart the game for a match with bots)" : "");
         return 0;
     }
     if (safe_write32(arr + 0x20, o.map) || safe_write32(arr + 0x24, o.map)) {
@@ -281,9 +288,9 @@ static uintptr_t ms_h_join(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a
         LOGW("mapsel: mode=%d pick=%d NOT written: AIMapId write failed", mode, o.map);
         return 0;
     }
-    LOGI("mapsel: mode=%d pool=%s pick=%d src=%s tag_was=%d cand=%d aimap_was={%d,%d} session=%d pending=%d force=%d%s%s%s",
+    LOGI("mapsel: mode=%d pool=%s pick=%d src=%s tag_was=%d cand=%d aimap_was={%d,%d} session=%d pending=%d force=%d%s%s%s%s",
          mode, md ? ps : "-", o.map, MS_SRC_NAME[o.src], tag_was, o.candidates, was0, was1, in.session_map, pending, in.force,
-         in.session_lock ? "" : " lock=off", o.warn_noobj ? " warn=no-objective-ai" : "",
+         in.session_lock ? "" : " lock=off", o.warn_noobj ? " warn=no-objective-ai" : "", in.no_hns && mode == 7 ? " hns=off" : "",
          !o.botless ? "" : ms_has(MS_POOL_HNS, in.session_map) ? " botless=hns-session (an HnS map is the session map: restart the game "
          "for a match with bots)" : " botless=session-map-unsafe-for-mode");
     return 0;

@@ -35,6 +35,7 @@ char cnr_ret_stub[4];
 #define MS_FILES "browser_hosttest_files/"   // relative to the scratch dir main() changes into
 static int fake_resolve(void);
 #define BR_RESOLVE_API fake_resolve
+static int g_no_hns;   // boot.c's files/cnr_no_hns at the start (hide and seek off)
 #include "mapsel.c"
 #include "browser.c"
 

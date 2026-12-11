@@ -24,6 +24,7 @@ static int safe_read(uintptr_t addr, void *out, size_t len) {   // same as boot.
 #if !defined(__aarch64__)
 char cnr_ret_stub[4];   // the device build defines it in asm (a single `ret`)
 #endif
+static int g_no_hns;   // boot.c's files/cnr_no_hns at the start (hide and seek off)
 #include "mapsel.c"
 
 static int g_bad;
@@ -149,6 +150,24 @@ int main(void) {
     reset(); klass_var = 1; g_ms_botless_next = 1; join(2);   // a skipped Match also clears a stale request
     CHECK(g_ms_botless_next == 0, "stale bot-less request cleared");
     for (int i = 0; i < 50; i++) { reset(); g_ms_ready = ~0ULL; g_ms_loadable = ~0ULL; join(3); CHECK(AIM(33, 33), "FFA: empty pool -> 33"); }
+
+    printf("hide and seek W3: an HnS session map 32 -> later modes on 33 without bots; cnr_no_hns -> HnS on 33\n");
+    reset(); g_ms_ready = ~0ULL; g_ms_loadable = ~0ULL;
+    join(7);
+    CHECK(AIM(32, 32) && g32(inst + 0x10) == 7 && g_ms_botless_next == 0, "HnS first: 32");
+    CHECK(ms_h_navload(0, 32, 0, 0, 0) == 0 && g_ms_session_map == 32, "navload 32");
+    join(2);
+    CHECK(AIM(33, 33) && g_ms_botless_next == 1, "Team after an HnS session: 33 (team births), bot-less");
+    CHECK(ms_h_navload(0, 33, 0, 0, 0) == (uintptr_t)cnr_ret_stub && g_ms_session_map == 32, "no second nav mesh, session stays 32");
+    mapsel_battle_start();
+    join(4);
+    CHECK(AIM(33, 33) && g_ms_botless_next == 1, "KEEP mode after an HnS session: 33, bot-less");
+    join(7);
+    CHECK(AIM(32, 32) && g_ms_botless_next == 0, "HnS again: 32 with bots");
+    reset(); g_ms_ready = ~0ULL; g_ms_loadable = ~0ULL; g_no_hns = 1;
+    join(7);
+    CHECK(AIM(33, 33) && g_ms_botless_next == 0, "cnr_no_hns: HnS on the stock map 33 (no pool, no own session class)");
+    g_no_hns = 0;
 
     printf("guard: a system map without nav assets -> bot-less battle; a new battle clears it\n");
     reset();

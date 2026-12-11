@@ -223,7 +223,7 @@ static ms_in_t br_pick_state(void) {
     ms_in_t in = {
         .ready = __atomic_load_n(&g_ms_ready, __ATOMIC_RELAXED), .loadable = __atomic_load_n(&g_ms_loadable, __ATOMIC_RELAXED),
         .session_map = __atomic_load_n(&g_ms_session_map, __ATOMIC_RELAXED), .session_lock = access(MS_MARKER_MULTI, F_OK) != 0,
-        .force = ms_read_force(),
+        .force = ms_read_force(), .no_hns = ms_no_hns(),
     };
     return in;
 }

@@ -169,6 +169,8 @@ static const struct { uint64_t ra; int hider; } HNS_ROLE_CALLERS[] = {
 };
 #define N_HNS_ROLE_CALLERS ((int)(sizeof(HNS_ROLE_CALLERS) / sizeof(HNS_ROLE_CALLERS[0])))
 // The role a draw call site passes (1 hider, 0 seeker), or -1 when `ra_rva` is not one of the draw's four calls.
+// The BL words at those sites (ra - 4), read with dg6 from the decrypted dump: each is `bl 0x331FB3C`.
+static const uint32_t HNS_ROLE_CALLER_BL[] = { 0x97FF3135u, 0x97FF2FC0u, 0x97FF2F9Fu, 0x97FF2F59u };
 static inline int hns_role_caller(uint64_t ra_rva) {
     for (int i = 0; i < N_HNS_ROLE_CALLERS; i++) if (HNS_ROLE_CALLERS[i].ra == ra_rva) return HNS_ROLE_CALLERS[i].hider;
     return -1;
@@ -236,7 +238,7 @@ typedef struct {
     uint8_t state;                   // wanted getter state: 1 hidden (from frame state_frame), 0 visible
     uint8_t placed;                  // a voxel of ours stands at cell (HiderBecomeBlock): on the cleanup list
     uint8_t frozen;                  // its NavMeshAgent was disabled by us (seeker in the hide phase, hidden hider)
-    uint8_t warped;                  // seeker: placed at the draw (or tried)
+    uint8_t warped;                  // placed at the draw (or tried): a seeker on its birth, a hider off a seeker birth
     uint8_t flushed;                 // hider: found while hidden and flushed out (W1 detection)
     uint16_t block;                  // disguise block id (0 = none)
     int32_t id_frame;                // block id visible from this frame on (0 = never)
@@ -248,6 +250,7 @@ typedef struct {
     float unhide_t;                  // hider: when it was flushed out
     float next_detect;               // seeker: next detection check
     float next_onmesh;               // seeker: next "still on the nav mesh" check (K4 mitigation on map 32)
+    uint8_t offmesh_n;               // seeker: off-mesh moves this match (K4 mitigation; at most HNS_OFFMESH_MAX)
     uintptr_t pos_arr; uint32_t pos_gch;   // the bot's byte[3] for GetHideNSeekBlockPosition (strong GC handle)
 } hns_bot_t;
 typedef struct { hns_bot_t b[HNS_MAX_BOTS]; int n; } hns_tab_t;
@@ -342,17 +345,29 @@ static inline int hns_placed_count(const hns_tab_t *t) {
     for (int i = 0; i < HNS_MAX_BOTS; i++) if (t->b[i].used && t->b[i].placed) n++;
     return n;
 }
+static inline int hns_frozen_count(const hns_tab_t *t) {
+    int n = 0;
+    for (int i = 0; i < HNS_MAX_BOTS; i++) if (t->b[i].used && t->b[i].frozen) n++;
+    return n;
+}
+// W1 switched off during a match (the kill switch, or files/cnr_no_hns at run time): one restore pass, which removes every
+// voxel of ours AND gives every agent we disabled back (seekers frozen at the draw, hidden hiders), also when no hider has
+// hidden yet (the first 10 s of the hide phase, or every hide refused). `done`: the pass already ran this match.
+static inline int hns_off_restore_due(const hns_tab_t *t, int done) {
+    return !done && (hns_placed_count(t) > 0 || hns_frozen_count(t) > 0);
+}
 
 // ---- hiding: where and when -------------------------------------------------------------------------------------------
 // The cell the human's hiding uses (HideNSeekModeHidingCtrl::HideNSeekCheckCanHide, 0x355A6F0..0x355A980): each axis
-// Math.Round(pos - MapInterface.NewMapEngineOffsetX0Z) in double precision, ties to even, then CanHide(ref cell).
+// subtracts MapInterface.NewMapEngineOffsetX0Z in SINGLE precision (0x355A720 `fsub s13,s12,s13`, likewise 0x355A808 /
+// 0x355A8BC), widens to double (0x355A730 `fcvt d12,s13`) and rounds with Math.Round, ties to even; then CanHide(ref cell).
 static inline int32_t hns_round_even(double v) {
     double r = floor(v), d = v - r;
     if (d > 0.5 || (d == 0.5 && fmod(r, 2.0) != 0.0)) r += 1.0;
     return (int32_t)r;
 }
 static inline void hns_cell(const float pos[3], const float off[3], int32_t cell[3]) {
-    for (int k = 0; k < 3; k++) cell[k] = hns_round_even((double)pos[k] - (double)off[k]);
+    for (int k = 0; k < 3; k++) cell[k] = hns_round_even((double)(float)(pos[k] - off[k]));   // the cast drops any excess precision
 }
 // Cells tried around the bot when CanHide refuses its own cell: here, then the four neighbours, then one up.
 #define HNS_HIDE_TRIES 6
@@ -399,6 +414,31 @@ static inline int hns_pick_far(const float (*pts)[3], int n, const float (*avoid
     }
     return best;
 }
+// Hiders at the draw: the bots spawn on all_Spawn, which holds the seeker births too (map 32: 12 seeker + 14 hider
+// births), so about half of the bot hiders would start, and hide, right next to the bot seekers placed on those births.
+// In phase 2 each bot hider that stands within HNS_HIDER_CLEAR_M (x/z) of a seeker birth is moved once to a hider birth
+// (SpawnPositionManager.hider_Spawn, list 5) that is itself clear of every seeker birth, taken in turn; on maps without
+// hider births (33) nothing moves.
+#define HNS_HIDER_CLEAR_M 6.0f
+// Index of the first point within r (x/z) of p, or -1.
+static inline int hns_near_any(const float p[3], const float (*pts)[3], int n, float r) {
+    for (int i = 0; i < n; i++) {
+        float dx = pts[i][0] - p[0], dz = pts[i][2] - p[2];
+        if (dx * dx + dz * dz < r * r) return i;
+    }
+    return -1;
+}
+// The hider birth for the k-th moved hider: the clear hider births (none within HNS_HIDER_CLEAR_M of a seeker birth) in
+// turn, -1 when there is none.
+static inline int hns_pick_hider_birth(const float (*hb)[3], int nh, const float (*sb)[3], int ns, int k) {
+    int clear = 0;
+    for (int i = 0; i < nh; i++) if (hns_near_any(hb[i], sb, ns, HNS_HIDER_CLEAR_M) < 0) clear++;
+    if (!clear) return -1;
+    int want = (k < 0 ? 0 : k) % clear;
+    for (int i = 0; i < nh; i++)
+        if (hns_near_any(hb[i], sb, ns, HNS_HIDER_CLEAR_M) < 0 && want-- == 0) return i;
+    return -1;
+}
 // Targeting (H_CHK in mode 7): hiders never acquire anyone; seekers, in the seek phase only, acquire the nearest hider that
 // is NOT hidden, within HNS_SEE_M, inside the bot's view cone (full angle, as CheckEnemy's argument: the stock code halves
 // it) and with a clear eye line. Hidden hiders are found only through detection (below), never by the stock acquisition.
@@ -420,6 +460,19 @@ static inline float hns_detect_chance(float d) {
     if (!(d >= 0.f) || d >= HNS_DETECT_M) return 0.f;
     return 0.15f + 0.35f * (1.f - d / HNS_DETECT_M);
 }
+// The per-frame Linecast budget (detection and the seekers' targeting share it): HNS_DETECT_LC per frame. 1 = may cast.
+typedef struct { int32_t frame; int left; } hns_lc_t;
+static inline int hns_lc_take(hns_lc_t *lc, int32_t frame) {
+    if (lc->frame != frame) { lc->frame = frame; lc->left = HNS_DETECT_LC; }
+    if (lc->left <= 0) return 0;
+    lc->left--; return 1;
+}
+// K4 mitigation (a seeker off the nav mesh is moved to the nearest nav point): at most HNS_OFFMESH_MAX moves per seeker
+// per match (a point that does not register as on the mesh would otherwise move it every check), and at most
+// HNS_OFFMESH_LINES log lines per match.
+#define HNS_OFFMESH_MAX   3
+#define HNS_OFFMESH_LINES 8
+static inline int hns_offmesh_may_move(const hns_bot_t *b) { return b->offmesh_n < HNS_OFFMESH_MAX; }
 
 // ---- what the Tier 3 hooks do for a tracked mode-7 bot -----------------------------------------------------------------
 // AttackState::Execute (H_EXEC): skipped for a hider (hiders never shoot; a hider that stock OnDamaged retargeted stays
