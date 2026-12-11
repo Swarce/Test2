@@ -66,7 +66,9 @@ server, and the tests use only synthetic fakes.
 - **Official suits** (polish tier 1, A1): a suit's `config` (ShareFileData field 23, `SuitConfig{1 items rep
   SuitItem{1 shareId, 2 type, 3 subType}}`) names its items by official share id. Those ids are mapped like every other
   official id (other bytes kept as sent; an item that cannot be mapped is dropped), so the suit preview
-  (`BatchDownloadShareFiles`) and "use suit" (`BuySuit`) ask for ids the server knows. Before the fix they went out raw
+  (`BatchDownloadShareFiles`) and "use suit" (`BuySuit`) ask for ids the server can map back. The item ids of a suit
+  are recorded as seen when the suit list arrives (with `SuitItem.type`, 1..12 and not Suit), so those items can be
+  fetched by id even if the player never browsed them in a list; one item named in both forms is copied once. Before the fix they went out raw
   (embLIVE3: `0 of 5 snapshot(s)` and a client `KeyNotFoundException` per suit). A raw official id a phone kept from
   an earlier visit is still recognised when it is below 2^32 (own ids are avatarId*100000+n, about 1e12), is not one
   of your shares and an official answer handed it out; the answer then carries the id the client sent. Expected; to be

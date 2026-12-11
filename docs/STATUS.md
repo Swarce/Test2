@@ -1730,6 +1730,12 @@ build yet; expected; to be confirmed on a device.
   (embLIVE3: `0 of 5 snapshot(s)` x9 and a client KeyNotFoundException per suit). BatchDownloadShareFiles, BuySuit and
   GetShareFile also accept a raw official id a phone kept from before (below 2^32, not an own share, handed out by an
   official answer) and answer under the id sent; bookkeeping uses the mapped id.
+- **Official suits, review fixes.** The item ids in a suit's config are now recorded as seen (with the item's own
+  type from SuitItem.type, 1..12 and not Suit; a type an item's own ShareFileData gave on the same page wins), so a
+  suit opened straight from the Suit tab can fetch its items (GetShareFile, then the Data GET of that type) without the
+  player browsing them in a list first. This widens the gate's evidence set: those ids were handed out by an official
+  answer (like the creator ids already recorded), no new request type, still read-only. BuySuit makes one copy per
+  mapped id when a request names one item in both forms (raw and mapped) and answers that copy under each id sent.
 - **Recharge tiers (A2).** The six rows the client bakes in (CumulativeRechargeEventCtrl::CreateTiers 0x369C058):
   60 / 300 / 900 (+ icon frame 169) / 1600 (+ spray 67) / 2800 (+ background frame 17) / 3888 (+ armor 446), pushed
   the same in ConfigNotify 23. Old saves with 980 etc. in the received set still load.
@@ -1769,11 +1775,16 @@ build yet; expected; to be confirmed on a device.
   (UgcTests) and the A8 gate (SendGateTableTests). build-boot.sh: all host self-tests pass (new: diag_selftest).
   libcnrsrv.so rebuilt with build-srv13.sh (generators OK: 615 weapon grades, baked tables, 464 armors, 129 endpoints),
   sha256 f59b4d2c…; libcnrboot.so sha256 a73aa5c3…. Exports unchanged.
+- Review fixes: tests 1090 (+3: a suit opened without browsing its items first and one item in both forms
+  (LiveGalleryTests), suit-config item ids as gate evidence (SendGateTableTests)); with the real-game variables
+  1089 pass and 1 is skipped, without them 1067 pass and 23 are skipped. build-boot.sh: all host self-tests pass,
+  libcnrboot.so unchanged (a73aa5c3…). libcnrsrv.so rebuilt with build-srv13.sh (generators OK), sha256 344d567e….
 - What the next device log should show (expected; to be confirmed on a device): at start `switches: diagnostics off`
   and `diag: quiet log … 8 of 49 entry-trace hooks, logger words off`, 8 `trace: hooked` lines and no per-hit trace
   lines, `warehouse: stock listener lifecycle`, no `forcehook:` / `whunlisten:` lines; after switching diagnostics on
   and restarting: `switches: diagnostics ON`, 49 hooks and the two logger words as before, and with it one
   `mDetailToggle` line per inventory tap and no NRE in the inventory, the store after the inventory, or the armor tab;
-  official suits preview (`n of n snapshot(s)`) and can be used; recharge tiers 900 / 1600 / 2800 / 3888 claim and pay
+  official suits preview (`n of n snapshot(s)`) and can be used, also when the Suit tab is the
+  first workshop list opened after a restart (one `GetShareFile` for the suit's items); recharge tiers 900 / 1600 / 2800 / 3888 claim and pay
   the frame, spray, background frame and armor; the crafting-VIP daily reward claims once a day; the version panel
   lists versions for own and official items; one log line per official GET and a silent `[status]` while idle.

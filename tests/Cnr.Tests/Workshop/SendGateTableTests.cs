@@ -364,6 +364,31 @@ public sealed class SendGateTableTests
     }
 
     [Fact]
+    public void A_suit_configs_item_ids_are_evidence_with_their_item_type()
+    {
+        // polish tier 1 A1 review: a suit's 23 SuitConfig{1 items rep SuitItem{1 shareId, 2 type, 3 subType}} names its
+        // items by official id; an official answer handed those out, so preview / use may fetch them (GetShareFile and
+        // the Data GET of the item's own type), even when the player never browsed them in a list
+        var f = new GateFixture();
+        var fe = f.Targets.Frontend; var s3 = f.Targets.S3;
+        static byte[] Item(ulong id, int type) { var it = new ProtoWriter(); it.OptVarint(1, id); it.OptVarint(2, (ulong)type); it.OptVarint(3, 2); return it.ToArray(); }
+        var config = new ProtoWriter();
+        foreach (var (id, type) in new[] { (3001UL, 1), (3002UL, 7), (3003UL, 8), (0UL, 1), (3004UL, 13) }) config.LenField(1, Item(id, type));
+        var suit = new ProtoWriter(); suit.Raw(SyntheticUgc.ShareFileData(2001, (int)UserFileType.Suit)); suit.LenField(23, config.ToArray());
+        // the same config on a non-suit entry is not read
+        var notSuit = new ProtoWriter(); notSuit.Raw(SyntheticUgc.ShareFileData(2002, (int)UserFileType.Weapon)); notSuit.LenField(23, Item(3005, 1));
+        Assert.False(f.Gate.Allows(OfficialRequests.GetShareFile(fe, [3001]), out _));
+        f.Feed(OfficialRequests.GetShareFileRank(fe, UserFileType.Suit, RankType.Hot, SubRankType.All, 0, 0, 12),
+            SyntheticUgc.RankAnswer(12, suit.ToArray(), notSuit.ToArray()));
+        Assert.True(f.Gate.Allows(OfficialRequests.GetShareFile(fe, [3001, 3002]), out var why), why);
+        Assert.True(f.Gate.Allows(OfficialRequests.ShareBlob(s3, BlobKind.Data, UserFileType.Weapon, 3001), out why), why);
+        Assert.True(f.Gate.Allows(OfficialRequests.ShareBlob(s3, BlobKind.Data, UserFileType.Armor, 3002), out why), why);
+        Assert.False(f.Gate.Allows(OfficialRequests.ShareBlob(s3, BlobKind.Data, UserFileType.Skin, 3001), out _));   // only its own type
+        foreach (ulong id in new ulong[] { 3003, 3004, 3005 })                                                          // suit-in-suit, bad type, not a suit
+            Assert.False(f.Gate.Allows(OfficialRequests.GetShareFile(fe, [id]), out _), id.ToString());
+    }
+
+    [Fact]
     public void Field_bounds_are_enforced()
     {
         var f = new GateFixture().Seeded();

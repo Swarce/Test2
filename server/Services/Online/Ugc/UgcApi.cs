@@ -1277,24 +1277,25 @@ public sealed class UgcApi
         var acc = Account(c);
         int copyOption = req?.I32(3) ?? 0;
         if (acc == null) return Code(c, "BuySuitResponse", BuySuitTargetInvalid, "TARGET_FILE_INVALID (no account)");
-        // the client's ids (answered under these), each with its mapped id (copies and bookkeeping use the mapped one)
-        var sent = U64s(c.Request, 4).Distinct().Where(id => OfficialOf(acc, id) != 0).Take(MaxSuitItems).ToList();
-        var mappedOf = sent.ToDictionary(id => id, id => OfficialIds.ToLocal(OfficialOf(acc, id)));
-        var items = sent;
-        if (items.Count == 0) return Code(c, "BuySuitResponse", BuySuitTargetInvalid, "TARGET_FILE_INVALID (no official items in the suit)");
+        // the client's ids (answered under these), grouped by their mapped id: copies and bookkeeping use the mapped one,
+        // ONE copy per mapped id even when a request names both forms of an item (raw from a suit cached before polish
+        // tier 1 A1 next to a mapped one); that copy is answered under every id sent for it
+        var groups = U64s(c.Request, 4).Distinct().Select(id => (Sent: id, Official: OfficialOf(acc, id))).Where(x => x.Official != 0)
+            .GroupBy(x => OfficialIds.ToLocal(x.Official), x => x.Sent).Take(MaxSuitItems).ToList();
+        if (groups.Count == 0) return Code(c, "BuySuitResponse", BuySuitTargetInvalid, "TARGET_FILE_INVALID (no official items in the suit)");
         if (Gallery == null) return Code(c, "BuySuitResponse", BuySuitTargetInvalid, "TARGET_FILE_INVALID (no live workshop in this build)");
         var w = new ProtoWriter();
         int n = 0;
         // fetch every item in parallel (bounded) under one deadline, then make the local copies in the request's order,
         // never after the deadline plus a short grace (the client may have given up on the reply by then)
         var started = System.Diagnostics.Stopwatch.StartNew();
-        var plans = await FetchOfficialAsync(items, async (id, ct) => (CopyPlan?)await PlanOfficialCopy(mappedOf[id], shadow: false, copyOption, ct).ConfigureAwait(false), OfficialBatchBudget)
+        var plans = await FetchOfficialAsync(groups.Select(g => g.Key).ToList(), async (mid, ct) => (CopyPlan?)await PlanOfficialCopy(mid, shadow: false, copyOption, ct).ConfigureAwait(false), OfficialBatchBudget)
             .ConfigureAwait(false);
-        foreach (var id in items)
+        foreach (var g in groups)
         {
-            ulong mid = mappedOf[id];
+            ulong mid = g.Key;
             if (started.Elapsed > OfficialBatchBudget + CopyGrace) { Log.Info("api", "ugc/BuySuit: past the deadline; no further copies"); break; }
-            if (!plans.TryGetValue(id, out var plan)) { Log.Info("api", $"ugc/BuySuit: official share {mid} did not arrive in time; skipped"); continue; }
+            if (!plans.TryGetValue(mid, out var plan)) { Log.Info("api", $"ugc/BuySuit: official share {mid} did not arrive in time; skipped"); continue; }
             if (plan.Error != 0) { Log.Info("api", $"ugc/BuySuit: {plan.Note} skipped (error {plan.Error})"); continue; }
             var made = MakeCopy(acc, plan.Type, plan.Property, plan.Content, plan.Name, a =>
             {
@@ -1305,14 +1306,18 @@ public sealed class UgcApi
             var item = new ProtoWriter();
             item.LenField(1, UgcCodec.UserFileData(acc.AvatarId, made));
             item.LenField(2, plan.Property);
-            var e = new ProtoWriter();
-            e.VarintField(1, id);
-            e.LenField(2, item.ToArray());
-            w.LenField(2, e.ToArray());
+            byte[] itemBytes = item.ToArray();
+            foreach (ulong id in g)
+            {
+                var e = new ProtoWriter();
+                e.VarintField(1, id);
+                e.LenField(2, itemBytes);
+                w.LenField(2, e.ToArray());
+            }
             n++;
         }
-        if (n == 0) return Code(c, "BuySuitResponse", BuySuitTargetInvalid, $"none of {items.Count} official item(s) could be copied");
-        return Reply(c, "BuySuitResponse", w, $"{n} of {items.Count} official suit item(s) copied locally");
+        if (n == 0) return Code(c, "BuySuitResponse", BuySuitTargetInvalid, $"none of {groups.Count} official item(s) could be copied");
+        return Reply(c, "BuySuitResponse", w, $"{n} of {groups.Count} official suit item(s) copied locally");
     }
 
     /// <summary>Most items one suit purchase copies (a suit holds a handful of items, I).</summary>

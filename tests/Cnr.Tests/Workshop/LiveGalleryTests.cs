@@ -509,6 +509,43 @@ public sealed class LiveGalleryTests : IDisposable
     }
 
     [Fact]
+    public async Task A_suit_opened_directly_previews_and_copies_its_items_without_browsing_them_first()
+    {
+        // A1 review: the player opens the Suit tab first; the item ids exist only in the suits' field 23 and are
+        // evidence through that official answer (no weapon list was browsed)
+        var e = Env();
+        var suits = await e.Rank(8, 1, 0, 12);
+        Assert.Equal(2, suits.Count);
+        var mapped = LiveEnv.Items(OnlineKit.Field(suits[0], 23), 1).Select(i => CommonCodec.Varints(i)[1]).ToArray();
+        Assert.Equal([B + FakeCatalogue.ShareId(1, 5), B + FakeCatalogue.ShareId(1, 6)], mapped);
+        int getShareFile = e.Http.Count("GetShareFile");
+        var preview = await e.Dispatch("BatchDownloadShareFiles", w => w.LenField(1, Packed(mapped)));
+        Assert.Equal(mapped, LiveEnv.Items(preview, 1).Select(x => CommonCodec.Varints(x)[1]));     // n of n snapshots
+        Assert.True(e.Http.Count("GetShareFile") > getShareFile);                                   // fetched by id
+        var use = await e.Dispatch("BuySuit", w => w.LenField(4, Packed(mapped)));
+        Assert.Equal(mapped, LiveEnv.Items(use, 2).Select(x => CommonCodec.Varints(x)[1]));
+        Assert.All(mapped, m => Assert.Contains(e.K.Acc.Online.Ugc.Files, f => f.CopiedFrom == m));
+    }
+
+    [Fact]
+    public async Task A_suit_naming_one_item_in_both_forms_makes_one_copy_answered_under_each_id()
+    {
+        // A1 review: raw X (a suit cached before the fix) next to the mapped 2^52+X is ONE item: one fetch, one copy,
+        // one download counted; the reply carries that copy under both ids the client sent
+        var e = Env();
+        await e.Rank(8, 1, 0, 12);
+        ulong raw5 = FakeCatalogue.ShareId(1, 5), raw6 = FakeCatalogue.ShareId(1, 6);
+        int filesBefore = e.K.Acc.Online.Ugc.Files.Count;
+        var use = await e.Dispatch("BuySuit", w => w.LenField(4, Packed(raw5, B + raw5, B + raw6)));
+        var entries = LiveEnv.Items(use, 2);
+        Assert.Equal([raw5, B + raw5, B + raw6], entries.Select(x => CommonCodec.Varints(x)[1]));
+        Assert.Equal(OnlineKit.Field(entries[0], 2), OnlineKit.Field(entries[1], 2));          // the same copy
+        Assert.Equal(filesBefore + 2, e.K.Acc.Online.Ugc.Files.Count);
+        Assert.Equal(1u, e.K.Acc.Online.Ugc.OfficialDownloads[B + raw5]);
+        Assert.Equal(1u, e.K.Acc.Online.Ugc.OfficialDownloads[B + raw6]);
+    }
+
+    [Fact]
     public async Task Batch_downloads_and_suits_of_official_items_keep_one_overall_deadline()
     {
         // F3: one request that fetches several official items has ONE deadline (not 25 s per item); items fetched in

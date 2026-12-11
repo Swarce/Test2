@@ -106,6 +106,14 @@ public static class ResponseParsers
             foreach (var tag in it.SystemTags) ev.AddTag(t, tag);
             ev.AddAvatar(it.CreatorId);
         }
+        // a suit's config (23 SuitConfig{1 items rep SuitItem{1 shareId, 2 type UserFileType, 3 subType}}, all.fds)
+        // names its items by official share id: an official answer handed those ids out, so they are evidence like the
+        // creator ids above (preview and use of the suit fetch exactly these). Recorded after every top-level entry,
+        // so an item listed on the same page keeps the type its own ShareFileData gave (the first type wins).
+        foreach (var it in items)
+            if (it.Id != 0 && it.Type == (int)UserFileType.Suit)
+                foreach (var (id, type) in SuitItems(it.Raw))
+                    ev.AddShare(id, (UserFileType)type);
         RecordPosition(ev, shape, next64, items.Count, magic);
         return new ShareListPage(next, items, magic, next64);
     }
@@ -181,6 +189,28 @@ public static class ResponseParsers
         StrictProto.TryInt32(V(fs, 7), out int subType);
         return new ShareItem(V(fs, 1), (int)V(fs, 6), subType, S(fs, 13), creator, tags,
             fs.Select(f => f.Number).Distinct().Order().ToList(), raw);
+    }
+
+    /// <summary>The (shareId, type) of each SuitItem in ShareFileData 23 whose id is non-zero and whose type is 1..12
+    /// and not Suit itself; a malformed config or item yields nothing for that part.</summary>
+    internal static IReadOnlyList<(ulong Id, int Type)> SuitItems(byte[] shareFileData)
+    {
+        var res = new List<(ulong, int)>();
+        try
+        {
+            var config = StrictProto.ReadLenient(shareFileData).Where(f => f.Number == 23 && f.Wire == 2).Select(f => f.Bytes!).LastOrDefault();
+            if (config == null) return res;
+            foreach (var f in StrictProto.ReadLenient(config).Where(f => f.Number == 1 && f.Wire == 2))
+            {
+                List<Field> item;
+                try { item = StrictProto.ReadLenient(f.Bytes!); }
+                catch (FormatException) { continue; }
+                ulong id = V(item, 1), type = V(item, 2);
+                if (id != 0 && type is >= 1 and <= 12 && type != (ulong)UserFileType.Suit) res.Add((id, (int)type));
+            }
+        }
+        catch (FormatException) { }
+        return res;
     }
 
     /// <summary>UserInfoData{9 details AvatarInfo{1 id}}.</summary>
