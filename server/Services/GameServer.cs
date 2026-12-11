@@ -267,14 +267,29 @@ public sealed class GameServer : IAsyncDisposable
     public static string RedactQuery(string query) =>
         query.Length == 0 ? "" : "?" + string.Join('&', query.Split('&').Select(p => p.Split('=', 2)[0] + (p.Contains('=') ? "=…" : "")));
 
-    /// <summary>The known limit of real hide-and-seek maps (hide and seek W3, user decision of 2026-12-10): the loader keeps one
-    /// bot navigation map per game run (the old nav mesh cannot be removed in this game build), so after a Hide and Seek match
-    /// on its own map every other mode in the same run plays on the standard map without bots until the game restarts. Shown on the embedded host's
-    /// status page (the loader is there); docs/design/hide-and-seek.md has the details.</summary>
+    /// <summary>The known limit of real hide-and-seek maps (hide and seek W3, user decision of 2026-12-10) while the loader's
+    /// nav-mesh swap is not active: the loader keeps one bot navigation map per game run, so after a Hide and Seek match on
+    /// its own map every other mode in the same run plays on the standard map without bots until the game restarts. Shown
+    /// on the embedded host's status page (the loader is there); docs/design/hide-and-seek.md has the details.</summary>
     public const string HideAndSeekNote =
         "<h2>Hide and Seek</h2><p>Hide and Seek plays on its own map (map 32) when the bot map bundle is installed. Known limit: "
         + "after a Hide and Seek match, other modes in the same game run play on the standard map without bots. Restart the "
         + "game before a team match (the game keeps one bot navigation map per run).</p>";
+
+    /// <summary>The same section while the loader reports the nav-mesh swap as active (embNAV2): the previous match's bot
+    /// navigation map is removed before the next one loads, so the caveat above does not apply.</summary>
+    public const string HideAndSeekSwapNote =
+        "<h2>Hide and Seek</h2><p>Hide and Seek plays on its own map (map 32) when the bot map bundle is installed. "
+        + "Bot map swap: <b>active</b>. The loader removes the previous match's bot navigation map before the next match "
+        + "loads its own, so every mode keeps its bots after a Hide and Seek match.</p>";
+
+    /// <summary>The Hide and Seek section for the loader's reported swap state: the caveat stays unless the swap is active.</summary>
+    public static string HideAndSeekSection(NavSwapState? nav)
+    {
+        if (nav is { Active: true }) return HideAndSeekSwapNote;
+        var state = nav == null ? "not reported by the loader in this run" : nav.State + (nav.Why.Length > 0 ? " (" + nav.Why + ")" : "");
+        return HideAndSeekNote + "<p>Bot map swap: <b>" + System.Net.WebUtility.HtmlEncode(state) + "</b>.</p>";
+    }
 
     private HttpResponse StatusPage(string? notice)
     {
@@ -306,7 +321,7 @@ public sealed class GameServer : IAsyncDisposable
                 ? "<form method=\"post\" action=\"/cnr/diagnostics/off\"><button>Switch diagnostics off</button></form>"
                 : "<form method=\"post\" action=\"/cnr/diagnostics/on\"><button>Switch diagnostics on</button></form>");
         }
-        if (Loader.Available) sb.Append(HideAndSeekNote);
+        if (Loader.Available) sb.Append(HideAndSeekSection(Loader.NavSwap));
         sb.Append("<h2>Counters</h2><pre>").Append(System.Net.WebUtility.HtmlEncode(Stats.Line())).Append("</pre>");
         sb.Append("</body></html>");
         return HttpResponse.Html(sb.ToString());

@@ -14,6 +14,7 @@ static uintptr_t ms_h_press(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, 
 static uintptr_t ms_h_navload(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 2; }
 static uintptr_t ms_h_initai(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 3; }
 static uintptr_t ms_h_createroom(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 4; }
+static uintptr_t ms_h_addnav(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 11; }
 static uintptr_t gs_h_state(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 5; }
 static uintptr_t gs_h_pause(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 6; }
 static uintptr_t hns_h_phase(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 7; }
@@ -75,6 +76,14 @@ static void table_tags(void) {
     CHECK(p >= 0 && TRACE_TARGETS[p].rva == 0x33528CCULL && TRACE_TARGETS[p].expect == 0xA9BE57FEu &&
           TRACE_TARGETS[p].flags == (TF_FUNC | TF_HNS | TF_NOHITLOG) && TRACE_TARGETS[p].handler == hns_h_phase,
           "set_CurPhase row");
+    // embNAV2: the nav swap row is functional (never behind cnr_diag), one row on that site, armed like LoadNavMeshScenes;
+    // TF_ARM only gates per-hit lines (the handler runs on every hit: cnr_trace_logs_hits is the only gate it passes)
+    int an = find("NavMesh::AddNavMeshData"), nl = find("NetworkLogic::LoadNavMeshScenes");
+    CHECK(an >= 0 && TRACE_TARGETS[an].rva == 0x6C68CECULL && TRACE_TARGETS[an].expect == 0xA9BE57FEu &&
+          TRACE_TARGETS[an].flags == (TF_FUNC | TF_ARM) && TRACE_TARGETS[an].handler == ms_h_addnav, "AddNavMeshData row");
+    CHECK(nl >= 0 && TRACE_TARGETS[nl].flags == TRACE_TARGETS[an].flags, "AddNavMeshData not flagged like LoadNavMeshScenes");
+    CHECK(cnr_trace_wanted(TRACE_TARGETS[an].flags, 0, 1, 1), "the nav swap hook must install in a quiet log");
+    for (int i = 0; i < N_TRACE_TARGETS; i++) CHECK(i == an || TRACE_TARGETS[i].rva != 0x6C68CECULL, "AddNavMeshData hooked twice");
     // NetworkLogic::Start must stay functional: its TF_ARMER path calls mapsel_battle_start() (clears the bot-less flag)
     int s = find("NetworkLogic::Start");
     CHECK(s >= 0 && (TRACE_TARGETS[s].flags & (TF_FUNC | TF_ARMER)) == (TF_FUNC | TF_ARMER), "NetworkLogic::Start is not a functional armer");

@@ -401,8 +401,10 @@ K6/K7.8), map 32 first, with the accepted caveat that a team match later in the 
   since all_Spawn never uses it), kept area >= 350 m2. `NavGenRealGameTests.Loader_pools_match_the_game` checks it on the
   player's copy and that exactly the pool passes the rule (17 splits its hiders over 2 islands, 35 over 3, 60 over 10).
   The mode tag (+0x10) is now written for mode 7 too (it already is 7).
-- **Session rule:** mode 7 may start a session on an HnS map although it is not session-safe (`ms_session_own`: its own
-  session class). Once the session map is 32, HnS keeps it and every other mode is bot-less (`botless=hns-session ...
+- **Session rule (only while the session lock is on: since embNAV2 the lock is off while the loader's
+  [nav-mesh swap](navmesh.md#nav-mesh-swap-embnav2) is ready, and every mode keeps its bots after an HnS match; the rule
+  below applies with the swap off (`cnr_nav_lock`, another libunity) or after a failed removal):** mode 7 may start a
+  session on an HnS map although it is not session-safe (`ms_session_own`: its own session class). Once the session map is 32, HnS keeps it and every other mode is bot-less (`botless=hns-session ...
   restart the game for a match with bots` in the mapsel line), because the old nav mesh is never removed. That
   bot-less match plays on the stock map 33 (S4 review R1; KEEP modes too): 32 has no cop / robber / solo births, so a
   team or FFA human would have no spawn point on it, and a bot-less pick loads no nav mesh, so 33 costs nothing. The
@@ -412,7 +414,9 @@ K6/K7.8), map 32 first, with the accepted caveat that a team match later in the 
   checked at every Match): HnS then plays the stock map 33 (`hns=off` in the mapsel line).
 - **Room list:** the HnS row is on 32 before the first match; after a session that started on 33 it stays listed on 33
   (`ms_stock_row`); after an HnS session it is the only row.
-- **Status page:** the caveat is on `/cnr/status` ("Hide and Seek ... Restart the game before a team match").
+- **Status page:** the caveat is on `/cnr/status` ("Hide and Seek ... Restart the game before a team match") unless the
+  loader reports the nav swap as active in this run (`files/cnr_nav_state`, embNAV2): then the page says "Bot map swap:
+  active" instead; otherwise it shows the swap state (off / failed / not reported) under the caveat.
 - **Nav coverage of 32 (checker K4):** the mesh keeps 644 of 4108 m2 (16 %), 17 nav points, 3 with cover. Every hider
   and seeker birth is on the kept island, so bot hiders and seekers start and stay there; a human who hides on the
   other 84 % can only be found from line-of-sight positions on the mesh. Cheap mitigations in W1: bot targeting and
@@ -435,6 +439,12 @@ K6/K7.8), map 32 first, with the accepted caveat that a team match later in the 
   directly (it has no symbol; it would have to be found by code shape in libunity, as fragile as it is for any engine
   internal), or `Object.Destroy` on the old `NavMeshData` (expected to drop its instances in the engine; to be checked
   first in libunity, then on a device). Until one of them is shown to work the one-map-per-session rule stays.
+  **Update (embNAV2, 2026-12-11):** the engine's own native removal was found by code shape and pinned by the build-id
+  and words: `NavMeshManager::UnloadData` (libunity 0x80504C) on the surface id we record at add time, with the
+  NavMeshData slot-2 cleanup (PurgeData by data pointer) as fallback, verified on the engine's surface table before the
+  next add. `Object.Destroy` on the cached Addressables asset was refuted (it leaves a dead cached wrapper that the next
+  load of the same map gets back). Built as the [nav-mesh swap](navmesh.md#nav-mesh-swap-embnav2): the one-map-per-
+  session rule now applies only when the swap is off or a removal fails. Expected; to be confirmed on a device.
 - **Respawns:** bots that die as hiders respawn at all_Spawn (the embMATCH5 GetSpawnPosition words send teams other than
   2/3 there), which on 32 is the seeker and hider births on the one island; the design's "team 4 -> list 4" respawn
   trampoline is not built (not needed for 32).
@@ -445,8 +455,10 @@ Fresh run, Hide and Seek tab (or the HnS room-list row on 32): `mapsel: mode=7 p
 ... session=0`, `LoadNavMeshScenes map=32`, no NavMesh errors, bot seekers placed at seeker births (`(seeker birth)`),
 the round as in W1, with `hns: hider bot=.. stood by seeker birth .. -> moved to hider birth ..` for the bot hiders that
 spawned by a seeker birth (no bot hider should hide within 6 m of a seeker at the start of the seek phase). Then a Team
-match in the same run: `mapsel: mode=2 ... pick=33 src=session ... botless=hns-session ...`, the Team match on map 33
-with the human at a team spawn and no bots, as the status page says; after a restart Team plays with bots again.
+match in the same run: since embNAV2 (swap ready) `mapsel: mode=2 ... lock=off (nav swap)`, the Team map's surface
+replacing 32's (`nav: unload ... id1(map 32)=gone`, `nav: added map=..`) and bots. With `cnr_nav_lock` (or the swap off
+or failed): `mapsel: mode=2 ... pick=33 src=session ... botless=hns-session ...`, the Team match on map 33 with the human
+at a team spawn and no bots, as the status page says; after a restart Team plays with bots again.
 
 ## Entry points from the room list (embROOM1)
 

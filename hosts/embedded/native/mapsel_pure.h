@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "stub.h"   // cnr_word_patch_t (the room-list words)
+#include "navswap_pure.h"   // the per-battle nav-mesh swap rules (embNAV2) and ms_nav_session_lock
 
 #define MS_MAX_MAP 64              // SystemMapMaxIndex: system maps are 1..64
 #define MS_STOCK_MAP 33            // the device-proven map; the game's own AIMapId[0]
@@ -98,7 +99,7 @@ typedef struct {
     uint64_t loadable;  // maps whose nav assets exist (marker list | stock): the guard's set; force must be in it
     int pending;        // create-room selection (map id, 0 = none); the caller consumes it after this call
     int session_map;    // map the last LoadNavMeshScenes of this app session loaded (0 = none yet)
-    int session_lock;   // 1: one AI map per app session (design R3: NavMeshData is never removed)
+    int session_lock;   // 1: one AI map per app session (ms_nav_session_lock: off while the nav swap is ready)
     int force;          // device-test override (map id, 0 = none)
     uint32_t rnd;       // random value for the pool pick
     int no_hns;         // files/cnr_no_hns: hide and seek off, so mode 7 has no pool and no session class of its own

@@ -639,6 +639,107 @@ static void test_room_names_and_words(void) {
     printf("ok   room names \"1\"..\"N\" parsed, foreign names refused; 6 room-list words and both redirects encode right\n");
 }
 
+// ---- embNAV2: the per-battle nav-mesh swap rules (navswap_pure.h) -------------------------------------------------
+static void put_rec(uint8_t *buf, int i, int32_t id, uint64_t data, uint64_t tiles, int32_t links) {
+    uint8_t *r = buf + (size_t)i * NAV_REC_STRIDE;
+    memset(r, 0xAB, NAV_REC_STRIDE);   // junk in the fields the reader must ignore
+    memcpy(r + NAV_REC_ID, &id, 4); memcpy(r + NAV_REC_DATA, &data, 8); memcpy(r + NAV_REC_TILES, &tiles, 8); memcpy(r + NAV_REC_LINKS, &links, 4);
+}
+static void test_navswap(void) {
+    // session lock: cnr_nav_lock beats everything; READY -> 0; FAILED / OFF / UNKNOWN -> the old rule (!multi)
+    const int states[4] = { NAV_UNKNOWN, NAV_READY, NAV_OFF, NAV_FAILED };
+    for (int l = 0; l < 2; l++)
+        for (int m = 0; m < 2; m++)
+            for (int k = 0; k < 4; k++) {
+                int want = l ? 1 : states[k] == NAV_READY ? 0 : !m;
+                CHECK(ms_nav_session_lock(l, m, states[k]) == want, "lock(%d,%d,%s)", l, m, nav_state_name(states[k]));
+            }
+    // table geometry (stride 0x58, at most 64 records)
+    CHECK(nav_table_count(0, 0) == 0 && nav_table_count(0x7000000000ULL, 0x7000000000ULL) == 0, "empty vector");
+    CHECK(nav_table_count(0x7000000000ULL, 0x7000000000ULL + 3 * 0x58) == 3, "3 records");
+    CHECK(nav_table_count(0x7000000058ULL, 0x7000000000ULL) == -1, "end < begin");
+    CHECK(nav_table_count(0x7000000000ULL, 0x7000000000ULL + 0x58 + 8) == -1, "not a multiple of the stride");
+    CHECK(nav_table_count(0x7000000000ULL, 0x7000000000ULL + 65 * 0x58) == -1 && nav_table_count(0x7000000000ULL, 0x7000000000ULL + 64 * 0x58) == 64,
+          "more than 64 records");
+    CHECK(nav_table_count(0x100, 0x100 + 0x58) == -1, "non-empty table at a null-ish address");
+    CHECK(nav_vec_count(0x7000000000ULL, 0x7000000000ULL + 2 * 0xE0, NAV_DT_STRIDE, 64) == 2, "dtNavMesh stride");
+    static uint8_t buf[NAV_MAX_RECORDS * NAV_REC_STRIDE];
+    nav_table_t t;
+    put_rec(buf, 0, 1, 0x7100001000ULL, 40, 0); put_rec(buf, 1, 7, 0x7100002000ULL, 12, 3);
+    nav_table_parse(buf, 2, &t);
+    CHECK(t.ok && t.n == 2 && t.s[1].id == 7 && t.s[1].data == 0x7100002000ULL && t.s[1].tiles == 12 && t.s[1].links == 3, "parse");
+    CHECK(nav_find_id(&t, 7) == 1 && nav_find_id(&t, 2) == -1 && nav_find_data(&t, 0x7100001000ULL) == 0 && nav_find_data(&t, 0) == -1, "find");
+    nav_table_parse(buf, 65, &t);
+    CHECK(!t.ok, "65 records: unreadable");
+    // plans
+    nav_rec_t rec[2] = { { 1, 0x7100001000ULL, 32 }, { 7, 0x7100002000ULL, 3 } };
+    uint64_t newp = 0x7100009000ULL;
+    nav_table_parse(buf, 0, &t);
+    nav_plan_t p = nav_plan(&t, rec, 0, newp, 0);
+    CHECK(!p.unreadable && !p.keep_id && !p.nunload && !p.stale, "fresh session: plain add");
+    nav_table_parse(buf, 1, &t);   // map 32's surface id 1 loaded
+    p = nav_plan(&t, rec, 1, newp, 0);
+    CHECK(!p.keep_id && p.nunload == 1 && p.unload[0] == 1 && !p.nslot2 && !p.stale, "different data: unload id 1, then add");
+    p = nav_plan(&t, rec, 1, 0x7100001000ULL, 0);
+    CHECK(p.keep_id == 1 && !p.nunload, "same data still loaded: keep");
+    nav_table_parse(buf, 0, &t);
+    p = nav_plan(&t, rec, 1, newp, 0);
+    CHECK(!p.nunload && p.stale == 1, "recorded id gone (bundle released): add, stale noted");
+    nav_table_parse(buf, 2, &t);
+    p = nav_plan(&t, rec, 2, newp, 0);
+    CHECK(p.nunload == 2 && p.unload[0] == 1 && p.unload[1] == 7, "several records: unload all");
+    p = nav_plan(&t, rec, 2, newp, 1);
+    CHECK(!p.nunload && p.nslot2 == 2 && p.slot2[0] == 0x7100001000ULL && p.slot2[1] == 0x7100002000ULL, "slot2_only: data pointers, no ids");
+    p = nav_plan(&t, rec, 2, 0x7100002000ULL, 0);
+    CHECK(p.keep_id == 7 && p.nunload == 1 && p.unload[0] == 1, "keep one, unload the other");
+    t.ok = 0;
+    p = nav_plan(&t, rec, 1, newp, 0);
+    CHECK(p.unreadable, "unreadable table");
+    // a scene-owned surface (id 5, not ours) is never touched or counted
+    put_rec(buf, 0, 5, 0x7100005000ULL, 9, 0);
+    nav_table_parse(buf, 1, &t);
+    p = nav_plan(&t, rec, 1, newp, 0);
+    CHECK(!p.nunload && p.stale == 1 && nav_clean(&t, rec, 1, 0, 0), "scene-owned surfaces are not ours");
+    // verification
+    nav_table_parse(buf, 0, &t);
+    CHECK(nav_clean(&t, rec, 2, 0, 0), "empty table: clean");
+    put_rec(buf, 0, 1, 0x7100001000ULL, 40, 0);
+    nav_table_parse(buf, 1, &t);
+    CHECK(!nav_clean(&t, rec, 1, 0, 0) && nav_leftovers(&t, rec, 1, 0, 0) == 1, "an id left");
+    put_rec(buf, 0, 9, 0x7100001000ULL, 40, 0);   // a new id over our old data pointer (a second add of it)
+    nav_table_parse(buf, 1, &t);
+    CHECK(!nav_clean(&t, rec, 1, 0, 0), "a data pointer left");
+    uint64_t left[NAV_MAX_OURS];
+    CHECK(nav_leftover_natives(&t, rec, 1, 0, 0, left, NAV_MAX_OURS) == 1 && left[0] == 0x7100001000ULL, "slot-2 list");
+    CHECK(nav_clean(&t, rec, 1, 9, 0x7100001000ULL), "the kept surface itself is not a leftover");
+    t.ok = 0;
+    CHECK(!nav_clean(&t, rec, 1, 0, 0), "unreadable is never clean");
+    put_rec(buf, 0, 7, 0x7100002000ULL, 12, 0);
+    nav_table_parse(buf, 1, &t);
+    CHECK(nav_map_still_loaded(&t, rec, 2, 99) == 3 && nav_map_still_loaded(&t, rec, 0, 99) == 99, "map still loaded");
+    // build-id note (two notes: the Android ident first, then GNU) and the word compare
+    uint8_t note[64]; memset(note, 0, sizeof note);
+    uint32_t h1[3] = { 8, 4, 1 }, h2[3] = { 4, 8, 3 };
+    memcpy(note, h1, 12); memcpy(note + 12, "Android", 8); memcpy(note + 20, "\x16\0\0\0", 4);
+    memcpy(note + 24, h2, 12); memcpy(note + 36, "GNU", 4); memcpy(note + 40, NAV_LU_BUILD_ID, 8);
+    CHECK(nav_build_id_ok(note, 48), "build-id f1ffdb3a3a4ea748 found after another note");
+    note[47] ^= 1;
+    CHECK(!nav_build_id_ok(note, 48), "another build refused");
+    note[47] ^= 1;
+    CHECK(!nav_build_id_ok(note, 44), "truncated note refused");
+    uint32_t bad[3] = { 0xFFFFFFF0u, 4, 3 };
+    memcpy(note + 24, bad, 12);
+    CHECK(!nav_build_id_ok(note, 48), "corrupt name size refused");
+    CHECK(nav_words_eq(NAV_LU_WORDS[0].w, NAV_LU_WORDS[0].w, 3), "word compare");
+    uint32_t w[3] = { 0x900062C8u, 0xF946B500u, 0xD65F03C1u };
+    CHECK(!nav_words_eq(w, NAV_LU_WORDS[0].w, 3), "word mismatch");
+    // the table rows are what the design checked (and the vtable slot is slot 2)
+    CHECK(NAV_LU_WORDS[0].vaddr == NAV_LU_GETMGR && NAV_LU_WORDS[1].vaddr == NAV_LU_UNLOAD && NAV_LU_WORDS[2].vaddr == NAV_LU_SLOT2 &&
+          NAV_LU_VT_SLOT2 == NAV_LU_VTABLE + 0x10, "word table order");
+    for (int i = 0; i < NAV_N_LU_WORDS; i++) CHECK(NAV_LU_WORDS[i].n >= 1 && NAV_LU_WORDS[i].n <= 6, "word group %d", i);
+    printf("ok   nav swap: session lock (32 cases), table geometry, plans (add/unload/keep/stale/slot2), verification, build-id, words\n");
+}
+
 int main(int argc, char **argv) {
     test_pools();
     test_stock_behaviour();
@@ -652,6 +753,7 @@ int main(int argc, char **argv) {
     test_browser_rows();
     test_recent();
     test_room_names_and_words();
+    test_navswap();
     for (int i = 2; i < argc; i++) {   // report only
         ms_marker_t m; int detail = 0;
         int rc = ms_apk_read_marker(argv[i], &m, &detail);
@@ -662,6 +764,6 @@ int main(int argc, char **argv) {
         printf("\n");
     }
     if (g_bad) { printf("mapsel self-test FAILED\n"); return 1; }
-    printf("mapsel self-test passed (pools, picker, guard, marker, zip, room list)\n");
+    printf("mapsel self-test passed (pools, picker, guard, marker, zip, room list, nav swap)\n");
     return 0;
 }

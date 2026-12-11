@@ -118,7 +118,7 @@ measured at 4 (navgen report), plus the APK entries cnr-patch holds in memory.
 
 The game picks the AI match map from the static `LobbyMatchCtrl.AIMapId` (stock `{33, 1}`, slot 0 always used
 offline): the room map is read at 0x315E45C and the navmesh map at 0x3309908, with the same index rule. libcnrboot
-(`hosts/embedded/native/mapsel.c`, rules in `mapsel_pure.h`) adds handlers to five existing entry-trace stubs; each
+(`hosts/embedded/native/mapsel.c`, rules in `mapsel_pure.h`) adds handlers to six entry-trace stubs; each
 runs on every hit, before the trace log budget:
 
 | site | what the handler does |
@@ -128,6 +128,7 @@ runs on every hit, before the trace log budget:
 | `NetworkLogic::LoadNavMeshScenes` 0x330A77C (enc, `D102C3FF`) | guard: a system map without nav assets, or a session map not safe for the mode (below), resumes at a `ret` (bot-less battle, no throw); otherwise records the session map |
 | `NetworkLogic::InitAllAIPlayer` 0x330B204 (enc, `FC1D0FE8`) | skipped for the rest of a bot-less battle (NewRoundInitPlayer tail-calls it) |
 | `LobbyManager::CreateRoom` 0x315E608 | logs the room's mode argument (w4) |
+| `NavMesh::AddNavMeshData` 0x6C68CEC (clear, `A9BE57FE`; embNAV2, `mapsel_nav.c`) | the per-battle nav-mesh swap: removes the surface the previous battle added, verifies it on the engine's surface table, then adds the new data ([Nav-mesh swap](#nav-mesh-swap-embnav2)) |
 
 **How the loader knows what is installed.** It cannot ask the Addressables catalog from C, so the patcher writes
 `assets/cnr/nav_ready.txt` next to the bundle:
@@ -177,8 +178,9 @@ the rule unnoticed. The pools are plain map ids; no geometry or description data
 **Session-safe maps** {1, 3, 5, 28, 33, 55, 59}: all birth lists on one island and on the mesh, cop and robber
 births present, kept ≥ 350 m² (checked by the same test). Bots reach each other on them whatever mode is played.
 
-Order of the pick: a device-test force file, then the **session map** (one AI map per app session: the game never
-removes a NavMeshData and all maps share world coordinates, so a second map could leave ghost floors), then the
+Order of the pick: a device-test force file, then the **session map** (one AI map per app session, **only while the
+session lock is on**: the game never removes a NavMeshData and all maps share world coordinates, so a second map could
+leave ghost floors; since embNAV2 the lock is off while the [nav-mesh swap](#nav-mesh-swap-embnav2) is ready), then the
 pending create-room selection, then a random pool map, then 33. Under the session lock the first map of a session
 comes from the session-safe part of the pool (15 is picked only with `cnr_mapsel_multi`), because every later mode
 plays on it. If the session map is neither session-safe nor in the mode's pool (only after a forced map, or the lock
@@ -193,12 +195,159 @@ keep the stock tag (a mode-2 room) as before, since map 33 lacks their features 
 Device switches (files in `/data/data/com.joydo.minestrikenew/files/`): `cnr_no_mapsel` (handlers and guard do
 nothing from then on; `AIMapId` is a static that keeps the last pick, so full stock behaviour needs an app restart),
 `cnr_mapsel_multi` (no session lock, for device test iii), `cnr_mapsel_force` (a map id; used if its nav assets
-exist, e.g. `1` for the first map-1 test; works with `--no-nav-pools` too).
+exist, e.g. `1` for the first map-1 test; works with `--no-nav-pools` too), and since embNAV2, read once at the start:
+`cnr_nav_lock` (no nav swap, session lock on whatever `cnr_mapsel_multi` says: exactly the pre-embNAV2 behaviour) and
+`cnr_nav_slot2` (the swap uses only its slot-2 route; device test). `cnr_no_mapsel` present at the start also keeps
+the swap off.
 
 Breadcrumbs: `mapsel: nav marker ok ... N maps nav-ready ...; pools on|off` (or the reason it is not trusted),
 `mapsel: mode=%d pool=%s pick=%d src=force|session|pending|pool|fallback|keep tag_was=...`,
 `mapsel: LoadNavMeshScenes map=%d nav=yes|no`, `mapsel: CreateRoom ... mode(w4)=%d`. The `pick` must equal
 `LoadNavMeshScenes map` and `SetMode x0` must equal the mode.
+
+<a id="nav-mesh-swap-embnav2"></a>
+## Nav-mesh swap (embNAV2): remove the previous map before the next one loads
+
+Until embNAV2 the loader kept **one AI map per app session** (the session lock above), because the game never removes
+a NavMeshData: after a Hide and Seek match on map 32 every other mode in the same run was bot-less
+(`botless=hns-session`, device log 11_12-00-59: four times). The swap removes the previous battle's nav surface with
+the engine's own routine before the next battle's data is added, so the lock is no longer needed while the swap is
+ready. Expected; to be confirmed on a device. Code: `hosts/embedded/native/mapsel_nav.c` (device glue, `#include`d by
+mapsel.c), rules and tables in `navswap_pure.h` (included by mapsel_pure.h).
+
+**Mechanism (all read statically; libunity = the player's config split `lib/arm64-v8a/libunity.so`, 20774032 bytes,
+GNU build-id `f1ffdb3a3a4ea748`, ELF vaddrs; libil2cpp = RVAs).**
+
+- `NetworkLogic::LoadNavMeshScenes` 0x330A77C has one caller (NetworkLogic::Start+0x230), so it runs once per battle
+  scene on the main thread. It loads the Addressables asset `Gameplays/Guide/NavMesh/{map}.asset` and calls
+  `NavMesh::AddNavMeshData` 0x6C68CEC at 0x330AE94 (its only caller); 0x330AE98 drops the returned
+  NavMeshDataInstance; 0x330AE9C calls `InitAllAIPlayer`. (Both call words lie in the HTProtect-encrypted range;
+  checked on the decrypted dump with dg6.)
+- `NavMesh::AddNavMeshDataInternal` 0x6C68DC4 (`F81E0FFE A9014FF4 90005FF4 F946AE81`, clear at rest) is the icall
+  wrapper: x0 = data, x1 overwritten, surface id in w0. Its icall body (libunity 0x481D78) passes the wrapper's
+  `m_CachedPtr` (+0x10) to `NavMeshManager::LoadData` 0x80387C **without a null check**.
+- `GetNavMeshManager` 0x806B04 (`900062C8 F946B500 D65F03C0`) returns the manager singleton.
+- `NavMeshManager::UnloadData(mgr, int id)` 0x80504C (`F81D0FFE A90157F6 A9024FF4 B9000FE1 AA0003F3 F9404C00`): crowd
+  sync, sorted lookup (a missing id returns at 0x80519C, so a stale id is a no-op; ids come from an increasing
+  counter and are not reused), off-mesh link removal, `RemoveTile` for every tile ref, vector compaction (new end at
+  mgr+0x100), `NavMesh::RemoveSurface` 0x81BA34.
+- Surface vector: mgr+0xF8 begin / mgr+0x100 end (lookup 0x807C64: `ldp x19,x23,[mgr+0xC0+0x38]`), element 0x58 (the
+  /11 magic on (end-begin)>>3): id i32 @0, NavMeshData* @8, tile refs @0x10, tile count u64 @0x20, link refs @0x30,
+  link count i32 @0x40.
+- NavMeshData vtable 0x13845A8 (stored by the ctor 0x836F74); slot 2 at 0x13845B8 = `R_AARCH64_RELATIVE 0x836FF4`
+  (`A9BF4FFE AA0003F3 97FF3EC2 AA1303E1 A8C14FFE 17FF3889`): GetNavMeshManager, then `PurgeData` 0x80522C, which
+  collects every record whose data* is the object (0x8051AC) and unloads each. Unity runs it when a NavMeshData is
+  destroyed, before the free.
+- Re-checked here (the research left them open): the dtNavMesh surface table `[mgr+0xA8]`+0x38/+0x40, element 0xE0
+  (RemoveSurface's erase 0x826F3C, lookup 0x827058), used only as the `cnr_diag` witness; the asset's
+  `m_NavMeshTiles` at native+0x78/+0x80, element 0x30 (LoadData 0x803B14 / 0x803BA4), logged next to the added
+  surface's tile count.
+
+**Resolution (once, gate thread, after libil2cpp).** `dl_iterate_phdr` finds the object whose name ends in
+`/libunity.so`; its PT_NOTE must carry build-id `f1ffdb3a3a4ea748`; then every row of `NAV_LU_WORDS` (14 groups: the
+three functions above, PurgeData and the instructions that pin the record offsets and strides), the relocated vtable
+slot (`[bias+0x13845B8] == bias+0x836FF4`) and AddNavMeshDataInternal's four words must match. Any mismatch =
+`mapsel: nav-swap off: <reason>` and the old rule. libunity not loaded yet: one retry at the first LoadNavMeshScenes.
+
+**The hook.** `{ "NavMesh::AddNavMeshData", 0x6C68CEC, 0xA9BE57FE, TF_FUNC | TF_ARM, ms_h_addnav }` (the former
+TF_DIAG row, converted: one row per site; quiet mode installs 12 of 54 entry traces). Functional, so outside the
+`cnr_diag` gate; TF_ARM only limits the per-hit trace lines (cnr_trace_log calls the handler first). Per battle:
+
+1. **Validate first**: null wrapper, unreadable or zero `m_CachedPtr`, or a native object whose first word is not the
+   NavMeshData vtable → return 0, the stock method runs (and throws its own ArgumentNullException for a dead wrapper,
+   as before). Nothing is ever passed to the engine unchecked, so no managed exception can start in our frames from
+   bad input. A non-NavMeshData object latches the old rule (if one of ours is loaded, step 6 instead).
+2. Read the surface table (reads only, through safe_read, at most 64 records) and log it.
+3. **KEEP**: a surface we recorded still carries this native object (a direct repeat of the loaded map) → add nothing.
+4. **Remove** every recorded id still in the table with `UnloadData(GetNavMeshManager(), id)`, re-read; for a surface
+   of ours still there (by id or by data*), call slot 2 on its data pointer after the vptr check, re-read
+   (`cnr_nav_slot2`: slot 2 only).
+5. **Clean** (no recorded id and no recorded data* left) → `AddNavMeshDataInternal(data, NULL)`, record `{id, native,
+   map}`, resume at `cnr_ret_stub` (the caller ignores w0).
+6. **Not clean** (a surface survives both routes, or the table cannot be read with one of ours loaded) → nothing is
+   added, `g_ms_botless = 1` (ms_h_initai skips InitAllAIPlayer, which runs next), the swap is latched `failed`: the
+   session lock comes back with the map still loaded as the session map. Two overlapping meshes are never created.
+   After a failure a repeat of the pinned map still takes KEEP (no duplicate surface); anything else is the stock add.
+
+Scene-owned surfaces (scene NavMeshSettings) are never touched: only ids we added are unloaded. The only managed call
+is AddNavMeshDataInternal, after step 1; cnr_trace_common carries CFI, so if it threw anyway (e.g. the icall's thread
+check) the exception would unwind into LoadNavMeshScenes as if AddNavMeshData had thrown, with our records left as
+stale (harmless) ids. A table unreadable at the first battle (nothing of ours loaded) latches the old rule and lets the
+stock add run.
+
+**Session lock** (`navswap_pure.h`): `ms_nav_session_lock(cnr_nav_lock, cnr_mapsel_multi, state)` = 1 with
+`cnr_nav_lock`; 0 while the swap is `ready`; otherwise `!cnr_mapsel_multi` (today's rule). ms_h_join and the room list
+(browser.c) both call `ms_session_lock_now()`, so the room list follows: after an HnS match with the swap ready every
+row is offered again (15 rows: without the lock the session-safe first-map rule is gone too, so PartyWars on 15 is
+listed, as with `cnr_mapsel_multi`). `g_ms_session_map` keeps its meaning "the system map whose nav is loaded now".
+
+**State for the status page.** The loader writes `files/cnr_nav_state` (`pid N` / `state ready|off|failed` / `why
+...`) at the resolution and on a failure. The status page (`LoaderSwitches.NavSwap`, `GameServer.HideAndSeekSection`)
+trusts it only with this process's pid; it drops the "restart before a team match" caveat only while the state is
+`ready`, and shows the state otherwise.
+
+**Logs (CNRBOOT, always on, one to three lines per battle):**
+
+```
+mapsel: nav-swap ready (libunity f1ffdb3a3a4ea748 bias=0x..., 14 word groups ok): ...   # once; or: nav-swap off: <reason>
+nav: before map=3 surfaces=1 [id=1 data=0x.. tiles=N links=0]
+nav: unload UnloadData -> surfaces 1 -> 0, id1(map 32)=gone data 0x..=gone           (+ " slot2" if used; "(stale: ...)")
+nav: added map=3 id=2 tiles=M links=0 surfaces=1 (asset tiles M')
+nav: keep surface id=.. map=32 (same data 0x.. still loaded, tiles=..): nothing added
+nav: removal NOT verified (...): map 3 not added, this battle is bot-less, ...       # the failure path
+```
+
+With `cnr_diag` each table line also carries ` dt=N` (the dtNavMesh surface count). Pass criteria for one swap: the old
+id and data are `gone`, the count is back to its pre-add value, the new record's tile count matches the asset's.
+Behavioural evidence: bots move on the new map, no "Failed to create agent because it is not close enough to the
+NavMesh" lines, bots do not walk over floors of the previous map.
+
+**Corrections to the design found against the binary / while building.**
+
+- The caller words 0x330AE94 / 0x330AE98 are HTProtect-encrypted at rest; only the hook site and AddNavMeshDataInternal
+  are clear (both checked on disk and in the dump). The hook site needs no decode wait.
+- `cnr_nav_lock` / `cnr_nav_slot2` (and `cnr_no_mapsel` for the swap) are read once at the start instead of at every
+  Match: a lock marker created mid-run would otherwise make the stock add overlap a surface of ours.
+- Extra validation not in the design: the incoming native object's vptr, a missing manager, and an unreadable table at
+  the first battle (all latch the old rule without touching the engine).
+- After a failure the design returned the stock add for every later battle; a repeat of the pinned map now takes KEEP
+  (no second identical surface, which is what a repeat added before the swap: log 11_12-00-59, second HnS on 32).
+- The room list after an HnS match lists 15 rows, not 14 (PartyWars on 15, see above).
+- mapsel_hosttest did not redirect `MS_FILES` yet; it now runs in a scratch dir (build-boot.sh passes it).
+- Not built: the design's `cnr_diag` ghost probe (Warp a bot to a tile only the old map had): the Detour tile header
+  layout in `m_NavMeshTiles` is unconfirmed and the probe moves a bot; the table witness and the tile counts stand in.
+
+**Tests.** `mapsel_selftest` (build-boot.sh): the session lock in all 32 combinations, the table geometry (stride,
+end < begin, > 64 records, null-ish base), parse / find, every plan (add, unload + add, keep, stale, several records,
+slot-2 only, unreadable, scene-owned surfaces), verification, the build-id note parser and the word compare.
+`mapsel_hosttest`: the handler on a fake manager with the real record layout, a fake UnloadData that compacts it, a
+fake slot 2 and a fake AddNavMeshDataInternal: the sequence 32 → 3 → 55 → 32 → 33 → 32 → 32 (one record after each
+step, ids increasing, KEEP on the direct repeat, no `botless=hns-session`), a released bundle, null / dead / unreadable
+data, the slot-2 fallback, the failure path (bot-less, latched, the next pick locked on the old map, KEEP after it),
+the HnS failure (the HnS session rule back, LoadNavMeshScenes skipped, records unchanged), `cnr_nav_slot2`, the slot-2
+vptr check, a non-NavMeshData, unreadable tables, no manager, `cnr_nav_lock` (beats `cnr_mapsel_multi`, today's
+behaviour) and `cnr_no_mapsel`, and the state file. `browser_hosttest`: 15 rows after an HnS session with the swap
+ready, the HnS-only row after a failure. `diag_selftest`: the row, its flags and the quiet-mode install.
+`NavSwapLoaderTests` (dotnet): the row, the lock call sites, the state file format and the status page; with
+`CNR_XAPK` every libunity word, the build-id, the vtable relocations and the libil2cpp words on the player's copy.
+
+**Device checklist (expected; to be confirmed on a device).**
+
+0. Fresh start, no markers: `mapsel: nav-swap ready (libunity f1ffdb3a3a4ea748 ...)`; `diag: quiet log ... 12 of 54
+   entry-trace hooks`; the status page shows "Bot map swap: active" and no restart caveat.
+1. HnS on 32: `nav: before map=32 surfaces=0` → `nav: added map=32 id=1 ... surfaces=1`; bots as in embROOM1.
+2. Team on 3 in the same run: `mapsel: mode=2 ... lock=off (nav swap)` without `botless=hns-session`; `nav: before
+   map=3 surfaces=1 [id=1 ...]` (or `surfaces=0` and `(stale ...)`: then the stock teardown already released the
+   bundle; record which), `nav: unload UnloadData -> surfaces 1 -> 0, id1(map 32)=gone ...`, `nav: added map=3 id=2`;
+   bots move, no "not close enough" lines.
+3. FFA (33), HnS on 32 again, Team on stock 33, a mode on stock 1: one surface after each step; HnS bots hide and seek.
+4. HnS on 32 twice in a row: `nav: keep surface id=.. map=32 (same data ...)`; bots fine.
+5. With `cnr_diag`: the ` dt=` counts follow the surface counts.
+6. `cnr_nav_slot2`: `nav: unload slot2 -> ...`, same pass criteria.
+7. `cnr_nav_lock`: `nav-swap off: files/cnr_nav_lock ...` and today's behaviour (`botless=hns-session` after HnS).
+8. Room list after an HnS match: every row (15) with bots.
+9. No crash or ANR at battle start; battle-start time unchanged. A `removal NOT verified` line is a device result to
+   analyse (bot-less battle, lock back, the status page says "failed"), not a crash.
 
 ## Dev CLI
 
@@ -232,8 +381,10 @@ The CLI refuses an output folder inside a git work tree unless it is under a (gi
    AssetBundle / "not close enough" errors, bots cross to the enemy side.
 5. Larger and special maps (a 9-tile map, map 17 world clip, a roof-layer map), then the random pools
    (the default; `--nav-pools` while they were opt-in).
-6. Several maps in one session with `cnr_mapsel_multi` (NavMeshData is never removed by the game; meshes may pile
-   up). Until this passes the loader keeps one map per app session.
+6. Several maps in one session: since embNAV2 the [nav-mesh swap](#nav-mesh-swap-embnav2) removes the previous map's
+   surface first (its device checklist). `cnr_mapsel_multi` without the swap (with `cnr_nav_lock` it stays locked)
+   still lets meshes pile up; until the swap passes on a device, a failed removal brings the one-map-per-session rule
+   back for the run.
 
 ## Open items
 
@@ -246,7 +397,7 @@ The CLI refuses an output folder inside a git work tree unless it is under a (gi
   button. Bot-less Peace/Parkour on their own maps is not offered by the picker (the guard alone supports it); FFA bots
   stay passive until the FFA fix.
 - The `mCurCustomIndex + 1` = map id rule for the create-room selection is read from code, not seen on a device.
-- The session lock keeps the first AI map (session-safe: bots reach each other in every mode) for every later mode of
+- The session lock (only while the nav swap is off or failed) keeps the first AI map (session-safe: bots reach each other in every mode) for every later mode of
   the app session, also a mode the map does not offer in its description (e.g. Ghost or FFA after a KillingComp match
   on 55). Today's stock build does the same with map 33 for every mode; expected to play, to be confirmed on a device.
 - A bot-less battle (guard, or an unsafe session map) has not run on a device; the picker avoids both in normal use.

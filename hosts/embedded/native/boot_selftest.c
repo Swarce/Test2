@@ -12,6 +12,7 @@ static uintptr_t ms_h_press(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, 
 static uintptr_t ms_h_navload(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 2; }
 static uintptr_t ms_h_initai(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 3; }
 static uintptr_t ms_h_createroom(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 4; }
+static uintptr_t ms_h_addnav(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 11; }
 static uintptr_t gs_h_state(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 5; }
 static uintptr_t gs_h_pause(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 6; }
 static uintptr_t hns_h_phase(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 7; }

@@ -3,7 +3,7 @@
 // picker, guard, marker format, ZIP reader) are in mapsel_pure.h / mapsel_apk.h and are host-tested by
 // mapsel_selftest.c.
 //
-// Five per-site handlers on entry-trace stubs (TRACE_TARGETS; each runs on every hit, before the TRACE_MAX budget):
+// Six per-site handlers on entry-trace stubs (TRACE_TARGETS; each runs on every hit, before the TRACE_MAX budget):
 //   H   LobbyMatchCtrl::MatchingJoinRoom 0x3FAB9D8 (clear): x0 = LobbyMatchCtrl, w1 = GameMode. For the modes that
 //       play on the picked map (ms_writes_tag) writes the mode to mSearchGameModeTag (+0x10, which the AI branch of
 //       OnConnectedToMaster passes to CreateRoom), picks a map for the mode and writes it to BOTH
@@ -16,6 +16,10 @@
 //   G   NetworkLogic::LoadNavMeshScenes 0x330A77C (enc): a system map without nav assets takes the bot-less path (the
 //       hook resumes at a `ret`), and so does
 //   G2  NetworkLogic::InitAllAIPlayer 0x330B204 (enc) for the rest of that battle (NewRoundInitPlayer tail-calls it).
+//   N   NavMesh::AddNavMeshData 0x6C68CEC (clear; embNAV2, mapsel_nav.c): the per-battle nav-mesh swap. Removes the
+//       surface the previous battle added (NavMeshManager::UnloadData, verified on the engine's surface table; slot-2
+//       fallback), then adds the new data; if a removal cannot be verified the battle is bot-less and the one-map-per-
+//       session lock comes back for the rest of the run. While the swap is ready there is no session lock.
 //   +   LobbyManager::CreateRoom 0x315E608: logs the room's mode argument (w4) next to the choice, and keeps it for the
 //       recent-rooms list of the room list (browser.c): G records (mode, map) when the battle loads its nav map.
 //
@@ -29,9 +33,12 @@
 //   cnr_no_mapsel        H, P (its room-list state aside) and the guard do nothing from then on (AIMapId is no longer written). AIMapId is a
 //                        static that keeps the last pick, so full stock behaviour ({33, 1}) needs an app restart;
 //   cnr_mapsel_multi     no session lock: a new map may be picked for every match (device test iii);
+//   cnr_nav_lock         (read once at the start) no nav swap and the session lock on, whatever cnr_mapsel_multi says;
+//   cnr_nav_slot2        (read once at the start) the swap uses only the NavMeshData slot-2 route (device test);
 //   cnr_mapsel_force     text file with a map id: use it for every pool mode if its nav assets exist (device tests).
-// Nothing here calls managed code; every game read goes through safe_read and every write through safe_write32 / 8.
-// The recent-rooms file (files/cnr_recent_rooms, format in mapsel_pure.h) is the only file this code writes.
+// Only N calls game code (engine functions and one managed icall wrapper, after its checks; see mapsel_nav.c); every
+// other game read goes through safe_read and every write through safe_write32 / 8. Files written: the recent rooms
+// (files/cnr_recent_rooms, format in mapsel_pure.h) and the swap state for the status page (files/cnr_nav_state).
 #include <time.h>
 #include "mapsel_apk.h"
 
@@ -73,6 +80,8 @@ extern char cnr_ret_stub[];
 __asm__(".text\n.balign 4\n.globl cnr_ret_stub\n.hidden cnr_ret_stub\n.type cnr_ret_stub,%function\n"
         "cnr_ret_stub:\n    ret\n.size cnr_ret_stub, .-cnr_ret_stub\n");
 #endif
+
+#include "mapsel_nav.c"   // the per-battle nav-mesh swap (AddNavMeshData handler, libunity resolution, session lock)
 
 static int64_t ms_now_ms(void) {
     struct timespec ts;
@@ -261,7 +270,7 @@ static uintptr_t ms_h_join(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a
         .mode = mode, .ready = __atomic_load_n(&g_ms_ready, __ATOMIC_RELAXED),
         .loadable = __atomic_load_n(&g_ms_loadable, __ATOMIC_RELAXED), .pending = pending,
         .session_map = __atomic_load_n(&g_ms_session_map, __ATOMIC_RELAXED),
-        .session_lock = access(MS_MARKER_MULTI, F_OK) != 0, .force = ms_read_force(), .rnd = ms_rand(),
+        .session_lock = ms_session_lock_now(), .force = ms_read_force(), .rnd = ms_rand(),
         .no_hns = ms_no_hns(),
     };
     ms_out_t o = ms_pick(&in);
@@ -290,7 +299,7 @@ static uintptr_t ms_h_join(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a
     }
     LOGI("mapsel: mode=%d pool=%s pick=%d src=%s tag_was=%d cand=%d aimap_was={%d,%d} session=%d pending=%d force=%d%s%s%s%s",
          mode, md ? ps : "-", o.map, MS_SRC_NAME[o.src], tag_was, o.candidates, was0, was1, in.session_map, pending, in.force,
-         in.session_lock ? "" : " lock=off", o.warn_noobj ? " warn=no-objective-ai" : "", in.no_hns && mode == 7 ? " hns=off" : "",
+         in.session_lock ? "" : nav_state() == NAV_READY ? " lock=off (nav swap)" : " lock=off", o.warn_noobj ? " warn=no-objective-ai" : "", in.no_hns && mode == 7 ? " hns=off" : "",
          !o.botless ? "" : ms_has(MS_POOL_HNS, in.session_map) ? " botless=hns-session (an HnS map is the session map: restart the game "
          "for a match with bots)" : " botless=session-map-unsafe-for-mode");
     return 0;
@@ -348,8 +357,10 @@ static uintptr_t ms_h_press(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t 
 // G: LoadNavMeshScenes(NetworkLogic* x0, int map w1).
 static uintptr_t ms_h_navload(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
     (void)a0; (void)a2; (void)a3; (void)a4;
-    if (access(MS_MARKER_OFF, F_OK) == 0) return 0;
     int map = (int)(uint32_t)a1;
+    g_nav_cur_map = map;     // for the AddNavMeshData handler (mapsel_nav.c), which runs inside this method
+    nav_retry_install();     // once per run, if libunity.so was not loaded at the start
+    if (access(MS_MARKER_OFF, F_OK) == 0) return 0;
     uint64_t loadable = __atomic_load_n(&g_ms_loadable, __ATOMIC_RELAXED);
     ms_recent_battle(map);   // the room list's recent rooms: this battle's mode and map
     if (__atomic_exchange_n(&g_ms_botless_next, 0, __ATOMIC_RELAXED)) {
@@ -362,8 +373,10 @@ static uintptr_t ms_h_navload(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_
         __atomic_store_n(&g_ms_botless, 0, __ATOMIC_RELAXED);
         if (map >= 1 && map <= MS_MAX_MAP) {
             int prev = __atomic_exchange_n(&g_ms_session_map, map, __ATOMIC_RELAXED);
+            int swap = nav_state() == NAV_READY;
             LOGI("mapsel: LoadNavMeshScenes map=%d nav=yes session_prev=%d%s", map, prev,
-                 prev && prev != map ? " (second nav map this session: meshes may overlap)" : "");
+                 swap ? " (nav swap: AddNavMeshData removes the previous map's surface first)"
+                 : prev && prev != map ? " (second nav map this session: meshes may overlap)" : "");
         } else {
             LOGI("mapsel: LoadNavMeshScenes map=%d not a system map; stock path", map);
         }

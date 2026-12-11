@@ -1215,6 +1215,7 @@ static void *gate_thread(void *_unused) {
     }
     if (g_il2cpp_base == 0) { LOGE("gate: libil2cpp.so not found; sign-in/ff_late gate patches skipped"); return 0; }
     mapsel_load_marker(); // which maps have nav assets in the installed base.apk (assets/cnr/nav_ready.txt)
+    mapsel_nav_install(); // the per-battle nav-mesh swap: libunity build-id and words (mapsel_nav.c); else the old lock
 
     int bdone[N_GATE_PATCHES]; memset(bdone, 0, sizeof(bdone));
     int sdone[N_EARLY_STUBS]; memset(sdone, 0, sizeof(sdone));

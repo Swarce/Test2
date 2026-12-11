@@ -36,6 +36,7 @@ char cnr_ret_stub[4];
 static int fake_resolve(void);
 #define BR_RESOLVE_API fake_resolve
 static int g_no_hns;   // boot.c's files/cnr_no_hns at the start (hide and seek off)
+static int g_diag;     // boot.c's files/cnr_diag at the start
 #include "mapsel.c"
 #include "browser.c"
 
@@ -292,6 +293,17 @@ int main(int argc, char **argv) {
     fill();
     CHECK(old_n == 14 && g_br_n == 1 && g_br_rows[0].mode == 2 && g_br_rows[0].map == 28, "session 28: %d rows", g_br_n);
     CHECK(n_order_names == 1 && n_order_dic == 1 && order_vals[0] == dict_value(0), "order caches: only the current row");
+    // embNAV2: with the nav swap ready there is no session lock, so after an HnS match on 32 every row is offered again
+    g_nav_state = NAV_READY; g_ms_session_map = 32;
+    fill();
+    // (15: without the lock the first-map rule is gone too, so PartyWars on 15 is offered, as with cnr_mapsel_multi)
+    CHECK(g_br_n == 15 && ms_rows_find(g_br_rows, g_br_n, 2, 3) >= 0 && ms_rows_find(g_br_rows, g_br_n, 20, 15) >= 0,
+          "nav swap ready, session 32: %d rows (all)", g_br_n);
+    g_nav_state = NAV_FAILED;
+    fill();
+    CHECK(g_br_n == 1 && g_br_rows[0].mode == 7 && g_br_rows[0].map == 32, "swap failed: the HnS session rule again (%d rows)", g_br_n);
+    g_nav_state = NAV_UNKNOWN; g_ms_session_map = 28;
+    fill();
     p64(ctrl + BR_CTRL_SEL, (uintptr_t)sel); p64(sel + BR_SEL_ROOM, old_room);   // the widget still shows the old Team@55 ("6")
     CHECK(join() == 0 && calls_join == 0, "a name beyond the current rows runs the stock method");
     select_row(0);
@@ -382,7 +394,7 @@ int main(int argc, char **argv) {
     CHECK(resolves >= 1 && g_br_api_state == -1, "resolve tried once and remembered");
     resolve_ok = 1; g_br_api_state = 0;
 
-    (void)ms_h_initai; (void)mapsel_battle_start;   // other handlers: mapsel_hosttest covers them
+    (void)ms_h_initai; (void)mapsel_battle_start; (void)ms_h_addnav; (void)mapsel_nav_install;   // mapsel_hosttest covers them
     unlink(MS_RECENT_FILE); unlink(MS_RECENT_FILE ".tmp"); rmdir("browser_hosttest_files");
     munmap(img, 0x7400000);
     if (g_bad) { printf("browser host test FAILED\n"); return 1; }

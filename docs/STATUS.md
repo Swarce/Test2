@@ -47,6 +47,8 @@ Expected; to be confirmed on a device.
   and Seek match on map 32 every other mode in the same run plays on map 33 without bots until the game restarts (also
   on the status page; unloading the old nav mesh through the engine icall is ruled out for this build, see
   [hide-and-seek.md](design/hide-and-seek.md)); Peace and Parkour rooms start, but their bots may be idle or missing.
+  That caveat is being removed on the branch by the per-battle nav-mesh swap ([embNAV2 work in progress](#embnav2-wip);
+  not delivered yet; expected; to be confirmed on a device).
 - Matchmaking-only mode buttons still have no offline route and are left as they are (user default 2026-12-10) until
   the modes wave routes each one to bots: Abyss single start, Boss, SpecialBoss, NutsWars, MatchBattle and GuildWar.
 - PLAYER-SETUP step 3 (copying `ff_late` from the phone) still has no tested method; adding the embedded split to a
@@ -2283,3 +2285,53 @@ project key (cert bfa12fc0…4928). Content and device checklist: [embROOM1 buil
   and 825 s); the token stayed good 13-18 s after the EOF, then 401 EXPIRED; the settle window answered local-only for
   about 30 s each time, then a re-login worked (61 s and 70 s after the EOF). Three guest logins this run, 9 of 16 in 24 h.
   The third session closed by the idle rule 120 s after the player left the workshop.
+
+<a id="embnav2-wip"></a>**embNAV2 work in progress (2026-12-11)** — not delivered; expected; to be confirmed on a device.
+
+- **N1, nav-mesh swap: remove the previous map before the next loads** (design
+  [navmesh.md, Nav-mesh swap](design/navmesh.md#nav-mesh-swap-embnav2)). The embROOM1 device result showed the accepted
+  caveat four times (`botless=hns-session` after the HnS match). The loader now replaces `NavMesh::AddNavMeshData`
+  0x6C68CEC (the former TF_DIAG row became `TF_FUNC | TF_ARM`, handler `ms_h_addnav` in the new `mapsel_nav.c`;
+  functional, outside the cnr_diag gate): it validates the incoming NavMeshData first (wrapper, `m_CachedPtr`,
+  NavMeshData vptr; anything else runs the stock method), reads the engine's surface table, keeps the surface on a
+  direct repeat of the loaded map, otherwise removes every surface this session added with the engine's own
+  `NavMeshManager::UnloadData` (libunity 0x80504C, through `GetNavMeshManager` 0x806B04), falls back to the NavMeshData
+  slot-2 cleanup (0x836FF4 = PurgeData by data pointer), verifies on the table that nothing of ours is left, then adds
+  through `AddNavMeshDataInternal` 0x6C68DC4 and records the id. If a removal cannot be verified nothing is added, the
+  battle is bot-less and the one-map-per-session lock comes back for the run with the map still loaded (never two
+  overlapping meshes). libunity is resolved once with `dl_iterate_phdr`: build-id `f1ffdb3a3a4ea748` from its PT_NOTE,
+  14 word groups (`NAV_LU_WORDS` in `navswap_pure.h`), the relocated vtable slot and AddNavMeshDataInternal's four
+  words; any mismatch = the old rule (`mapsel: nav-swap off: <reason>`). Every address and word was re-checked against
+  the player's libunity.so (config split) and the decrypted libil2cpp dump.
+- **Session lock** = `ms_nav_session_lock(cnr_nav_lock, cnr_mapsel_multi, state)`: off while the swap is ready; the
+  room list uses the same call, so after an HnS match it lists every row again (15, as with `cnr_mapsel_multi`). New
+  start markers: `cnr_nav_lock` (force the old rule) and `cnr_nav_slot2` (slot-2 route only, device test).
+- **Status page:** the loader writes `files/cnr_nav_state` (pid, state, reason); the page drops the "Restart the game
+  before a team match" caveat only while this run's state is `ready` ("Bot map swap: active"), and shows the state
+  (off / failed / not reported) under the caveat otherwise.
+- **Corrections to the design:** the caller words 0x330AE94/98 are HTProtect-encrypted at rest (checked with dg6 on
+  the dump); the markers are read once at the start (a mid-run lock marker would make the stock add overlap a surface of
+  ours); extra validation (vptr of the incoming object, missing manager, unreadable table at the first battle); KEEP
+  still applies after a failure; the room list shows 15 rows, not 14; the dtNavMesh witness table and `m_NavMeshTiles`
+  offsets, left open by the research, were verified (0x827080/0x826F7C, 0x803B14/0x803BA4). Not built: the diag-only
+  ghost probe (Detour tile header layout unconfirmed; it moves a bot).
+- **Tests:** `mapsel_selftest` (lock in 32 cases, table geometry, plans, verification, build-id, words),
+  `mapsel_hosttest` (the handler on fake engine functions: 32 → 3 → 55 → 32 → 33 → 32 → 32, released bundle, null /
+  dead data, slot-2 fallback, failure and HnS failure paths, markers, unreadable tables, the state file),
+  `browser_hosttest` (15 rows with the swap, HnS-only after a failure), `diag_selftest` (the row), and
+  `NavSwapLoaderTests` (row, lock call sites, state file, status page; with `CNR_XAPK` every libunity word, the
+  build-id, the vtable relocations and the libil2cpp words on the player's copy). dotnet: 1106 tests; with the
+  real-game variables 1105 pass and 1 is skipped, without them 1079 pass and 27 are skipped. build-boot.sh: all host
+  self-tests pass (`boot_selftest`: 77 hooks in 2 pages); libcnrboot.so sha256
+  `d6d3a67e339e5f66c81527491ddb515ffa9afa113401e17206aa2fafb127904b`; libcnrsrv.so (build-srv13.sh; generators OK: 615
+  weapon grades, baked tables, 464 armors, 129 endpoints) sha256
+  `fd4376079b387e19639bcbe1b7ac07d4a9c9fc6c089a94d94243abbac19f2ee6`; exports unchanged.
+- **What the next device log should show** (expected; to be confirmed on a device): at start `mapsel: nav-swap ready
+  (libunity f1ffdb3a3a4ea748 ...)` and `diag: quiet log ... 12 of 54 entry-trace hooks`; HnS on 32 `nav: before map=32
+  surfaces=0` → `nav: added map=32 id=1`; then Team in the same run `mapsel: mode=2 ... lock=off (nav swap)` with no
+  `botless=hns-session`, `nav: unload UnloadData -> surfaces 1 -> 0, id1(map 32)=gone ...` (or `surfaces=0` with
+  `(stale ...)`, meaning the stock teardown already released the bundle: record which), `nav: added map=3 id=2`, moving
+  bots and no "not close enough to the NavMesh" lines; a direct HnS repeat logs `nav: keep surface ...`; the room list
+  after HnS shows every row; the status page says "Bot map swap: active". A `removal NOT verified` line is a result to
+  analyse (bot-less battle, lock back, page says "failed"), not a crash. Full checklist in the design section.
+

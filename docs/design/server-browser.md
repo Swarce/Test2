@@ -40,7 +40,10 @@ lock, `cnr_mapsel_multi`, `cnr_mapsel_force`) and the recent rooms. Rules:
    pool map (FFA, ArmRace, the KEEP modes 4/10) only on the stock map 33 (HnS: see 5), the map whose description offers them all.
    Expected picker sources: `pending` for pool rows, `fallback` for FFA/ArmRace on 33, `keep` for 4/10, `session`
    after the first match.
-4. **Session lock.** Before the first match of an app session every rule-1..3 row is listed (14 rows with every map
+4. **Session lock** (these session rules apply only while the lock is on: `ms_session_lock_now()`, the same call
+   ms_h_join makes; since embNAV2 the lock is off while the loader's [nav-mesh swap](navmesh.md#nav-mesh-swap-embnav2)
+   is ready, and the list then shows the whole pools after any match, 15 rows, as with `cnr_mapsel_multi`; the rules
+   below hold with the swap off, with `cnr_nav_lock` or after a failed removal). Before the first match of an app session every rule-1..3 row is listed (14 rows with every map
    nav-ready: Team on 1, 3, 5, 28, 33, 55; FFA, ArmRace, Ghost on 33; PartyWars on 1 and 59 (15 is not session-safe);
    HnS, Peace, Parkour on 33). After it only modes whose pool holds the session map remain (session 28: Team only;
    session 33: Team, FFA, ArmRace, Ghost, HnS, Peace, Parkour; session 1: Team and PartyWars). With
@@ -49,8 +52,8 @@ lock, `cnr_mapsel_multi`, `cnr_mapsel_force`) and the recent rooms. Rules:
 5. **Hide and seek W3** (map 32 via a mode-7 pool, user decision; in the loader since embROOM1 S4): mode 7 is now a
    pool mode, so its row is HnS on 32 before the first match (src `pending`; the fresh count stays 14). HnS also keeps a
    stock-map row (`ms_stock_row`) for a session that started on 33 (src `session`). After a session that started on 32
-   only the HnS row is listed: every other mode would be bot-less there (the accepted "restart the game for a team
-   match" caveat, also on the status page). Without the nav bundle HnS stays on 33 (src `fallback`). Details in
+   only the HnS row is listed while the lock is on: every other mode would be bot-less there (the "restart the game for
+   a team match" caveat, also on the status page; with the nav swap ready every row stays listed). Without the nav bundle HnS stays on 33 (src `fallback`). Details in
    [hide-and-seek.md](hide-and-seek.md#w3-the-real-hide-and-seek-map-32-loader-mapsel_pureh).
 
 **Recent rooms** (user default: now, max 8). Persisted **by the loader**, in `files/cnr_recent_rooms` (text, one

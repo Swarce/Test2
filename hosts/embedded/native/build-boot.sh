@@ -8,7 +8,8 @@
 # cnr_diag gate, the logger words, the warehouse pair), the platform-free AI helpers (ai_pure.h: profile assignment,
 # quaternion math), the hide-and-seek W0 rules (hns_pure.h: the wait-label word, the spawn fallbacks 4/5/6, the phase /
 # draw / round-end log rules; hns.c's handlers on fake il2cpp objects), the map selection rules (mapsel_pure.h: pools, picker, guard, nav-ready marker,
-# the room-list rows, recent rooms and code words; mapsel_apk.h: the APK reader; browser.c's room-list handlers on fake il2cpp objects) or the HTTPS bridge rules (https_pure.h: URL / header / body rules, clamps, caps, error table, the
+# the room-list rows, recent rooms and code words, the nav-mesh swap rules of navswap_pure.h; mapsel_apk.h: the APK reader;
+# mapsel_nav.c's swap handler on fake engine functions; browser.c's room-list handlers on fake il2cpp objects) or the HTTPS bridge rules (https_pure.h: URL / header / body rules, clamps, caps, error table, the
 # request driver over a fake transport) are wrong. CNR_MAPSEL_APK=<a patched base.apk of your own copy> additionally reports what the loader
 # would read from it (read only).
 # With CNR_NDK set, also runs the JNI glue of the HTTPS bridge (https_bridge.c) against a fake JNIEnv built with the
@@ -50,9 +51,9 @@ echo "== host self-test (mapsel_pure.h / mapsel_apk.h: map pools, picker, guard,
 cc -O2 -Wall -Wextra -Werror "$here/mapsel_selftest.c" -o "$out/mapsel_selftest"
 "$out/mapsel_selftest" "$out" ${CNR_MAPSEL_APK:+"$CNR_MAPSEL_APK"}
 if [[ "$(uname -s)" == Linux ]]; then   # the handlers read through process_vm_readv, which is Linux-only
-  echo "== host test (mapsel.c handlers on fake il2cpp objects) =="
+  echo "== host test (mapsel.c handlers on fake il2cpp objects; the nav swap on fake engine functions) =="
   cc -O2 -Wall -Wextra -Werror "$here/mapsel_hosttest.c" -o "$out/mapsel_hosttest"
-  "$out/mapsel_hosttest" >"$out/mapsel_hosttest.log" || { cat "$out/mapsel_hosttest.log"; exit 1; }
+  "$out/mapsel_hosttest" "$out" >"$out/mapsel_hosttest.log" || { cat "$out/mapsel_hosttest.log"; exit 1; }
   tail -n 1 "$out/mapsel_hosttest.log"
   echo "== host test (browser.c room-list handlers on fake il2cpp objects and a fake il2cpp API) =="
   cc -O2 -Wall -Wextra -Werror "$here/browser_hosttest.c" -o "$out/browser_hosttest"

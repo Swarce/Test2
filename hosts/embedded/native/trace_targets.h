@@ -64,12 +64,13 @@
 // instead (cnr_ret_stub: return to the caller without running the method; x30 is intact at the entry).
 typedef uintptr_t (*cnr_trace_handler_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4);
 typedef struct { const char *name; uint64_t rva; uint32_t expect; uint32_t flags; cnr_trace_handler_t handler; } cnr_trace_target_t;
-// Defined in mapsel.c (ms_h_*), boot.c (gs_h_*), hns.c (hns_h_phase) and browser.c (br_h_*); dummies in diag_selftest.c.
+// Defined in mapsel.c / mapsel_nav.c (ms_h_*), boot.c (gs_h_*), hns.c (hns_h_phase) and browser.c (br_h_*); dummies in diag_selftest.c.
 static uintptr_t ms_h_join(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static uintptr_t ms_h_press(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static uintptr_t ms_h_navload(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static uintptr_t ms_h_initai(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static uintptr_t ms_h_createroom(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+static uintptr_t ms_h_addnav(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);       // mapsel_nav.c
 static uintptr_t gs_h_state(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static uintptr_t gs_h_pause(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static uintptr_t hns_h_phase(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);   // hns.c
@@ -120,7 +121,9 @@ static const cnr_trace_target_t TRACE_TARGETS[] = {
     { "PlayerLogic::set_team",                        0x326BC8CULL, 0xF81E0FFEu, TF_DIAG | TF_ARM, 0 },
     { "NetworkLogic::OnChangedWeapon",                0x330A644ULL, 0xA9BE57FEu, TF_DIAG | TF_ARM, 0 },
     { "NetworkLogic::LoadNavMeshScenes",              0x330A77CULL, 0xD102C3FFu, TF_FUNC | TF_ARM, ms_h_navload },
-    { "NavMesh::AddNavMeshData",                      0x6C68CECULL, 0xA9BE57FEu, TF_DIAG | TF_ARM, 0 },
+    // embNAV2: the per-battle nav-mesh swap (mapsel_nav.c). Functional, so outside the cnr_diag gate; TF_ARM only limits
+    // the per-hit trace lines under cnr_diag (cnr_trace_log calls the handler on every hit, before the arm check).
+    { "NavMesh::AddNavMeshData",                      0x6C68CECULL, 0xA9BE57FEu, TF_FUNC | TF_ARM, ms_h_addnav },
     { "NetworkLogic::InitAllAIPlayer",                0x330B204ULL, 0xFC1D0FE8u, TF_FUNC | TF_ARM, ms_h_initai },
     { "NetworkLogic::InitAIPlayer",                   0x330B2E8ULL, 0xD10203FFu, TF_DIAG | TF_ARM, 0 },
     { "PhotonNetwork::InstantiateSceneObject",        0x2EF58B8ULL, 0xD10303FFu, TF_DIAG | TF_ARM | TF_STR0, 0 },
@@ -171,10 +174,11 @@ static const cnr_trace_target_t TRACE_TARGETS[] = {
 // embROOM1: +2 functional, both TF_ROOM (LobbyRoomWindow::OnEnable, LobbyRoomCtrl::JoinRoomAndStart), +2 diagnostic
 // (GetAllSortedRoomList, LobbyCreateRoomCtrl::Enter): 12 + 43 = 55.
 // HnS W1: -1 functional (the SendHideNSeekModeAllocRoleRPC row became the Tier 3 hook H_ROLE): 11 + 43 = 54.
-#define CNR_TRACE_FUNC_EXPECTED 11
+// embNAV2: the NavMesh::AddNavMeshData row became functional (the nav swap): 12 + 42 = 54.
+#define CNR_TRACE_FUNC_EXPECTED 12
 #define CNR_TRACE_HNS_EXPECTED  1
 #define CNR_TRACE_ROOM_EXPECTED 2
-#define CNR_TRACE_DIAG_EXPECTED 43
+#define CNR_TRACE_DIAG_EXPECTED 42
 
 // The two Unity logger words (embMATCH3), applied by the gate thread like EARLY_WORD_PATCHES but only when cnr_diag is
 // present. Both are clear at rest (disk word = memory word, dg6/w.py), so they land at tick 0, well before
