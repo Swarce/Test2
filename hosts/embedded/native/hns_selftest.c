@@ -662,8 +662,12 @@ static void n3_found_lapse(void) {
     CHECK(hns_human_lapse(&h, HNS_HD_HIDDEN, 116.f) == HNS_LAPSE_NONE, "the lapse is reported once");
     // the let-go decision: never for an undisguised human, never for a hider, only for a seeker targeting the human
     CHECK(!hns_human_letgo(&h, HNS_HD_NONE, 115.f) && !hns_human_letgo(&h, -1, 115.f), "undisguised / not a hider: no let-go");
-    CHECK(hns_seeker_letgo(1, 0, 1) && !hns_seeker_letgo(1, 1, 1) && !hns_seeker_letgo(1, 0, 0) && !hns_seeker_letgo(0, 0, 1),
-          "a seeker targeting the human lets go; hiders / other targets / no decision: no");
+    CHECK(hns_seeker_letgo(1, 0, 1, 0) && !hns_seeker_letgo(1, 1, 1, 0) && !hns_seeker_letgo(1, 0, 0, 0) &&
+          !hns_seeker_letgo(0, 0, 1, 0), "a seeker targeting the human lets go; hiders / other targets / no decision: no");
+    // review N3-R2: a seeker the human hurt (knife / grenade: no tell) keeps the stock retaliation for HNS_HURT_KEEP_S
+    CHECK(!hns_seeker_letgo(1, 0, 1, hns_hurt_recent(110.f, 115.f)) && hns_hurt_recent(110.f, 110.f + HNS_HURT_KEEP_S - 0.1f) &&
+          !hns_hurt_recent(110.f, 110.f + HNS_HURT_KEEP_S) && !hns_hurt_recent(0.f, 115.f) && !hns_hurt_recent(120.f, 115.f) &&
+          hns_seeker_letgo(1, 0, 1, hns_hurt_recent(100.f, 115.f)), "hurt by the human: kept 10 s, then let go");
     // a tell while lost: no let-go during the tell (a seeker in view picks it again: a detection), found again
     CHECK(hns_human_sample(&h, p1, 116.f) && !hns_human_letgo(&h, HNS_HD_DISGUISED, 117.f), "a move: no let-go while the tell runs");
     CHECK(hns_human_acq(&h, HNS_HD_DISGUISED, 117.f) == HNS_HACQ_MOVED, "the move is a tell to pick");
@@ -674,6 +678,9 @@ static void n3_found_lapse(void) {
     CHECK(h.found_t0 == 117.f && h.why == HNS_HWHY_MOVED && hns_human_is_found(&h, 142.9f), "hits extend the window");
     CHECK(hns_human_lapse(&h, HNS_HD_DISGUISED, 143.f) == HNS_LAPSE_LOST, "no new tell or hit: lapse at 143 (after %.0f s)",
           143.f - h.found_t0);
+    // the lost line's times (review N3-R2 nit): 10 s after the last hit, the window ran 26 s in all
+    CHECK(fabsf(hns_lapse_since_last(&h, 143.f) - 10.f) < 1e-3f && fabsf(hns_found_span(&h) - 26.f) < 1e-3f,
+          "lost line: %.1f s after the last hit, found for %.1f s", hns_lapse_since_last(&h, 143.f), hns_found_span(&h));
     // a lapse while a tell is current or while undisguised waits (normal target / a seeker in view picks the tell)
     memset(&h, 0, sizeof h);
     hns_human_sample(&h, p0, 1.f);
@@ -683,11 +690,33 @@ static void n3_found_lapse(void) {
     CHECK(hns_human_lapse(&h, HNS_HD_NONE, 213.f) == HNS_LAPSE_WAIT && hns_human_lapse(&h, -1, 213.f) == HNS_LAPSE_WAIT,
           "ran out undisguised / not a hider: wait (unchanged)");
     CHECK(hns_human_lapse(&h, HNS_HD_DISGUISED, 212.f) == HNS_LAPSE_LOST, "the tell ended: lost");
+    // review N3-R1: found at 100, undisguised from 105 to 200 (the window runs out at 110 while undisguised), re-disguised
+    // at 200 without moving: closed while undisguised, so the re-disguise is a never-found player (no lapse, no let-go)
+    memset(&h, 0, sizeof h);
+    hns_human_sample(&h, p0, 1.f);
+    hns_human_found(&h, HNS_HWHY_CLOSE, 100.f);
+    CHECK(!hns_human_unfind(&h, HNS_HD_NONE, 105.f) && hns_human_is_found(&h, 105.f), "undisguised, window running: kept");
+    CHECK(!hns_human_unfind(&h, -1, 150.f) && h.found_until > 0.f, "not a hider (-1): left alone");
+    CHECK(hns_human_unfind(&h, HNS_HD_NONE, 150.f) && h.found_until == 0.f && !h.lost, "ran out while undisguised: closed");
+    CHECK(hns_human_lapse(&h, HNS_HD_DISGUISED, 200.f) == HNS_LAPSE_NONE && !hns_human_letgo(&h, HNS_HD_DISGUISED, 200.f),
+          "re-disguised later: no instant lapse, no let-go (as a never-found player)");
+    CHECK(hns_human_acq(&h, HNS_HD_DISGUISED, 200.f) == HNS_HACQ_NO, "re-disguised later: out of reach on sight (N2)");
+    // a quick re-disguise inside the window stays found and lapses normally
+    hns_human_found(&h, HNS_HWHY_CLOSE, 300.f);
+    CHECK(!hns_human_unfind(&h, HNS_HD_NONE, 305.f) && hns_human_lapse(&h, HNS_HD_DISGUISED, 310.f) == HNS_LAPSE_LOST,
+          "re-disguised inside the window: lapses at its end");
+    // review N3-R3: lost, then undisguised: the lost flag is cleared, a re-disguise does not let go at once
+    h.lost = 1;
+    CHECK(hns_human_letgo(&h, HNS_HD_DISGUISED, 311.f), "lost: let-go");
+    CHECK(hns_human_unfind(&h, HNS_HD_NONE, 312.f) && !h.lost && !hns_human_letgo(&h, HNS_HD_DISGUISED, 315.f),
+          "lost, then undisguised: cleared, no let-go on the re-disguise");
+    CHECK(!hns_human_unfind(&h, HNS_HD_DISGUISED, 316.f) && !hns_human_unfind(&h, HNS_HD_HIDDEN, 316.f), "disguised: never closes");
     memset(&h, 0, sizeof h);
     CHECK(hns_human_lapse(&h, HNS_HD_HIDDEN, 50.f) == HNS_LAPSE_NONE && !hns_human_letgo(&h, HNS_HD_HIDDEN, 50.f),
           "never found: nothing lapses, nobody lets go (N2's rule keeps it out of reach)");
     printf("ok   N3 found lapse: sight does not extend found (%d picks, lost after %.0f s in view); tell / close / hit do; "
-           "let-go for seekers only, disguised only\n", picks, HNS_HFOUND_S);
+           "let-go for seekers only, disguised only, not a seeker the human hurt; undisguised closes a run-out window\n", picks,
+           HNS_HFOUND_S);
 }
 
 int main(void) {

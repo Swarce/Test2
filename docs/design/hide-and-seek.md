@@ -517,7 +517,7 @@ acquisition while found" and "a seeker already in AttackState keeps its target".
 
 ### What the device showed (embNAV2, log 11_12-03-50)
 
-The human hider was first picked fairly: two `hns: human detection seeker=9 reason=moved d=24.2 / 22.8` lines, T4b hits
+The human hider was first picked fairly: two human detection lines, `seeker=11 reason=moved d=24.2` and `seeker=9 reason=moved d=22.8`, T4b hits
 after them. But the 10 s found window never lapsed: `hns_chk` (the `else if (hacq == HNS_HACQ_FOUND) hns_human_found(...)`
 branch) and `hns_t3_took` refreshed it on every in-view pick while found, and a seeker that keeps the still block in its
 cone picks it about every frame (AttackState -> `CheckObstacleWithTarget` -> WarnningState -> CheckEnemy -> `hns_chk` ->
@@ -535,10 +535,25 @@ about 100 s after the detection, and the last hits still read `found (moved)` wi
   the window has run out and the human is disguised or hidden with no current tell it is lost again (`LOST`, once per
   window, one log line). With a current tell, undisguised, or not a hider it waits (`WAIT`): a seeker in view picks the
   tell again, an undisguised human is a normal target. Found again (a detection, a tell pick, a hit) clears `lost`.
+- **Undisguised closes a run-out window (review N3-R1 / N3-R3):** `hns_human_unfind`, before the lapse in the same tick.
+  When the window has run out, or the player is lost, while the player is sampled undisguised (a hider without a
+  disguise), the window and `lost` are cleared: a later disguise then starts like a never-found player (N2's rule: out
+  of reach on sight, an attacker keeps its target until a tell or a T4b hit starts a new window), never as an instant
+  lapse with a let-go and a misleading duration. A window still running is kept, so a quick re-disguise stays found and
+  lapses at its end. "Not a hider" (level -1) leaves it alone. Counted `windows closed undisguised`.
 - **The let-go:** `hns_human_letgo` (lost, disguised or hidden, not found, no tell) and per bot `hns_seeker_letgo` (a
   seeker, never a hider, whose `AILogic.mTarget` is the human). While it holds, every such seeker lets go
   (`hns_let_go`), at the lapse tick and later (a target set by any path outside the N2 gates); a seeker whose let-go was
   refused tries again 1 s later. Undisguised human, bot hiders and team modes: unchanged.
+- **A seeker the player hurt keeps its retaliation (review N3-R2):** stock `AILogic::OnDamaged` makes the attacker the
+  target of a hurt bot whose `mTarget` is null (0x3230D24 `Random.Range(0,10)`, `<= 7`, 0x3230D50 `op_Equality(mTarget
+  [+0x48], null)`, 0x3230D60 `SetTarget(attacker)`; no state change), and a knife swing or grenade of the player is no
+  tell (`hns_note_shot`). Without an exception the let-go would clear that retaliation on the next tick. `hns_pre_dmg`
+  (H_DMG, before stock) records the time when the attacker is the player (`DamageEventArgs.Id` +0x04, the playerId key of
+  `NetworkCharacter.Get` 0x32B22FC / the static `networkCharacters` dictionary; the human's `playerId` +0xCC) and the hurt
+  bot is a seeker in the seek phase; `hns_seeker_letgo` then skips that seeker for `HNS_HURT_KEEP_S` (10 s). If its attack
+  lands, the T4b hit finds the player again (normal combat); otherwise it lets go after the 10 s. Counted `held by a
+  seeker it hurt` (once per seeker per lapse). Whether hiders can knife or throw grenades in mode 7 is not known.
 
 ### How a seeker lets go (checked with dg6)
 
@@ -566,12 +581,16 @@ about 100 s after the detection, and the last hits still read `found (moved)` wi
 
 ### Counting and logging (functional, outside cnr_diag)
 
-- One line per lapse (first 16 per match): `hns: human hider lost: found lapsed after X.X s without a new tell or hit
-  (seekers that let go: N)`, with `; kept it, no safe switch: K)` appended when some seeker could not let go. X counts
-  from the start of the window (the first detection / tell / hit after the last lapse).
+- One line per lapse (first 16 per match): `hns: human hider lost: found lapsed Y.Y s after the last detection, tell or
+  hit (found for X.X s; seekers that let go: N)`, with `; kept it, no safe switch: K)` appended when some seeker could
+  not let go. Y is the time since the window's last extension (10.0 s, more when a current tell made the lapse wait); X is
+  the window's whole length, from its start (the first detection / tell / hit after the last lapse) to its end (review
+  N3-R2 nit: the old text gave only X and read as the time without a tell).
 - The N2 round-end line now reads `hns: N2 round end: human acquisitions undisguised=.. found picks=.. (extended on a
   tell ..) moved=.. shot=.. (by Tier 3 re-pick .., hearing ..); undisguised hits=..; other damage to the human hider=..;
-  N3 found lapses=.. let-gos=.. (kept ..)`. `found picks` counts FOUND acquisitions (not refreshes).
+  N3 found lapses=.. let-gos=.. (kept K, held by a seeker it hurt H; windows closed undisguised U)`. `found picks`
+  counts FOUND acquisitions (not refreshes). `kept` and `held` count seekers once per lapse, not retries (review N3-R3
+  nit).
 
 ### Tests (N3)
 
@@ -580,20 +599,25 @@ FOUND pick on sight alone, NORMAL, other damage); a close detection followed by 
 10 s after the detection (about 600 picks, the device's case); lost: no in-view acquisition, the let-go for disguised /
 hidden, reported once; never for an undisguised human or a hider, only for a seeker targeting the human; a tell while
 lost blocks the let-go and its pick finds the human again; hits extend the window; a lapse with a current tell or while
-undisguised waits; a never-found human never lapses. `HideAndSeekLoaderTests.N3_...`: the old refresh branches are gone,
+undisguised waits; a never-found human never lapses; the lost line's two times (10 s after the last hit, found for 26 s);
+review fixes: found, undisguised past the window, re-disguised later = no lapse, no let-go, out of reach on sight (as a
+never-found player); a quick re-disguise inside the window lapses at its end; lost then undisguised clears `lost`; a
+seeker hurt by the player within 10 s does not let go, after 10 s it does. `HideAndSeekLoaderTests.N3_...`: the old refresh branches are gone,
 the helpers, the controller call, the let-go order (state read back before `SetTarget(null)`), the slot / delay
-constants, the log texts and counters, no `g_diag`; the CNR_XAPK words test checks the five dead-target-branch words
+constants, the log texts and counters, the review fixes (`hns_human_unfind` call, the attacker id check, the hurt
+exception, kept counted per seeker), no `g_diag`; the CNR_XAPK words test checks the five dead-target-branch words
 (0x4140F34, 0x4140F3C, 0x4140F48, 0x4140F54, 0x4140F74) on the player's copy. No new hook or patched word.
 
 ### What the next device log should show (N3; expected, to be confirmed on a device)
 
 1. A hidden / still disguised player that was found (`human detection ... reason=..`): about 10 s after the last
-   detection, tell or T4b hit, `hns: human hider lost: found lapsed after X.X s without a new tell or hit (seekers that
-   let go: N)` with N >= 1 when a seeker was on them, and no further `T4b: ... found (...)` hit lines until a new
+   detection, tell or T4b hit, `hns: human hider lost: found lapsed 10.0 s after the last detection, tell or hit (found
+   for X.X s; seekers that let go: N)` with N >= 1 when a seeker was on them, and no further `T4b: ... found (...)` hit lines until a new
    `human detection` line (or a new move / shot) appears.
 2. Hits that keep coming while a seeker shoots the block still read `found (...)`; once they stop for 10 s the lost line
    follows.
-3. Round end: `found picks=` far below N2's 5200 for a comparable round, `N3 found lapses=L let-gos=G (kept 0)` with
+3. Round end: `found picks=` far below N2's 5200 for a comparable round, `N3 found lapses=L let-gos=G (kept 0, held by
+   a seeker it hurt H; windows closed undisguised U)` with
    L >= 1 in a round where the player was found and then sat still; `kept` > 0 or the `SearchState klass slot did not
    resolve` warning would mean the let-go was refused (a result to analyse).
 4. No crash or stuck seeker after a let-go: the seeker resumes its sweep (`sweep points=` keeps growing).

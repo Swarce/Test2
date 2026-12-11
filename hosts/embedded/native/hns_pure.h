@@ -270,6 +270,8 @@ typedef struct {
     float pause_until;               // seeker: looks around at a reached sweep point until then
     float next_look;                 // seeker: next acquisition check while the stock machine has it in PatrolState
     float letgo_next;                // seeker: N3 let-go retry after a refused switch (Time.time)
+    float human_hurt_t;              // seeker: N3 review, when the human hider last damaged it (any weapon; 0 = never)
+    uint8_t letgo_refused;           // seeker: N3 review, counted in the current lapse: 1 = let-go refused, 2 = held (hurt)
     uint64_t vis[4];                 // seeker: visited sweep points (bit i = point i, HNS_PTS_MAX = 256)
     float bad_goal[3]; uint8_t has_bad;   // hider: the last spot it got stuck walking to (avoided like another hider's spot)
     uint8_t hide_fails;              // hider: refused hides at the reached spot (HNS_SPOT_HIDE_FAILS drops the spot)
@@ -904,8 +906,29 @@ static inline int hns_human_lapse(const hns_human_t *h, int lvl, float now) {
 static inline int hns_human_letgo(const hns_human_t *h, int lvl, float now) {
     return h->lost && lvl >= HNS_HD_DISGUISED && !hns_human_is_found(h, now) && hns_human_tell(h, now) == HNS_HWHY_NONE;
 }
-// Per bot: a seeker (never a hider) that targets the human lets go when the decision says so.
-static inline int hns_seeker_letgo(int letgo, int is_hider, int targets_human) { return letgo && !is_hider && targets_human; }
+// Review N3-R2: stock OnDamaged (0x3230D24..0x3230D60) makes the attacker the target of a hurt bot whose mTarget is null
+// (Random(0,10) <= 7), and a knife or grenade of the human is no tell (hns_note_shot). A seeker the human hurt (any weapon)
+// keeps that retaliation this long instead of letting go; if its attack lands, the T4b hit finds the human again.
+#define HNS_HURT_KEEP_S   HNS_HFOUND_S
+static inline int hns_hurt_recent(float hurt_t, float now) { return hurt_t > 0.f && now >= hurt_t && now - hurt_t < HNS_HURT_KEEP_S; }
+// Per bot: a seeker (never a hider) that targets the human lets go when the decision says so, unless the human hurt it
+// within HNS_HURT_KEEP_S (hurt = hns_hurt_recent).
+static inline int hns_seeker_letgo(int letgo, int is_hider, int targets_human, int hurt) {
+    return letgo && !is_hider && targets_human && !hurt;
+}
+// Review N3-R1 / N3-R3: a window that ran out, or a lapse, while the human hider is undisguised is closed (1 = closed now):
+// a later disguise then starts like a never-found player (N2's rule: an attacker keeps its target until a T4b hit or a
+// tell starts a new window), never as an instant lapse or let-go. A window still running is kept (a quick re-disguise
+// stays found). Only an undisguised hider closes it (lvl -1, not a hider, is left alone).
+static inline int hns_human_unfind(hns_human_t *h, int lvl, float now) {
+    if (lvl != HNS_HD_NONE || !(h->lost || (h->found_until > 0.f && now >= h->found_until))) return 0;
+    h->found_until = 0.f; h->found_t0 = 0.f; h->lost = 0;
+    return 1;
+}
+// The lost line's two times (review N3-R2 nit): since the last detection, tell pick or hit (the window's last extension;
+// HNS_HFOUND_S or more when a tell made it wait), and how long the window ran in all (its start to its end).
+static inline float hns_lapse_since_last(const hns_human_t *h, float now) { return now - (h->found_until - HNS_HFOUND_S); }
+static inline float hns_found_span(const hns_human_t *h) { return h->found_until - h->found_t0; }
 
 // ---- switches -------------------------------------------------------------------------------------------------------
 // files/cnr_no_hns turns W1 off together with W0 (the "hns" group is not installed; at run time its hooks forward to stock

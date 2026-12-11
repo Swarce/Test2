@@ -283,7 +283,12 @@ public sealed partial class HideAndSeekLoaderTests
         Assert.Matches(new Regex(@"if\s*\(\s*T3_RD\(\s*void \*\s*,\s*ai\s*,\s*AI_STATE\s*\)\s*!=\s*ns\s*\)\s*return 0;[^\n]*\n\s*\}\s*\n\s*T3C\(\s*t3_fn_settgt\s*,\s*T3_RVA_SETTARGET\s*\)\(\s*ai\s*,\s*0\s*,\s*0\s*\);"), b);
         Assert.Matches(new Regex(@"hns_seeker_letgo\(\s*letgo\s*,\s*hns_is_hider\(\s*s\s*\)\s*,"), b);
         // the logs: one line per lapse (capped), the round-end counters, FOUND labelled as picks
-        Assert.Contains("hns: human hider lost: found lapsed after %.1f s without a new tell or hit (seekers that let go: %d", b, StringComparison.Ordinal);
+        Assert.Contains("hns: human hider lost: found lapsed %.1f s after the last detection, tell or hit (found for %.1f s; seekers that ", b, StringComparison.Ordinal);
+        // review fixes: a run-out window closes while undisguised; a seeker the human hurt keeps its retaliation; kept counts seekers
+        Assert.Matches(new Regex(@"if\s*\(\s*hns_human_unfind\(\s*&g_hns_hm\s*,\s*lvl\s*,\s*g_hns_now\s*\)\s*\)"), b);
+        Assert.Matches(new Regex(@"T3_RD\(\s*int32_t\s*,\s*a\s*,\s*DEA_ID\s*\)\s*==\s*T3_RD\(\s*int32_t\s*,\s*hu\s*,\s*NC_PID\s*\)"), b);
+        Assert.Matches(new Regex(@"return\s+letgo\s*&&\s*!is_hider\s*&&\s*targets_human\s*&&\s*!hurt;"), p);
+        Assert.Matches(new Regex(@"if\s*\(\s*!\(s->letgo_refused\s*&\s*1\)\s*\)\s*\{\s*s->letgo_refused\s*\|=\s*1;\s*g_hns_st_letgo_kept\+\+;"), b);
         Assert.Matches(new Regex(@"#define\s+HNS_LOST_LINES\s+16"), p);
         Assert.Contains("found picks=%u (extended on a tell %u)", b, StringComparison.Ordinal);
         Assert.Contains("N3 found lapses=%u let-gos=%u", b, StringComparison.Ordinal);

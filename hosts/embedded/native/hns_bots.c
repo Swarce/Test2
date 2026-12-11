@@ -118,6 +118,8 @@ static uint32_t g_hns_st_hacq_t3[2];     // human acquisitions through Tier 3's 
 static int g_hns_lines_hdet, g_hns_lines_t4b;
 // N3: found picks that extended the window on a tell, lapses (lost again), seekers that let go / kept it, log line cap
 static uint32_t g_hns_st_found_tell, g_hns_st_lapse, g_hns_st_letgo, g_hns_st_letgo_kept;
+// N3 review: lost windows closed by an undisguised sample, let-gos held back for a seeker the human had just hurt
+static uint32_t g_hns_st_unfind, g_hns_st_hurt_keep;
 static int g_hns_lines_lost, g_hns_once_nosearch;
 static int32_t g_hns_hraw_st = INT32_MIN, g_hns_hraw_bid = INT32_MIN;   // the human hider's raw state / block id last logged
 static int g_hns_lines_hstate;
@@ -340,6 +342,13 @@ static void hns_pre_dmg(void *ai, const uint8_t *a) {
     if (hns_is_hider(b) && g_hns_ctl_phase == 3 && dmg > 0 && hp - dmg > 0 && !b->flee_req) {   // W2: run (next tick)
         b->flee_req = 1; b->flee_why = HNS_FLEE_DAMAGED;
     }
+    // N3 review (N3-R2): the human hider hurt this seeker (any weapon; DEA_ID is the attacker's playerId, the key of
+    // NetworkCharacter.Get 0x32B22FC; NC_PID 0xCC): stock may make the human its target (0x3230D24..0x3230D60), and the
+    // let-go leaves that retaliation alone for HNS_HURT_KEEP_S (hns_hurt_recent)
+    if (!hns_is_hider(b) && g_hns_ctl_phase == 3 && dmg > 0 && hp > 0) {
+        uintptr_t hu = hns_human_nc();
+        if (hu && T3_RD(int32_t, a, DEA_ID) == T3_RD(int32_t, hu, NC_PID)) b->human_hurt_t = g_hns_now > 0.f ? g_hns_now : 1e-3f;
+    }
 }
 // H_CHK: -1 = not a tracked mode-7 bot (stock), else the answer (0/1). Seekers in the seek phase acquire the nearest hider
 // that is not hidden, in view and in line of sight (SetTarget + true: the caller switches to AttackState).
@@ -408,10 +417,10 @@ static void hns_log_stats(const char *when) {
          g_hns_st_hdet_why[HNS_HWHY_MOVED], g_hns_st_hdet_why[HNS_HWHY_SHOT], g_hns_st_t4b_hit, g_hns_st_t4b_none);
     LOGI("hns: N2 %s: human acquisitions undisguised=%u found picks=%u (extended on a tell %u) moved=%u shot=%u (by Tier 3 "
          "re-pick %u, hearing %u); undisguised hits=%u; other damage to the human hider=%u; N3 found lapses=%u let-gos=%u "
-         "(kept %u)", when,
+         "(kept %u, held by a seeker it hurt %u; windows closed undisguised %u)", when,
          g_hns_st_hacq[HNS_HACQ_NORMAL], g_hns_st_hacq[HNS_HACQ_FOUND], g_hns_st_found_tell, g_hns_st_hacq[HNS_HACQ_MOVED],
          g_hns_st_hacq[HNS_HACQ_SHOT], g_hns_st_hacq_t3[0], g_hns_st_hacq_t3[1], g_hns_st_hit_undis, g_hns_st_hdmg_other,
-         g_hns_st_lapse, g_hns_st_letgo, g_hns_st_letgo_kept);
+         g_hns_st_lapse, g_hns_st_letgo, g_hns_st_letgo_kept, g_hns_st_hurt_keep, g_hns_st_unfind);
 }
 static void hns_cleanup(const char *why) {
     int32_t cells[HNS_MAX_BOTS][3];
@@ -957,29 +966,45 @@ static int hns_let_go(hns_bot_t *s, void *ai) {
 }
 // N3, every controller tick in the seek phase: the found window's end (hns_human_lapse) and the let-go (hns_human_letgo).
 // The disguise level is the watcher's 0.1 s sample (hns_human_tick ran just before). While the human is lost, any bot
-// seeker still holding it as its target lets go (the lapse tick, and later a target set by a path outside the N2 gates).
+// seeker still holding it as its target lets go (the lapse tick, and later a target set by a path outside the N2 gates),
+// except a seeker the human hurt within HNS_HURT_KEEP_S (review N3-R2: stock retaliation). A window that ran out, or a
+// lapse, while the human is undisguised is closed first (review N3-R1 / N3-R3: a re-disguise is never an instant lapse).
 static void hns_human_lost_tick(void) {
     uintptr_t hu = hns_human_nc();
     if (!hu) return;
     int lvl = g_hns_hhp_lvl;
+    if (hns_human_unfind(&g_hns_hm, lvl, g_hns_now)) g_hns_st_unfind++;   // review N3-R1 / N3-R3: undisguised closes it
     int lapse = hns_human_lapse(&g_hns_hm, lvl, g_hns_now);
-    if (lapse == HNS_LAPSE_LOST) { g_hns_hm.lost = 1; g_hns_st_lapse++; }
+    if (lapse == HNS_LAPSE_LOST) {
+        g_hns_hm.lost = 1; g_hns_st_lapse++;
+        for (int i = 0; i < HNS_MAX_BOTS; i++) g_hns_tab.b[i].letgo_refused = 0;   // kept / held count seekers per lapse
+    }
     int letgo = hns_human_letgo(&g_hns_hm, lvl, g_hns_now), n = 0, kept = 0;
     for (int i = 0; letgo && i < HNS_MAX_BOTS; i++) {
         hns_bot_t *s = &g_hns_tab.b[i];
         if (!s->used || !hns_nc_ok(s) || T3_RD(uint8_t, s->nc, NC_STATUS) == 3 || g_hns_now < s->letgo_next) continue;
         void *ai = hns_ai_of(s);
-        if (!ai || !hns_seeker_letgo(letgo, hns_is_hider(s), T3_RD(uintptr_t, ai, AI_TARGET) == hu)) continue;
+        if (!ai) continue;
+        int tgt = T3_RD(uintptr_t, ai, AI_TARGET) == hu, hurt = hns_hurt_recent(s->human_hurt_t, g_hns_now);
+        if (!hns_seeker_letgo(letgo, hns_is_hider(s), tgt, hurt)) {
+            if (tgt && hurt && !hns_is_hider(s) && !(s->letgo_refused & 2)) { s->letgo_refused |= 2; g_hns_st_hurt_keep++; }
+            continue;
+        }
         if (hns_let_go(s, ai)) { n++; g_hns_st_letgo++; }
-        else { kept++; g_hns_st_letgo_kept++; s->letgo_next = g_hns_now + HNS_LETGO_RETRY_S; }
+        else {
+            kept++;
+            if (!(s->letgo_refused & 1)) { s->letgo_refused |= 1; g_hns_st_letgo_kept++; }
+            s->letgo_next = g_hns_now + HNS_LETGO_RETRY_S;
+        }
     }
     if (lapse != HNS_LAPSE_LOST || ++g_hns_lines_lost > HNS_LOST_LINES) return;
+    float since = hns_lapse_since_last(&g_hns_hm, g_hns_now), span = hns_found_span(&g_hns_hm);
     if (kept)
-        LOGI("hns: human hider lost: found lapsed after %.1f s without a new tell or hit (seekers that let go: %d; kept it, "
-             "no safe switch: %d)", g_hns_now - g_hns_hm.found_t0, n, kept);
+        LOGI("hns: human hider lost: found lapsed %.1f s after the last detection, tell or hit (found for %.1f s; seekers that "
+             "let go: %d; kept it, no safe switch: %d)", since, span, n, kept);
     else
-        LOGI("hns: human hider lost: found lapsed after %.1f s without a new tell or hit (seekers that let go: %d)",
-             g_hns_now - g_hns_hm.found_t0, n);
+        LOGI("hns: human hider lost: found lapsed %.1f s after the last detection, tell or hit (found for %.1f s; seekers that "
+             "let go: %d)", since, span, n);
 }
 // A gunshot of the local human (H_SHOT, before Tier 3's hearing): the "fired" tell. Knife swings and grenade throws are not
 // gunshots (the same return addresses Tier 3 skips); bot weapons (WeaponShoot.isAIPlayer) are ignored.
@@ -1214,4 +1239,5 @@ static void hns_w1_reset(void) {
     g_hns_st_hit_undis = 0; memset(g_hns_st_hacq_t3, 0, sizeof g_hns_st_hacq_t3);
     g_hns_hraw_st = g_hns_hraw_bid = INT32_MIN; g_hns_lines_hstate = 0;
     g_hns_st_found_tell = g_hns_st_lapse = g_hns_st_letgo = g_hns_st_letgo_kept = 0; g_hns_lines_lost = 0;
+    g_hns_st_unfind = g_hns_st_hurt_keep = 0;
 }
