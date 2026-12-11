@@ -2252,3 +2252,9 @@ variables 1100 pass and 1 is skipped, without them 1075 pass and 26 are skipped.
 `_state` / `_transport`. libcnrsrv.so (build-srv13.sh; generators OK: 615 weapon grades, baked tables, 464 armors, 129
 endpoints) sha256 `a6eb23963a46218fe5f2293396b7cc148fa781a68e2dbb6d79ec9a96e1e30ab0`; exports `cnr_start`, `cnr_stop`,
 `cnr_set_native_transport`, `cnr_game_state` (unchanged). Not delivered yet; expected; to be confirmed on a device.
+
+<a id="embroom1-delivered"></a>**embROOM1 delivered (2026-12-11)** — config split `cnr-b01embROOM1-config.arm64_v8a.apk` = the embPOL1
+split with libcnrsrv.so a6eb2396… and libcnrboot.so 72b967dd… replaced (both checked inside the signed APK); the base
+stays `cnr-b01embONL1b-base.apk` (its nav_ready.txt already lists maps 1-64, map 32 included). Signed v1/v2/v3 with the
+project key (cert bfa12fc0…4928). Content and device checklist: [embROOM1 build content](#embroom1-build),
+[checklist](#embroom1-checklist). Expected; to be confirmed on a device.
