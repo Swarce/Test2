@@ -2258,3 +2258,25 @@ split with libcnrsrv.so a6eb2396… and libcnrboot.so 72b967dd… replaced (both
 stays `cnr-b01embONL1b-base.apk` (its nav_ready.txt already lists maps 1-64, map 32 included). Signed v1/v2/v3 with the
 project key (cert bfa12fc0…4928). Content and device checklist: [embROOM1 build content](#embroom1-build),
 [checklist](#embroom1-checklist). Expected; to be confirmed on a device.
+
+<a id="embroom1-device"></a>**embROOM1 device result (2026-12-11, log 11_12-00-59)** — Galaxy S22, diagnostics off (player default).
+- Start: `switches:` and `diag: quiet log ... 11 of 54 entry-trace hooks` as expected; all Tier 3 groups installed, `hns`
+  with 7 hooks / 22 sentinels; no refused hooks; no managed exception, no crash.
+- Room list: `browser: rows=14 session=0 ... via=CreateRoom_Test` (the HnS row on 32); after the HnS match `rows=1
+  session=32 ... [7@32r]` (recent row) and a Join from it (`browser: join row=1 mode=7 map=32 (recent)`). Create from the
+  create-room window: `create-room Match mode=4 ... pending map 17` (Peace), correctly bot-less after the HnS session.
+- Hide and seek on 32: `mapsel: mode=7 pool=hns{32} pick=32`, nav loaded, countdown 20 s, stock draw 3 seekers / 9 hiders
+  (the human a hider), 12 role rpcs, 64 disguise blocks; seekers placed at seeker births and frozen; 10 hider spots, 8
+  bots hid as blocks; seek phase 203 s; seekers won (no hider left). **T4 answered: shooting a bot's disguise damages
+  it** (`T4a disguise hit ... forwarded to AILogic.OnDamaged`, 35 hits; bots fled when found or damaged and died after
+  enough hits). Bot seekers made no detection of the human (`human detections=0`, `T4b hit=0`); the human ended as a
+  seeker. The app was sent to the background four times during the round (the hide phase spans 189 s of wall clock for
+  67 s of game time).
+- Second HnS Join (recent row): the battle loaded on 32 and the room list was back 6 s later, before the countdown;
+  cause not in the log (the player leaving, or the match ending) — to be asked.
+- The accepted caveat showed four times: Peace (create-room), FFA, Team and Stronghold after the HnS session ran
+  bot-less on 33 (`botless=hns-session`). This is the main thing to remove next (unloading the old nav mesh).
+- Live workshop: two held sessions ended by the official server with EOF after 154 s and 79 s (earlier runs held 602 s
+  and 825 s); the token stayed good 13-18 s after the EOF, then 401 EXPIRED; the settle window answered local-only for
+  about 30 s each time, then a re-login worked (61 s and 70 s after the EOF). Three guest logins this run, 9 of 16 in 24 h.
+  The third session closed by the idle rule 120 s after the player left the workshop.
