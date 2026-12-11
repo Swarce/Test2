@@ -104,6 +104,36 @@ public sealed class SendGateTableTests
         Assert.True(f.Gate.Allows(v["A6"], out var why), why);
     }
 
+    /// <summary>A8 answer {2 rep ShareFileVersionInfoData{1 version}}.</summary>
+    private static byte[] VersionAnswer(params uint[] versions)
+    {
+        var w = new ProtoWriter();
+        w.OptBool(1, true);
+        foreach (var v in versions) { var d = new ProtoWriter(); d.OptVarint(1, v); w.LenField(2, d.ToArray()); }
+        return SyntheticUgc.ApiResponse(1, Endpoints.ResponseTypeUrl(ApiMethod.GetShareFileVersionInfo), w.ToArray());
+    }
+
+    [Fact]
+    public void A8_cursor_is_a_version_bound_first_page_FFFFFFFF_then_only_versions_from_answers()
+    {
+        // polish tier 1, A4: ShowDetailPanel opens the panel with {isIncreasing false, cursorId 0xFFFFFFFF, count 10}
+        var f = new GateFixture().Seeded();
+        var fe = f.Targets.Frontend;
+        var first = OfficialRequests.GetShareFileVersionInfo(fe, 1001, false, 0xFFFFFFFF, 10);
+        Assert.True(f.Gate.Allows(first, out var why), why);
+        // not for an unseen share, and 0xFFFFFFFF is not a first page when increasing
+        Assert.False(f.Gate.Allows(OfficialRequests.GetShareFileVersionInfo(fe, 1004, false, 0xFFFFFFFF, 10), out _));
+        Assert.False(f.Gate.Allows(OfficialRequests.GetShareFileVersionInfo(fe, 1001, true, 0xFFFFFFFF, 10), out _));
+        // an unseen version is refused until an answer lists it
+        Assert.False(f.Gate.Allows(OfficialRequests.GetShareFileVersionInfo(fe, 1001, false, 3, 3), out _));
+        f.Feed(OfficialRequests.GetShareFileVersionInfo(fe, 1001, false, 0xFFFFFFFF, 3), VersionAnswer(5, 4, 3));
+        Assert.True(f.Gate.Allows(OfficialRequests.GetShareFileVersionInfo(fe, 1001, false, 3, 3), out why), why);
+        Assert.True(f.Gate.Allows(OfficialRequests.GetShareFileVersionInfo(fe, 1001, true, 4, 3), out why), why);
+        Assert.False(f.Gate.Allows(OfficialRequests.GetShareFileVersionInfo(fe, 1001, false, 2, 3), out _));
+        // the versions belong to their share only
+        Assert.False(f.Gate.Allows(OfficialRequests.GetShareFileVersionInfo(fe, 1002, false, 3, 3), out _));
+    }
+
     [Fact]
     public void Every_ugc_method_is_refused_unless_on_the_allow_list()
     {

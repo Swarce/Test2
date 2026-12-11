@@ -44,8 +44,9 @@ public sealed class UgcGetRouter(AccountStore store, UgcStore blobs, IOfficialGa
             try { body = gallery == null ? null : await gallery.BlobAsync(blob, CancellationToken.None).ConfigureAwait(false); }
             catch (Exception e) { Log.Warn("http", $"GET {req.Path}: live workshop failed ({e.GetType().Name}) -> 404"); }
             Stats.Inc(body != null ? "ugc.live.get" : "ugc.live.get404");
-            Log.Info("http", $"GET {req.Path} -> {(body != null ? $"200 {body.Length} B" : "404")} (official {blob.Family})");
-            return body != null ? HttpResponse.Bytes(body) : HttpResponse.NotFound();
+            var resp = body != null ? HttpResponse.Bytes(body) : HttpResponse.NotFound();
+            resp.LogNote = $"official {blob.Family}";          // one line per GET: the server's [req] line carries it
+            return resp;
         }
         return TryHandle(req);
     }
@@ -85,8 +86,11 @@ public sealed class UgcGetRouter(AccountStore store, UgcStore blobs, IOfficialGa
             if (s[1] is "User" or "Share" or "Shadow") gallery?.NoteUse();     // workshop files (embLIVE2 F2); not homeland storage
             var (body, what) = r.Value;
             Stats.Inc(body != null ? "ugc.get" : "ugc.get404");
-            Log.Info("http", $"GET {req.Path} -> {(body != null ? $"200 {body.Length} B" : "404")} ({what})");
-            return body != null ? HttpResponse.Bytes(body) : HttpResponse.NotFound();
+            var resp = body != null ? HttpResponse.Bytes(body) : HttpResponse.NotFound();
+            resp.LogNote = what;                               // one line per GET: the server's [req] line carries it
+            // a player or bot icon without custom bytes is the normal case (the rank screen asks three times): Debug
+            resp.Quiet = body == null && s[1] == "Show" && s.Length == 4 && UgcRules.TypeOf(s[2]) == UgcRules.UserIcon;
+            return resp;
         }
         catch (Exception e)
         {

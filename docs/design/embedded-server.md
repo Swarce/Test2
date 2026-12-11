@@ -149,9 +149,10 @@ privately.
 
 The loader is source-controlled: `boot.c` (our own C, no game files) with the fragments it `#include`s
 (`mapsel.c` map selection, `ai_hooks.c` bot behaviour), `https_bridge.c` (the HTTPS bridge below), the pure headers
-(`stub.h` stub/branch encoding and the shared hook-slot slab, `ai_pure.h`, `mapsel_pure.h`, `mapsel_apk.h`,
-`https_pure.h`) and their host tests. `build-boot.sh` always runs the host tests (`boot_selftest`, `ai_selftest`,
-`mapsel_selftest`, `mapsel_hosttest`, `https_selftest`; with `CNR_NDK` also `https_jni_hosttest`) and then builds
+(`stub.h` stub/branch encoding and the shared hook-slot slab, `trace_targets.h` the entry-trace table and the
+diagnostics switch, `ai_pure.h`, `mapsel_pure.h`, `mapsel_apk.h`, `https_pure.h`) and their host tests.
+`build-boot.sh` always runs the host tests (`boot_selftest`, `diag_selftest`, `ai_selftest`, `mapsel_selftest`,
+`mapsel_hosttest`, `https_selftest`; with `CNR_NDK` also `https_jni_hosttest`) and then builds
 `libcnrboot.so`; `scripts/build.sh build` runs the same host tests except the JNI one, so none of the rules can
 silently drift.
 
@@ -162,13 +163,25 @@ handler) and spawns three threads:
    `cnr_start(...)` (device-confirmed in "Device run 1").
 2. **gate** — polls every 10 ms from the moment `libil2cpp.so` is mapped and applies each patch as soon as its target
    word reads back decoded: the sign-in gate branch, the early return-stubs (self-quit, anti-cheat, ff_late
-   availability, ads and analytics), the early word patches (watchdog defang, offline bot match, Photon fixes, Unity
-   logger), the spawn and warehouse trampolines, the AI hooks and the entry-trace hooks with the map-selection
-   handlers. Every hook stub and trampoline is a slot of a few shared RWX pages near `libil2cpp.so`.
+   availability, ads and analytics), the early word patches (watchdog defang, offline bot match, Photon fixes), the
+   spawn and warehouse-tips trampolines, the AI hooks and the functional entry-trace hooks with the map-selection
+   and scene-change handlers. Every hook stub and trampoline is a slot of a few shared RWX pages near `libil2cpp.so`.
+   **Diagnostics switch (polish tier 1):** the constructor reads `files/cnr_diag` once. Absent (the default for
+   players): only the 8 functional entry-trace hooks go in, each logs one line at install and nothing per hit, and the
+   Unity logger stays off after boot. Present: also the 41 diagnostic entry traces, their per-hit lines and the two
+   logger words (`Logger::set_logEnabled` 0x6CC9708, `set_filterLogType` 0x6CC971C) that keep `LogError` lines and
+   managed exception stacks in the log. Each `TRACE_TARGETS` row is tagged `TF_FUNC` or `TF_DIAG`; `diag_selftest`
+   checks the tags against the handlers and the counts the build expects (kept next to the table). The player has no
+   adb, so the status page (`/cnr/status`, "Switch diagnostics on/off") writes or deletes the marker
+   (`server/Services/LoaderSwitches.cs`); it counts from the next start of the game.
 3. **patch** — about 8 s after `libil2cpp.so` is mapped: the **store** patches. The store-visibility methods get a
    two-instruction stub (`movz w0,#v ; ret`: `IsHideWeaponInStore` → false, the `ActivityConfigManager`
    `IsWeaponShow/IsItemShow…InStore` gates → true), the list builders and buy buttons get expect-checked word patches,
-   the skin confirm gets its body, and the warehouse listener hook goes in.
+   and the skin confirm gets its body. The embINV warehouse listener pair (forcehook on `WarehouseWindow::OnEnable`
+   0x4550978 + whunlisten on `OnDisable` 0x45510C0) is off since polish tier 1: the stock lifecycle registers the 26
+   listeners itself, and the pair made every handler run twice (device logs embLIVE1/2: `mDetailToggle` pairs ~36 ms
+   apart). The dev marker `files/cnr_wh_forcehook` brings both back together (the forcehook only if its whunlisten is
+   in place); whguard (0x4550EF4) and the null-check words stay.
 
 Every write keeps the page executable the whole time: `mprotect(page, RWX)` → write → `__clear_cache`; it does
 **not** drop and restore `EXEC` (see the emb7 crash below). Every patch is logged to logcat `CNRBOOT` with its address

@@ -23,6 +23,13 @@ public sealed class HttpResponse
     public byte[] Body { get; init; } = [];
     public Dictionary<string, string> Headers { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>What the handler served, appended to the one <c>[req]</c> line the server logs per request (polish tier 1
+    /// log hygiene: a GET used to log a second line of its own). Null for nothing extra.</summary>
+    public string? LogNote { get; set; }
+
+    /// <summary>Log the <c>[req]</c> line at Debug (expected, uninteresting answers such as a missing default icon).</summary>
+    public bool Quiet { get; set; }
+
     public static HttpResponse Bytes(byte[] body, string contentType = "application/octet-stream") => new() { Body = body, ContentType = contentType };
     public static HttpResponse Text(string text, int status = 200) => new() { Status = status, Body = Encoding.UTF8.GetBytes(text), ContentType = "text/plain; charset=utf-8" };
     public static HttpResponse Html(string html) => new() { Body = Encoding.UTF8.GetBytes(html), ContentType = "text/html; charset=utf-8" };

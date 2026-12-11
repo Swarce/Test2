@@ -144,6 +144,23 @@ public static class ResponseParsers
         return ids;
     }
 
+    /// <summary>Decode GetShareFileVersionInfo ({1 hasMore, 2 rep ShareFileVersionInfoData{1 version, 2 info, 3
+    /// createTime}}) and record its versions as later cursors of that share (polish tier 1, A4). Returns the versions.</summary>
+    public static IReadOnlyList<uint> VersionInfo(OfficialEvidence ev, OfficialResponse resp, ApiAnswer answer)
+    {
+        var shape = resp.Shape ?? throw new ArgumentException("not an /api answer");
+        if (shape.Method != ApiMethod.GetShareFileVersionInfo || answer.TypeUrl != Endpoints.ResponseTypeUrl(shape.Method))
+            throw new FormatException("unexpected answer");
+        var versions = new List<uint>();
+        foreach (var f in StrictProto.ReadLenient(answer.Value).Where(f => f.Number == 2 && f.Wire == 2))
+        {
+            ulong v = V(StrictProto.ReadLenient(f.Bytes!), 1);
+            if (v is > 0 and <= uint.MaxValue) versions.Add((uint)v);
+        }
+        if (shape.Ids.Count == 1) ev.AddVersions(shape.Ids[0], versions);
+        return versions;
+    }
+
     private static void RecordPosition(OfficialEvidence ev, QueryShape shape, long nextCursor, int itemCount,
         IReadOnlyList<ulong>? nextMagic = null)
     {

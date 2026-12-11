@@ -60,6 +60,10 @@ public sealed class GameServer : IAsyncDisposable
     /// It gets the HTTP port and returns a one-line result.</summary>
     public Func<int, CancellationToken, Task<string>>? BridgeSelfCheck { get; set; }
 
+    /// <summary>The loader's marker switches (diagnostics), shown on the status page when the host set
+    /// <see cref="ServerSettings.LoaderFilesDir"/>.</summary>
+    public LoaderSwitches Loader { get; }
+
     /// <param name="officialGallery">Builds the live official workshop; only the embedded host passes one, and only when
     /// the loader handed over its HTTPS bridge. It must not send anything while it is built (design §L.3.7: nothing at
     /// game start).</param>
@@ -69,6 +73,7 @@ public sealed class GameServer : IAsyncDisposable
         Clock = clock ?? new SystemClock();
         Directory.CreateDirectory(settings.SaveDir);
         Router = new RouterService(settings);
+        Loader = new LoaderSwitches(settings.LoaderFilesDir);
         Accounts = new AccountStore(settings.SaveDir, Clock);
         // Online/avatar features: settings (optional <data>/online.json over ServerSettings.Online) and the game config,
         // read lazily from the player's own APK (or GameConfigDir / GameApk); no source -> every table empty, every
@@ -157,19 +162,30 @@ public sealed class GameServer : IAsyncDisposable
         _kbe.Start(_settings.BindAddress, _settings.KbePort); // throws if taken: a server the game cannot reach is worse than none
         _statusLoop = Task.Run(StatusLoop);
         Log.Info("server", $"ready: http={port} kbe={_kbe.Port} data={_settings.DataDir} handlers={Api.Registered.Count}");
+        if (Loader.Available) Log.Info("server", $"loader diagnostics marker {(Loader.DiagOn ? "present: full diagnostics" : "absent: quiet log")} (status page switch)");
     }
 
     private async Task StatusLoop()
     {
         try
         {
+            string? last = null;
             while (!_cts.IsCancellationRequested)
             {
                 await Task.Delay(TimeSpan.FromSeconds(_settings.StatusIntervalSeconds), _cts.Token);
-                Log.Info("status", Stats.Line());
+                if (StatusLineToLog(ref last, Stats.Line()) is { } line) Log.Info("status", line);
             }
         }
         catch (OperationCanceledException) { }
+    }
+
+    /// <summary>The <c>[status]</c> counters line to log, or null when it equals the last one logged (polish tier 1 log
+    /// hygiene: an idle server printed the same line every minute, 25 times in one device log).</summary>
+    internal static string? StatusLineToLog(ref string? last, string line)
+    {
+        if (line == last) return null;
+        last = line;
+        return line;
     }
 
     public async Task<HttpResponse> Handle(HttpRequest req)
@@ -199,6 +215,14 @@ public sealed class GameServer : IAsyncDisposable
                 if (OfficialGallery == null) return Task.FromResult(StatusPage("There is no live workshop in this build."));
                 OfficialGallery.SetPlayerSwitch(on);
                 return Task.FromResult(StatusPage(on ? "Live workshop switched on." : "Live workshop switched off: nothing is sent any more."));
+            case ("POST", "/cnr/diagnostics/on" or "/cnr/diagnostics/off"):
+            {
+                bool diag = req.Path.EndsWith("/on", StringComparison.Ordinal);
+                if (!Loader.Available) return Task.FromResult(StatusPage("There is no loader in this build."));
+                return Task.FromResult(StatusPage(!Loader.SetDiag(diag) ? "The diagnostics switch could not be changed (see the log)."
+                    : diag ? "Full diagnostics switched on: they start at the next start of the game."
+                    : "Diagnostics switched off: the log is quiet from the next start of the game."));
+            }
             case ("POST", "/cnr/bridge-check"):
                 return BridgeCheck();
             case ("GET", "/cnr/bridge-echo"):
@@ -264,6 +288,15 @@ public sealed class GameServer : IAsyncDisposable
         }
         if (BridgeSelfCheck != null)
             sb.Append("<form method=\"post\" action=\"/cnr/bridge-check\"><button>Check the HTTPS bridge</button></form>");
+        if (Loader.Available)
+        {
+            bool diag = Loader.DiagOn;
+            sb.Append("<h2>Diagnostics</h2><p>Full diagnostics (detailed loader traces and game error lines in the log, for bug "
+                + "reports): <b>").Append(diag ? "on" : "off").Append("</b> from the next start of the game.</p>");
+            sb.Append(diag
+                ? "<form method=\"post\" action=\"/cnr/diagnostics/off\"><button>Switch diagnostics off</button></form>"
+                : "<form method=\"post\" action=\"/cnr/diagnostics/on\"><button>Switch diagnostics on</button></form>");
+        }
         sb.Append("<h2>Counters</h2><pre>").Append(System.Net.WebUtility.HtmlEncode(Stats.Line())).Append("</pre>");
         sb.Append("</body></html>");
         return HttpResponse.Html(sb.ToString());

@@ -549,6 +549,45 @@ public sealed class BenefitEventsTests
         Assert.Equal("c201" + "14" + "0a0a52656368617267653236" + "103c" + "1a04083c1001", OnlineKit.Chunks(Extra(k), 24));
     }
 
+    [Fact]
+    public void Recharge_tiers_are_the_clients_six_baked_rows_and_pay_their_items()
+    {
+        // CumulativeRechargeEventCtrl::CreateTiers / .cctor (polish tier 1, A2): 60 / 300 / 900 / 1600 / 2800 / 3888.
+        Assert.Equal([60u, 300u, 900u, 1600u, 2800u, 3888u], EventTables.RechargeTiers.Select(t => t.Target));
+        var k = CouponKit();
+        // an old save: counter reached, and an old (never-matching) tier 980 already in the received set
+        k.Edit(a => { a.Online.Events.RechargeCounter = 3888; a.Online.Events.RechargeReceived.Add(980); });
+        Assert.Empty(k.Common("RechargeEventReceiveRewardsRequest", w => w.VarintField(1, 980)).Value);   // no such tier any more
+        foreach (var (target, rewards) in EventTables.RechargeTiers)
+        {
+            var r = k.Common("RechargeEventReceiveRewardsRequest", w => w.VarintField(1, target));
+            Assert.StartsWith("0801", Hex(r.Value));
+            if (target < 3888) Assert.Equal("0801" + RewardsField(2, rewards), Hex(r.Value));   // the armor also carries its attributes
+            Assert.Empty(k.Common("RechargeEventReceiveRewardsRequest", w => w.VarintField(1, target)).Value);   // already received
+        }
+        var acc = k.Acc;
+        Assert.Contains(169u, acc.UserIconFrames);                       // 900: the frame
+        Assert.Contains(67u, acc.Online.Cosmetics.Sprays);               // 1600: the spray
+        Assert.Contains(17u, acc.Online.Cosmetics.BackgroundFrames);     // 2800: the background frame
+        Assert.Contains(446u, acc.SystemArmors);                          // 3888: the armor
+        Assert.Equal([60u, 300u, 900u, 980u, 1600u, 2800u, 3888u], acc.Online.Events.RechargeReceived.Order());
+        // the pushed ConfigNotify 23 carries the same six targets
+        var cfg = RechargeConfigSource.Config(acc.Online.FeatureEpoch, (ulong)OnlineKit.T0);
+        var targets = FieldChunks.Split(cfg).Items.Where(c => c.Field == 5)
+            .Select(c => CommonCodec.Varints(FieldChunks.Payload(c.Raw)).GetValueOrDefault(1)).ToList();
+        Assert.Equal([60ul, 300ul, 900ul, 1600ul, 2800ul, 3888ul], targets);
+    }
+
+    [Fact]
+    public void Recharge_tier_below_the_counter_is_refused()
+    {
+        var k = CouponKit();
+        k.Edit(a => a.Online.Events.RechargeCounter = 899);
+        Assert.Empty(k.Common("RechargeEventReceiveRewardsRequest", w => w.VarintField(1, 900)).Value);
+        Assert.Equal("0801" + RewardsField(2, EventTables.RechargeTiers[1].Rewards), Hex(k.Common("RechargeEventReceiveRewardsRequest", w => w.VarintField(1, 300)).Value));
+        Assert.DoesNotContain(169u, k.Acc.UserIconFrames);
+    }
+
     // ---- login pushes ------------------------------------------------------------------------------------------------
 
     [Fact]

@@ -38,7 +38,8 @@ Expected; to be confirmed on a device.
   cap and the 60 s settle window are estimates); embLIVE3 leftovers: one official suit preview took 8 s to come back
   404, and the own creator icon 10000001 was requested three times (404 each). The official servers close on
   16 January 2027; the live workshop sends nothing after 1 February 2027.
-- The embMATCH8b follow-up: drop the redundant WarehouseWindow forcehook once a device log shows OnEnable completing.
+- The embMATCH8b follow-up (drop the redundant WarehouseWindow forcehook) is done on the branch, not delivered yet:
+  [embROOM1 work in progress](#embroom1-wip).
 - PLAYER-SETUP step 3 (copying `ff_late` from the phone) still has no tested method; adding the embedded split to a
   patched build is manual.
 
@@ -1718,3 +1719,61 @@ confirmed on a device. What to look for in the next log:
 - the battle pass, sign-in and events keep their progress (window rule back to "roll only after it ended");
 - the live workshop behaves as in embLIVE3 (held session, ticks acked, idle close after leaving, no NREs);
 - no new errors from the save, UGC or official-client paths.
+
+<a id="embroom1-wip"></a>**embROOM1 work in progress (2026-12-11)** — polish tier 1, the room list and hide and seek
+(design: research note DESIGN_browser_hns_polish.md, outside the repo; user decisions of 2026-12-10). Not in a delivered
+build yet; expected; to be confirmed on a device.
+
+*Stage S1: polish tier 1, diagnostics switch, log hygiene* (checker K5 scope: tier 2 stays in the backlog).
+- **Official suits (A1).** A suit's `config` (ShareFileData 23, SuitConfig items) now carries mapped item ids (other
+  bytes kept, unmappable items dropped), so preview (BatchDownloadShareFiles) and use (BuySuit) ask for known ids
+  (embLIVE3: `0 of 5 snapshot(s)` x9 and a client KeyNotFoundException per suit). BatchDownloadShareFiles, BuySuit and
+  GetShareFile also accept a raw official id a phone kept from before (below 2^32, not an own share, handed out by an
+  official answer) and answer under the id sent; bookkeeping uses the mapped id.
+- **Recharge tiers (A2).** The six rows the client bakes in (CumulativeRechargeEventCtrl::CreateTiers 0x369C058):
+  60 / 300 / 900 (+ icon frame 169) / 1600 (+ spray 67) / 2800 (+ background frame 17) / 3888 (+ armor 446), pushed
+  the same in ConfigNotify 23. Old saves with 980 etc. in the received set still load.
+- **Crafting VIP daily reward (A3).** Task 7001 (type VIP, no processName) is done while VIP type 1 is active (the
+  embLIVE2 `task 7001 refused code=3`); claimable once a day; 7002 unchanged (no known UI).
+- **Version history (A4).** The cursor is a version bound: 0xFFFFFFFF decreasing = from the newest
+  (UGCPreviewWindow::ShowDetailPanel 0x2F8ABFC). Own items page locally (newest first, hasMore); the live gate accepts
+  0xFFFFFFFF as an official item's first page and afterwards only versions an earlier answer listed for that item
+  (the read-only policy is unchanged: GetShareFileVersionInfo was already an allowed read). Before: `0 version(s)` on
+  every one of 75 requests.
+- **Inventory double run (A5).** The embINV forcehook (WarehouseWindow::OnEnable 0x4550978) and its whunlisten
+  (OnDisable 0x45510C0) are off by default, as a pair (embLIVE1/2: every `mDetailToggle` line twice, ~36 ms apart).
+  whguard 0x4550EF4 and the seven null-check words stay. Dev fallback: the marker `files/cnr_wh_forcehook` installs
+  both again (the forcehook only once its whunlisten is in place).
+- **Diagnostics switch (A13/A14, K1.1/K1.2/K7.1).** The loader reads `files/cnr_diag` once at its start. Absent (the
+  player default): only the 8 functional entry-trace hooks (MatchingJoinRoom, PressMathingButton,
+  LobbyManager::CreateRoom, ChangeGameStateTo, OnApplicationPause, NetworkLogic::Start, LoadNavMeshScenes,
+  InitAllAIPlayer) go in, each with one line at install and none per hit, and the two Unity logger words (0x6CC9708,
+  0x6CC971C) are not written, so stock LogError noise and managed exception stacks stay out of the log. Present: all 49
+  hooks (8 + 41 diagnostic), per-hit lines and the logger words, as before. The table moved to `trace_targets.h`;
+  each row is tagged TF_FUNC or TF_DIAG and the new host test `diag_selftest` checks the tags against the handlers,
+  the counts the build expects (next to the table, not in the test) and the install rules. The player has no adb, so
+  the status page (`/cnr/status`, "Switch diagnostics on/off") writes or deletes the marker itself
+  (`server/Services/LoaderSwitches.cs`); it counts from the next start. **Every device test run needs it on**
+  (DEV-LOOP, Logs).
+- **Log hygiene (A15/A16, trimmed per K5).** One `[req]` line per UGC / official GET (the handler's note rides on it;
+  the separate `[http]` line is gone; a missing user icon is Debug); the request dumper escapes control characters and
+  decodes nested messages (`{ 1={ 1="AbyssRank" } 3=100 }` instead of a line split in two); `[status]` is printed only
+  when the counters changed; `rank/GetBannedBattleSeasonWeapons` has an explicit empty answer (the last FALLBACK).
+- Correction to the design: none of the tier-1 items contradicted the binary. The checker's counts hold (49 trace
+  targets = 8 + 41, not 52 = 8 + 44). The logger-word comments of the polish pass ("kept on purpose") are superseded by
+  the user's decision (quiet for players, switch on the status page).
+- Tests: 1087 in total; with the real-game variables 1086 pass and 1 is skipped, without them 1064 pass and 23 are
+  skipped. New: PolishTier1Tests (dumper escaping, banned-weapons answer, one-line GET notes, `[status]` on change, the
+  diagnostics switch with and without a loader files dir), suit config mapping (UgcTests), suits live with mapped and
+  raw ids (LiveGalleryTests), recharge tiers (BenefitEventsTests), task 7001 (BattlePassTests), version paging
+  (UgcTests) and the A8 gate (SendGateTableTests). build-boot.sh: all host self-tests pass (new: diag_selftest).
+  libcnrsrv.so rebuilt with build-srv13.sh (generators OK: 615 weapon grades, baked tables, 464 armors, 129 endpoints),
+  sha256 f59b4d2c…; libcnrboot.so sha256 a73aa5c3…. Exports unchanged.
+- What the next device log should show (expected; to be confirmed on a device): at start `switches: diagnostics off`
+  and `diag: quiet log … 8 of 49 entry-trace hooks, logger words off`, 8 `trace: hooked` lines and no per-hit trace
+  lines, `warehouse: stock listener lifecycle`, no `forcehook:` / `whunlisten:` lines; after switching diagnostics on
+  and restarting: `switches: diagnostics ON`, 49 hooks and the two logger words as before, and with it one
+  `mDetailToggle` line per inventory tap and no NRE in the inventory, the store after the inventory, or the armor tab;
+  official suits preview (`n of n snapshot(s)`) and can be used; recharge tiers 900 / 1600 / 2800 / 3888 claim and pay
+  the frame, spray, background frame and armor; the crafting-VIP daily reward claims once a day; the version panel
+  lists versions for own and official items; one log line per official GET and a silent `[status]` while idle.

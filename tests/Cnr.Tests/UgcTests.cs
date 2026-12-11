@@ -451,6 +451,69 @@ public sealed class UgcTests
     }
 
     [Fact]
+    public void Version_history_cursor_is_a_version_bound_not_an_offset()
+    {
+        // polish tier 1, A4: the panel opens with {isIncreasing false, cursorId 0xFFFFFFFF, count 10}
+        var e = new Env();
+        var (i, _) = e.Add(3, Gzip("history map"u8.ToArray()), init: []);
+        ulong shareId = new ProtoReaderFields(Ok(e.Ugc.AddOrUpdateShareFile(Call("AddOrUpdateShareFile", w => { w.VarintField(1, 3); w.VarintField(2, i); })), "AddOrUpdateShareFileResponse")).V(2);
+        e.K.Edit(a =>
+        {
+            var share = a.Online.Ugc.Shares.Single(s => s.ShareId == shareId);
+            share.History.Clear();
+            for (uint v = 1; v <= 5; v++) share.History.Add(new UgcShareVersion { Version = v, Info = $"v{v}", CreateTime = 1_700_000_000 + v });
+        });
+        string Page(bool inc, uint cursor, int count)
+        {
+            var r = Ok(e.Ugc.GetShareFileVersionInfo(Call("GetShareFileVersionInfo", w =>
+            {
+                w.VarintField(1, shareId); w.OptBool(2, inc); w.OptVarint(3, cursor); w.OptVarint(4, (ulong)count);
+            })), "GetShareFileVersionInfoResponse");
+            var fs = CommonCodec.ReadFields(r);
+            return string.Join(",", fs.Where(f => f.Field == 2).Select(f => CommonCodec.Varints(f.Bytes)[1]))
+                + (fs.Any(f => f.Field == 1 && f.Varint == 1) ? " more" : "");
+        }
+        Assert.Equal("5,4,3 more", Page(false, 0xFFFFFFFF, 3));
+        Assert.Equal("2,1", Page(false, 3, 3));
+        Assert.Equal("3,4,5", Page(true, 2, 3));
+        Assert.Equal("1,2 more", Page(true, 0, 2));
+        Assert.Equal("5,4,3,2,1", Page(false, 0, 10));                    // 0 also means "from the newest"
+        Assert.Equal("", Page(false, 1, 10));
+    }
+
+    [Fact]
+    public void Official_suit_config_item_ids_are_mapped_and_the_other_bytes_kept()
+    {
+        // polish tier 1, A1: ShareFileData 23 SuitConfig{1 items rep SuitItem{1 shareId, 2 type, 3 subType}}
+        static byte[] Item(ulong id, ulong type, ulong sub) { var w = new ProtoWriter(); w.OptVarint(1, id); w.OptVarint(2, type); w.OptVarint(3, sub); return w.ToArray(); }
+        var cfg = new ProtoWriter();
+        cfg.LenField(1, Item(3_777_101, 1, 4));
+        cfg.LenField(1, Item(3_777_102, 7, 0));
+        cfg.LenField(1, Item(0, 2, 1));                                    // cannot be mapped: dropped
+        cfg.LenField(1, Item(OfficialIds.Base + 5, 2, 1));                 // at or above 2^52: dropped
+        cfg.LenField(1, Item(3_777_103, 2, 9));
+        cfg.OptVarint(2, 42);                                              // an unknown config field, kept
+        var share = new ProtoWriter();
+        share.OptVarint(1, 900_001);
+        share.OptVarint(6, UgcRules.Suit);
+        share.LenField(23, cfg.ToArray());
+        var served = OfficialRewrite.Share(share.ToArray(), null)!;
+        var config = CommonCodec.ReadFields(served).Single(f => f.Field == 23).Bytes;
+        var items = CommonCodec.ReadFields(config).Where(f => f.Field == 1).Select(f => f.Bytes).ToList();
+        Assert.Equal([OfficialIds.Base + 3_777_101, OfficialIds.Base + 3_777_102, OfficialIds.Base + 3_777_103],
+            items.Select(b => CommonCodec.Varints(b)[1]));
+        Assert.Equal([(1ul, 4ul), (7ul, 0ul), (2ul, 9ul)], items.Select(b => (CommonCodec.Varints(b).GetValueOrDefault(2), CommonCodec.Varints(b).GetValueOrDefault(3))));
+        Assert.Equal(42ul, CommonCodec.Varints(config)[2]);
+        Assert.Equal(OfficialIds.Base + 900_001, CommonCodec.Varints(served)[1]);
+        // field 23 of any other type is left as sent
+        var weapon = new ProtoWriter();
+        weapon.OptVarint(1, 900_002);
+        weapon.OptVarint(6, UgcRules.Weapon);
+        weapon.LenField(23, cfg.ToArray());
+        Assert.Equal(cfg.ToArray(), CommonCodec.ReadFields(OfficialRewrite.Share(weapon.ToArray(), null)!).Single(f => f.Field == 23).Bytes);
+    }
+
+    [Fact]
     public void MakeSuit_honours_a_free_index_refuses_when_the_slots_are_full_and_DropSuit_removes_it()
     {
         var e = new Env();

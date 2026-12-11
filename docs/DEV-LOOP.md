@@ -101,6 +101,13 @@ the libraries go to the player privately.
 ## Logs
 
 - Server: `cnr-data/logs/cnr-<date>-<time>.log` (one per start), and `http://127.0.0.1:15030/cnr/status`.
+- **Diagnostics switch (every device test run needs it on).** A player build logs quietly by default: the loader
+  installs only its functional hooks and leaves the Unity logger off after boot, so stock `Debug.LogError` lines and
+  managed exception stacks do not reach the log. For a test run (and for any bug report), open the status page in the
+  phone's browser (`http://127.0.0.1:15030/cnr/status`), press **Switch diagnostics on**, then fully restart the game:
+  the server writes `files/cnr_diag`, and the loader reads it once at its next start (log line
+  `switches: diagnostics ON`). The same page switches it off again. With adb you can also create or delete the empty
+  file `files/cnr_diag` yourself.
 - Phone:
 
 ```bash

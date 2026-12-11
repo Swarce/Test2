@@ -499,15 +499,15 @@ public sealed class UgcApi
         int n = 0, live = 0;
         if (acc != null)
         {
-            var official = new Dictionary<ulong, byte[]>();
-            var wanted = ids.Where(OfficialIds.IsOfficial).Select(OfficialIds.ToOfficial).Distinct().ToList();
+            var official = new Dictionary<ulong, byte[]>();          // by OFFICIAL id
+            var wanted = ids.Select(id => OfficialOf(acc, id)).Where(o => o != 0).Distinct().ToList();
             if (wanted.Count > 0 && Gallery != null)
                 foreach (var raw in await Gallery.SharesAsync(wanted, CancellationToken.None).ConfigureAwait(false))
-                    if (OfficialRewrite.Share(raw, acc) is { } mapped) official[OfficialIds.ToLocal(OfficialRewrite.ShareKey(raw).Id)] = mapped;
+                    if (OfficialRewrite.Share(raw, acc) is { } mapped) official[OfficialRewrite.ShareKey(raw).Id] = mapped;
             foreach (var id in ids)
             {
                 if (acc.Online.Ugc.Shares.Find(s => s.ShareId == id) is { } s) { w.LenField(1, UgcCodec.ShareFileData(acc, s)); n++; }
-                else if (official.TryGetValue(id, out var o)) { w.LenField(1, o); n++; live++; }
+                else if (official.TryGetValue(OfficialOf(acc, id), out var o)) { w.LenField(1, o); n++; live++; }
             }
         }
         return Reply(c, "GetShareFileResponse", w, $"{n} of {ids.Count} share(s) known ({live} official)");
@@ -594,8 +594,11 @@ public sealed class UgcApi
     }
 
     /// <summary>GetShareFileVersionInfoRequest{1 shareId, 2 isIncreasing, 3 cursorId, 4 count} -&gt; {1 hasMore, 2 rep
-    /// ShareFileVersionInfoData{1 version, 2 info, 3 createTime}}. An official share's history is read live (A8) and
-    /// passed through (it carries no ids).</summary>
+    /// ShareFileVersionInfoData{1 version, 2 info, 3 createTime}}. The cursor is a VERSION BOUND, not an offset (polish
+    /// tier 1, A4): <c>UGCPreviewWindow::ShowDetailPanel</c> 0x2F8ABFC opens the panel with {isIncreasing false, cursorId
+    /// 0xFFFFFFFF, count 10} ("below the newest", i.e. all), and a later page passes the last version it got. An official
+    /// share's history is read live (A8) and passed through (it carries no ids); the own history is paged locally by
+    /// <see cref="VersionPage"/>.</summary>
     public ApiResult GetShareFileVersionInfo(ApiCall c) => GetShareFileVersionInfoAsync(c).GetAwaiter().GetResult();
 
     public async Task<ApiResult> GetShareFileVersionInfoAsync(ApiCall c)
@@ -603,20 +606,20 @@ public sealed class UgcApi
         var req = RequestFields.Parse(c.Request);
         ulong id = req?.V(1) ?? 0;
         bool inc = req?.Bool(2) ?? false;
-        int cursor = (int)Math.Min(req?.U32(3) ?? 0, int.MaxValue), count = Count(req?.I32(4) ?? 0);
+        uint cursor = req?.U32(3) ?? 0;
+        int count = Count(req?.I32(4) ?? 0);
         var w = new ProtoWriter();
         int n = 0;
         var acc = Account(c);
         if (acc != null && OfficialIds.IsOfficial(id) && Gallery is { IsActive: true } g)
         {
-            var value = await g.VersionInfoAsync(OfficialIds.ToOfficial(id), inc, (uint)cursor, Math.Min(count, 30), CancellationToken.None).ConfigureAwait(false);
+            var value = await g.VersionInfoAsync(OfficialIds.ToOfficial(id), inc, cursor, Math.Min(count, 30), CancellationToken.None).ConfigureAwait(false);
             if (value != null) return Reply(c, "GetShareFileVersionInfoResponse", ProtoWriterOf(value), $"official share {id}: history passed through");
         }
         if (acc?.Online.Ugc.Shares.Find(s => s.ShareId == id) is { } share)
         {
-            var list = inc ? share.History.OrderBy(h => h.Version).ToList() : share.History.OrderByDescending(h => h.Version).ToList();
-            var page = list.Skip(cursor).Take(count).ToList();
-            w.OptBool(1, cursor + page.Count < list.Count);
+            var (page, more) = VersionPage(share.History, inc, cursor, count);
+            w.OptBool(1, more);
             foreach (var h in page)
             {
                 var v = new ProtoWriter();
@@ -628,6 +631,21 @@ public sealed class UgcApi
             }
         }
         return Reply(c, "GetShareFileVersionInfoResponse", w, $"share {id}: {n} version(s)");
+    }
+
+    /// <summary>
+    /// One page of a share's history with the client's cursor as a version bound: decreasing gives the versions below
+    /// <paramref name="cursor"/> newest first (0xFFFFFFFF, and 0, mean "from the newest"); increasing gives the versions
+    /// above it oldest first (0 = from the oldest). At most <paramref name="count"/>; <c>More</c> when versions beyond
+    /// the page remain in that direction.
+    /// </summary>
+    internal static (List<UgcShareVersion> Page, bool More) VersionPage(IEnumerable<UgcShareVersion> history, bool increasing, uint cursor, int count)
+    {
+        var list = increasing
+            ? history.Where(h => h.Version > cursor).OrderBy(h => h.Version).ToList()
+            : history.Where(h => cursor == 0 || h.Version < cursor).OrderByDescending(h => h.Version).ToList();
+        int take = Math.Max(0, count);
+        return (list.Take(take).ToList(), list.Count > take);
     }
 
     private static ProtoWriter ProtoWriterOf(byte[] raw)
@@ -783,14 +801,15 @@ public sealed class UgcApi
             // the official Data: fetched in parallel (bounded) under ONE deadline for the whole request; what has not
             // arrived by then is left out (the client gets the rest; nothing hangs longer than the budget)
             var gallery = Gallery;
+            // (keyed by the id the client sent: mapped, or a raw official id from an old suit config, polish tier 1 A1)
             var official = gallery == null ? new Dictionary<ulong, byte[]>()
-                : await FetchOfficialAsync(wanted.Where(OfficialIds.IsOfficial).ToList(),
-                    async (id, ct) => (await gallery.CopySourceAsync(false, OfficialIds.ToOfficial(id), ct).ConfigureAwait(false))?.Data,
+                : await FetchOfficialAsync(wanted.Where(id => OfficialOf(acc, id) != 0).ToList(),
+                    async (id, ct) => (await gallery.CopySourceAsync(false, OfficialOf(acc, id), ct).ConfigureAwait(false))?.Data,
                     OfficialBatchBudget).ConfigureAwait(false);
             foreach (var id in wanted)
             {
                 byte[]? b;
-                if (OfficialIds.IsOfficial(id)) b = official.GetValueOrDefault(id);
+                if (OfficialOf(acc, id) != 0) b = official.GetValueOrDefault(id);
                 else b = acc.Online.Ugc.Shares.All(s => s.ShareId != id) ? null : _blobs.Read(UgcStore.SharePath(acc.AvatarId, id));
                 if (b == null) continue;
                 var e = new ProtoWriter();
@@ -806,6 +825,24 @@ public sealed class UgcApi
     /// <summary>The overall deadline of one request that fetches several official items (BatchDownloadShareFiles,
     /// BuySuit): the same 25 s as one "use" (design §L.3.5); settable for tests.</summary>
     public TimeSpan OfficialBatchBudget { get; set; } = TimeSpan.FromSeconds(25);
+
+    /// <summary>
+    /// The OFFICIAL id behind a client-side share id, or 0 for an own or unknown id: a mapped id (2^52 + o), or a RAW
+    /// official id the client kept from a suit config served before polish tier 1 (A1: the config's item ids went out
+    /// unmapped, and the phone may have cached such suits). A raw id counts only when it is below 2^32 (local ids are
+    /// avatarId*100000+n, at least 1e12), is not an own share, and an official answer handed it out (the gallery's
+    /// seen set); otherwise it stays unknown, as before.
+    /// </summary>
+    private ulong OfficialOf(LocalAccount acc, ulong id)
+    {
+        if (OfficialIds.IsOfficial(id)) return OfficialIds.ToOfficial(id);
+        if (id is 0 or >= RawOfficialLimit || Gallery is not { } g) return 0;
+        if (acc.Online.Ugc.Shares.Exists(s => s.ShareId == id)) return 0;
+        return g.KnowsShare(id) ? id : 0;
+    }
+
+    /// <summary>Raw official ids are recognised only below this bound (see <see cref="OfficialOf"/>).</summary>
+    internal const ulong RawOfficialLimit = 1UL << 32;
 
     /// <summary>Most official fetches of one request in flight at once (the phone's HTTPS bridge runs at most 4).</summary>
     public const int MaxParallelOfficial = 4;
@@ -1239,8 +1276,11 @@ public sealed class UgcApi
         var req = RequestFields.Parse(c.Request);
         var acc = Account(c);
         int copyOption = req?.I32(3) ?? 0;
-        var items = U64s(c.Request, 4).Where(OfficialIds.IsOfficial).Distinct().Take(MaxSuitItems).ToList();
         if (acc == null) return Code(c, "BuySuitResponse", BuySuitTargetInvalid, "TARGET_FILE_INVALID (no account)");
+        // the client's ids (answered under these), each with its mapped id (copies and bookkeeping use the mapped one)
+        var sent = U64s(c.Request, 4).Distinct().Where(id => OfficialOf(acc, id) != 0).Take(MaxSuitItems).ToList();
+        var mappedOf = sent.ToDictionary(id => id, id => OfficialIds.ToLocal(OfficialOf(acc, id)));
+        var items = sent;
         if (items.Count == 0) return Code(c, "BuySuitResponse", BuySuitTargetInvalid, "TARGET_FILE_INVALID (no official items in the suit)");
         if (Gallery == null) return Code(c, "BuySuitResponse", BuySuitTargetInvalid, "TARGET_FILE_INVALID (no live workshop in this build)");
         var w = new ProtoWriter();
@@ -1248,18 +1288,19 @@ public sealed class UgcApi
         // fetch every item in parallel (bounded) under one deadline, then make the local copies in the request's order,
         // never after the deadline plus a short grace (the client may have given up on the reply by then)
         var started = System.Diagnostics.Stopwatch.StartNew();
-        var plans = await FetchOfficialAsync(items, async (id, ct) => (CopyPlan?)await PlanOfficialCopy(id, shadow: false, copyOption, ct).ConfigureAwait(false), OfficialBatchBudget)
+        var plans = await FetchOfficialAsync(items, async (id, ct) => (CopyPlan?)await PlanOfficialCopy(mappedOf[id], shadow: false, copyOption, ct).ConfigureAwait(false), OfficialBatchBudget)
             .ConfigureAwait(false);
         foreach (var id in items)
         {
+            ulong mid = mappedOf[id];
             if (started.Elapsed > OfficialBatchBudget + CopyGrace) { Log.Info("api", "ugc/BuySuit: past the deadline; no further copies"); break; }
-            if (!plans.TryGetValue(id, out var plan)) { Log.Info("api", $"ugc/BuySuit: official share {id} did not arrive in time; skipped"); continue; }
+            if (!plans.TryGetValue(id, out var plan)) { Log.Info("api", $"ugc/BuySuit: official share {mid} did not arrive in time; skipped"); continue; }
             if (plan.Error != 0) { Log.Info("api", $"ugc/BuySuit: {plan.Note} skipped (error {plan.Error})"); continue; }
             var made = MakeCopy(acc, plan.Type, plan.Property, plan.Content, plan.Name, a =>
             {
                 var u = a.Online.Ugc;
-                u.OfficialDownloads[id] = u.OfficialDownloads.GetValueOrDefault(id) + 1;
-            }, f => { f.CopiedFrom = id; f.CopiedVersion = plan.Version; }, out int error, out string note);
+                u.OfficialDownloads[mid] = u.OfficialDownloads.GetValueOrDefault(mid) + 1;
+            }, f => { f.CopiedFrom = mid; f.CopiedVersion = plan.Version; }, out int error, out string note);
             if (made == null) { Log.Info("api", $"ugc/BuySuit: {plan.Note} not copied (error {error}: {note})"); continue; }
             var item = new ProtoWriter();
             item.LenField(1, UgcCodec.UserFileData(acc.AvatarId, made));

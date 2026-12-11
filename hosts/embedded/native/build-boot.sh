@@ -4,10 +4,11 @@
 #   CNR_NDK=/path/to/android-ndk-r27c ./build-boot.sh [out_dir]
 #
 # The host self-tests always run (no NDK needed) and fail the build if the stub / branch encoding or the shared
-# hook-slot slab (stub.h), the platform-free AI helpers (ai_pure.h: profile assignment, quaternion math), the map
-# selection rules (mapsel_pure.h: pools, picker, guard, nav-ready marker; mapsel_apk.h: the APK reader) or the HTTPS
-# bridge rules (https_pure.h: URL / header / body rules, clamps, caps, error table, the request driver over a fake
-# transport) are wrong. CNR_MAPSEL_APK=<a patched base.apk of your own copy> additionally reports what the loader
+# hook-slot slab (stub.h), the entry-trace table and its diagnostics switch (trace_targets.h: tags, counts, the
+# cnr_diag gate, the logger words, the warehouse pair), the platform-free AI helpers (ai_pure.h: profile assignment,
+# quaternion math), the map selection rules (mapsel_pure.h: pools, picker, guard, nav-ready marker; mapsel_apk.h:
+# the APK reader) or the HTTPS bridge rules (https_pure.h: URL / header / body rules, clamps, caps, error table, the
+# request driver over a fake transport) are wrong. CNR_MAPSEL_APK=<a patched base.apk of your own copy> additionally reports what the loader
 # would read from it (read only).
 # With CNR_NDK set, also runs the JNI glue of the HTTPS bridge (https_bridge.c) against a fake JNIEnv built with the
 # NDK's jni.h, then cross-compiles boot.c + https_bridge.c to an arm64 libcnrboot.so into out_dir (default ./out) and
@@ -21,6 +22,14 @@ mkdir -p "$out"
 echo "== host self-test (stub.h: stub encoding, branch encoding, hook-slot slab) =="
 cc -O2 -Wall -Wextra -Werror "$here/boot_selftest.c" -o "$out/boot_selftest"
 "$out/boot_selftest"
+
+echo "== host self-test (trace_targets.h: entry-trace tags and counts, cnr_diag gate, logger words, warehouse pair) =="
+cc -O2 -Wall -Wextra -Werror "$here/diag_selftest.c" -o "$out/diag_selftest"
+"$out/diag_selftest"
+# the logger words and the trace table live only in trace_targets.h (one place, host-tested)
+if grep -qE '0x6CC9708ULL|0x6CC971CULL|cnr_trace_target_t TRACE_TARGETS' "$here/boot.c"; then
+  echo "boot.c must not carry its own logger words or trace table (trace_targets.h has them)"; exit 1
+fi
 
 echo "== host self-test (ai_pure.h: profiles, angles, quaternions) =="
 cc -O2 -Wall -Wextra -Werror "$here/ai_selftest.c" -o "$out/ai_selftest" -lm

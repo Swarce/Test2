@@ -5,7 +5,7 @@ namespace Cnr.Services.Online.Events;
 /// <summary>
 /// Constants of the live events. Client constants are marked with where they come from; everything marked INFERRED is
 /// authored because the real table is baked in a client constructor that has not been extracted (FestivalGacha exchange)
-/// or lives only on the real server (recharge tiers, daily gift box). A device log can contradict any INFERRED value;
+/// or lives only on the real server (daily gift box). A device log can contradict any INFERRED value;
 /// the client's own screen may then show other items than the ones granted.
 /// </summary>
 public static class EventTables
@@ -34,14 +34,21 @@ public static class EventTables
 
     public const string RechargeEventName = "Recharge26";
 
-    /// <summary>Recharge tiers (coupons spent) and their rewards (INFERRED, design: 60 / 300 / 980 / 1980 / 3280 / 6480).</summary>
+    /// <summary>
+    /// Recharge tiers (coupons spent) and their rewards: exactly the six rows the client's UI bakes in
+    /// (<c>CumulativeRechargeEventCtrl::CreateTiers</c> 0x369C058 and its <c>.cctor</c> 0x369D1F8, read with dg6; the
+    /// event window ignores the tiers pushed in ConfigNotify 23 and claims by these targets). GiftBox x n is
+    /// <c>CreateLightEventReward(n)</c> = Reward{type 3, num n}; the four specified rewards are {type, num 1, itemId}.
+    /// The tiers before polish tier 1 (980 / 1980 / 3280 / 6480, INFERRED) never matched a client claim; a save that
+    /// holds one of them in its received set still loads (the old target simply never matches again).
+    /// </summary>
     public static readonly IReadOnlyList<(uint Target, Reward[] Rewards)> RechargeTiers =
     [
-        (60, [new(RewardEngine.GiftBox, 20), new(RewardEngine.WeaponGradeStone, 200)]),
-        (300, [new(RewardEngine.GiftBox, 50), new(RewardEngine.WeaponGradeCore, 5, 4)]),
-        (980, [new(RewardEngine.GiftBox, 100), new(RewardEngine.WeaponGradeCore, 10, 4)]),
-        (1980, [new(RewardEngine.GiftBox, 200), new(RewardEngine.WeaponGradeCore, 5, 5)]),
-        (3280, [new(RewardEngine.GiftBox, 300), new(RewardEngine.WeaponGradeCore, 10, 5)]),
-        (6480, [new(RewardEngine.GiftBox, 500), new(RewardEngine.WeaponGradeCore, 20, 5)]),
+        (60, [new(RewardEngine.GiftBox, 10)]),
+        (300, [new(RewardEngine.GiftBox, 25)]),
+        (900, [new(RewardEngine.GiftBox, 25), new(RewardEngine.UserIconFrame, 1, 169)]),
+        (1600, [new(RewardEngine.GiftBox, 50), new(RewardEngine.Spray, 1, 67)]),
+        (2800, [new(RewardEngine.GiftBox, 50), new(RewardEngine.BackgroundFrame, 1, 17)]),
+        (3888, [new(RewardEngine.GiftBox, 100), new(RewardEngine.Armor, 1, 446)]),
     ];
 }

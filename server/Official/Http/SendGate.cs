@@ -466,8 +466,10 @@ public sealed class SendGate
                 if (!Evidence.HasShare(id)) throw new GateRefused($"{m} shareId {id} was never seen in an official answer");
                 Count(4);
                 long cursor = (long)s.GetValueOrDefault(3);
-                string key = $"A8|{id}|{s.GetValueOrDefault(2)}";
-                if (!Evidence.AllowsPosition(key, cursor)) throw new GateRefused($"{m} cursor {cursor} was not handed out by an official answer");
+                bool increasing = s.GetValueOrDefault(2) != 0;
+                string key = OfficialEvidence.VersionKey(id, increasing);
+                if (!Evidence.AllowsVersionCursor(id, increasing, cursor))
+                    throw new GateRefused($"{m} cursor {cursor} was not handed out by an official answer (nor the first page)");
                 return new(m, key, PositionKind.Start, cursor, I(4), null, [id]);
             }
             case ApiMethod.SearchShareFile:

@@ -107,6 +107,10 @@ public static class OfficialRewrite
             ReplaceVarint(fc, 1, id);
             if (Last(fields, 2) is { } creator && UserInfo(creator, acc) is { } mapped) { fc.Remove(2); fc.Len(2, mapped); }
             if (LastVarint(fields, 26) is var suit and not 0) { fc.Remove(26); fc.OptVarint(26, OfficialIds.ToLocal(suit)); }
+            // a suit's config (23 SuitConfig{1 items rep SuitItem{1 shareId, 2 type, 3 subType}}) names its items by
+            // official share id: mapped like every other id, so preview (BatchDownloadShareFiles) and use (BuySuit) ask
+            // for ids the gallery knows (polish tier 1, A1; L3: "0 of 5 snapshot(s)" + KeyNotFound on the raw ids)
+            if (LastVarint(fields, 6) == UgcRules.Suit && Last(fields, 23) is { } config) { fc.Remove(23); fc.Len(23, SuitConfig(config)); }
             var extra = Last(fields, 28);
             byte[] served = extra == null ? [] : WithoutField(extra, 2);
             fc.Remove(28);
@@ -135,6 +139,34 @@ public static class OfficialRewrite
             return fc.ToArray();
         }
         catch (FormatException) { return null; }
+    }
+
+    /// <summary>
+    /// SuitConfig{1 items rep SuitItem{1 shareId, 2 type, 3 subType}} with every item's shareId mapped
+    /// (<see cref="OfficialIds.ToLocal"/>); the other bytes of each item and every other field are kept byte-exact.
+    /// An item whose id cannot be mapped (0, at or above 2^52, or not a well-formed message) is dropped. Throws
+    /// FormatException on a malformed config (the caller skips the whole share).
+    /// </summary>
+    public static byte[] SuitConfig(byte[] config)
+    {
+        var outp = new FieldChunks();
+        foreach (var (field, raw) in FieldChunks.Split(config).Items)
+        {
+            if (field != 1 || (raw[0] & 7) != 2) { outp.AddRaw(field, raw); continue; }
+            byte[] item = FieldChunks.Payload(raw);
+            ulong mapped;
+            FieldChunks ic;
+            try
+            {
+                mapped = OfficialIds.ToLocal(LastVarint(CommonCodec.ReadFields(item), 1));
+                ic = FieldChunks.Split(item);
+            }
+            catch (FormatException) { continue; }
+            if (mapped == 0) continue;
+            ReplaceVarint(ic, 1, mapped);
+            outp.Len(1, ic.ToArray());
+        }
+        return outp.ToArray();
     }
 
     /// <summary>ShadowFileData for the client: id, creatorId, ownerId and shareId mapped.</summary>

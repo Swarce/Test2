@@ -10,13 +10,15 @@
 //   2. the gate thread: polls every 10 ms from the moment libil2cpp.so is mapped and applies, as soon as each target
 //      word reads back as expected (HTProtect decodes parts of the code segment at runtime), the sign-in gate branch
 //      (GATE_PATCHES), the early return-stubs (EARLY_STUBS: self-quit, anti-cheat, ff_late availability, ads and
-//      analytics), the early word patches (EARLY_WORD_PATCHES: watchdog defang, offline bot match, Photon fixes,
-//      Unity logger), the spawn and warehouse trampolines, the AI hooks (ai_hooks.c) and the entry-trace hooks
-//      (TRACE_TARGETS, with the map-selection handlers of mapsel.c).
+//      analytics), the early word patches (EARLY_WORD_PATCHES: watchdog defang, offline bot match, Photon fixes),
+//      the spawn and warehouse trampolines, the AI hooks (ai_hooks.c) and the entry-trace hooks (TRACE_TARGETS in
+//      trace_targets.h, with the map-selection handlers of mapsel.c). With files/cnr_diag only (polish tier 1: a
+//      player's log is quiet by default; the in-app status page switches the marker): the diagnostic entry traces,
+//      the per-hit trace lines and the Unity logger words (DIAG_WORD_PATCHES).
 //   3. the patch thread: about 8 s after libil2cpp.so is mapped, the store patches: the store-visibility return-stubs
-//      (PATCHES), the show-all / buy word patches (WORD_PATCHES), the skin-buy body (WORD_GROUPS) and the warehouse
-//      listener hook. The store lists every item and the embedded KBE server answers each buy with success
-//      (device-confirmed; server/Services/Kbe).
+//      (PATCHES), the show-all / buy word patches (WORD_PATCHES) and the skin-buy body (WORD_GROUPS). The store lists
+//      every item and the embedded KBE server answers each buy with success (device-confirmed; server/Services/Kbe).
+//      (The embINV warehouse listener pair is off by default since polish tier 1; files/cnr_wh_forcehook.)
 //
 // The KBEngine heartbeat is handled server-side, not here: the embedded server answers each client tick with
 // onAppActiveTickCB(47). See server/Services/Kbe/KbeListener.cs and docs/research/04-kbengine.md.
@@ -45,6 +47,7 @@
 #include <signal.h>
 #include <ucontext.h>
 #include "stub.h"
+#include "trace_targets.h" // TRACE_TARGETS, DIAG_WORD_PATCHES, the cnr_diag / cnr_wh_forcehook rules (host-tested)
 #include "https_bridge.h"
 
 #define TAG "CNRBOOT"
@@ -121,7 +124,7 @@ static const cnr_patch_t PATCHES[] = {
 // half-patched. Price + buyability need no patch: a listed item shows its config price via the live cell and
 // its buy reaches a reqBuy* RPC the embedded server already answers with success. This bypasses event/time
 // gates too (intended for show-everything), so time-limited items always appear.
-typedef struct { const char *name; uint64_t rva; uint32_t expect; uint32_t word; } cnr_word_patch_t;
+// (cnr_word_patch_t: trace_targets.h)
 
 static const cnr_word_patch_t WORD_PATCHES[] = {
     { "StoreWeaponListCtrl::DisplayWeapons show-all",        0x3FC9598ULL, 0x36000880u, 0x1400002Cu }, // -> append 0x3FC9648
@@ -529,20 +532,8 @@ static const cnr_word_patch_t EARLY_WORD_PATCHES[] = {
     // 0x3E98F4C tbnz w0,#0,0x3E98F88 (IsNullOrEmpty(token)) -> b 0x3E98F88 (skip the connect, clear the busy flag).
     { "PhotonCustomExtensions.ConnectUsingSettings async: always take the empty-token skip (no live Photon connect)",
       0x3E98F4CULL, 0x370001E0u, 0x1400000Fu },
-    // Unity logger, kept on purpose (added in embMATCH3 as a diagnostic; it is now how managed exception stacks reach
-    // the player's log, which later diagnoses relied on). GameUILogic::Start turns the logger off ~3 s after boot
-    // (Debug.unityLogger.logEnabled = false via ILogger slot 2 @0x355D7DC, the only disable site), which would swallow
-    // every managed exception. Logger::set_logEnabled 0x6CC9708 'and w8,w1,#1' -> 'mov w8,#1': every write stores
-    // true, and Unity's uncaught-exception path logs 'E Unity: <Exception>: <msg>' with the managed stack. Outside the
-    // HTProtect range, so it lands at tick 0, well before GameUILogic::Start.
-    { "Logger::set_logEnabled: always true (keep managed exception stacks in the log)",
-      0x6CC9708ULL, 0x12000028u, 0x52800028u },
-    // Kept on purpose, like the one above: Logger::set_filterLogType 0x6CC971C 'str w1,[x0,#0x1c]' ->
-    // 'str wzr,[x0,#0x1c]': any later setter call (BuglyManager::SetupUnityLoggerFilter would set Exception=4, which
-    // hides PUN's LogError lines) stores Error(0) instead, so Error and Exception still pass. Not 'ret' (review B of
-    // embMATCH3): with the filter left at Log, Bugly's OnLogMessageReceived re-logs every message through Debug.Log.
-    { "Logger::set_filterLogType: store Error (keep LogError + exceptions visible)",
-      0x6CC971CULL, 0xB9001C01u, 0xB9001C1Fu },
+    // (The two Unity logger words of embMATCH3 moved to DIAG_WORD_PATCHES in trace_targets.h, polish tier 1 A13: they
+    // are applied only with files/cnr_diag, so a player's log stays quiet; the status page switches the marker.)
 };
 #define N_EARLY_WORD_PATCHES ((int)(sizeof(EARLY_WORD_PATCHES) / sizeof(EARLY_WORD_PATCHES[0])))
 
@@ -655,6 +646,11 @@ static void *alloc_exec_near(uintptr_t near) {
 // OnRemoveListener then OnDisable. The embINV trace saw neither because OnEnable threw (CheckWarehouseNewTips) and
 // aborted Show. With that fixed, stock Show also registers and this hook registers a second copy;
 // install_warehouse_unlisten removes that copy on OnDisable.
+// OFF BY DEFAULT since polish tier 1 (A5): device logs embLIVE1/2 showed every WarehouseWindow handler line twice
+// (mDetailToggle pairs ~36 ms apart: two copies of the 26 listeners), i.e. stock Show completes and registers on its
+// own. The pair (this hook + install_warehouse_unlisten) is installed only together and only with the dev marker
+// files/cnr_wh_forcehook (cnr_wh_unlisten_wanted / cnr_wh_forcehook_wanted in trace_targets.h); whguard and the
+// seven null-check words stay.
 static volatile uintptr_t g_wh_forced_inst;   // last WarehouseWindow we force-registered (guards against re-add)
 static void install_force_onaddlistener_hook(uintptr_t base) {
     uintptr_t site = base + 0x4550978ULL;              // WarehouseWindow::OnEnable
@@ -711,37 +707,24 @@ static void install_force_onaddlistener_hook(uintptr_t base) {
 // x16/x17 are the AAPCS64 intra-procedure-call scratch registers: a caller may not expect them preserved
 // across a call, so using them at a function entry is invisible to it (linker veneers do the same).
 // cnr_trace_common saves x0-x15, x17, x18, x29, x30, NZCV and q0-q7, calls cnr_trace_log (the site's optional
-// handler on every hit, then a log line for the first TRACE_MAX hits per site), restores everything and branches to
-// ctx->resume (stub+0x10), which runs the displaced instruction and returns to site+4, or to the address the
-// handler returned. Every target's first word is a position-independent frame push
+// handler on every hit, then, with files/cnr_diag only, a log line for the first TRACE_MAX hits per site), restores
+// everything and branches to ctx->resume (stub+0x10), which runs the displaced instruction and returns to site+4,
+// or to the address the handler returned. Every target's first word is a position-independent frame push
 // (str/stp x30 or sub sp), checked here again: anything PC-relative is refused. The expect word doubles as the
 // decode guard (sites may be HTProtect-encrypted at rest) and the build guard, exactly like EARLY_WORD_PATCHES.
 // The two MutiplayCheatProtect entries are EARLY_STUBS (movz w0,#0 ; ret): their expect is the stub's first
 // word, so they are hooked only after the stub is in place and the displaced word is that movz.
 // Logging goes through __android_log_print, which takes only liblog's own lock; we never hook liblog.
 #define TRACE_MAX 40
-// Per-target flags (embMATCH3):
-//  TF_ARMER  hitting this site (NetworkLogic::Start) arms the TF_ARM sites and resets their hit counters, so
-//            each battle start gets a fresh TRACE_MAX budget for them;
-//  TF_ARM    log only after the first NetworkLogic::Start (never disarmed; budget reset at each Start);
-//  TF_EXC    x0 is an Il2CppException*: log its class name and message;
-//  TF_STR0   x0 is an il2cpp object, usually a String: log the text (or the class name if not a String).
-// All object reads go through process_vm_readv (safe_read), so a bad pointer only prints '?'.
-#define TF_ARMER 1u
-#define TF_ARM   2u
-#define TF_EXC   4u
-#define TF_STR0  8u
-// Optional per-site handler (navmesh loader step, mapsel.c): called on EVERY hit, before the TRACE_MAX budget and the
-// TF_ARM check, with the hooked method's x0..x4. It returns 0 to resume the method, or another address to resume at
-// instead (cnr_ret_stub: return to the caller without running the method; x30 is intact at the entry).
-typedef uintptr_t (*cnr_trace_handler_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4);
-typedef struct { const char *name; uint64_t rva; uint32_t expect; uint32_t flags; cnr_trace_handler_t handler; } cnr_trace_target_t;
-static uintptr_t ms_h_join(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
-static uintptr_t ms_h_press(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
-static uintptr_t ms_h_navload(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
-static uintptr_t ms_h_initai(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
-static uintptr_t ms_h_createroom(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+// The table (TRACE_TARGETS), its flags (TF_FUNC / TF_DIAG and the logging flags TF_ARMER / TF_ARM / TF_EXC / TF_STR0)
+// and the handler type live in trace_targets.h. Since polish tier 1 (A14) only the TF_FUNC entries are installed by
+// default; the TF_DIAG ones, and every per-hit line, need files/cnr_diag (g_diag, read once at the start).
 static void mapsel_battle_start(void);
+// The loader switches (trace_targets.h), read once by the constructor before any thread starts and never changed:
+// g_diag = files/cnr_diag present (full diagnostics), g_wh_forcehook = files/cnr_wh_forcehook present (the embINV
+// WarehouseWindow pair). The status page writes or deletes cnr_diag; the change counts from the next start.
+static int g_diag;
+static int g_wh_forcehook;
 // GameStateManager::ChangeGameStateTo(this, GameStateType state): x1 is the new state. Every hit hands it to libcnrsrv
 // (workshop presence, embLIVE2 F1) once the server has started: no allocation, no lock, no logging here. Always resumes
 // the method.
@@ -760,67 +743,6 @@ static uintptr_t gs_h_pause(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t 
     if (fn) fn((a1 & 0xFFu) ? -1 : -2);
     return 0;
 }
-static const cnr_trace_target_t TRACE_TARGETS[] = {
-    { "LobbyMatchWindow::MatchingGame",               0x43FE914ULL, 0xF81D0FFEu, 0, 0 },
-    { "LobbyMatchCtrl::MatchingJoinRoom",             0x3FAB9D8ULL, 0xF81C0FFEu, 0, ms_h_join },
-    // navmesh loader step: the create-room map selection for the next MatchingJoinRoom (mapsel.c, clear site)
-    { "LobbyCreateRoomWindow::PressMathingButton",    0x43F8504ULL, 0xA9BE57FEu, 0, ms_h_press },
-    { "BattleBtnControl::MatchingAIBattle",           0x35F71E0ULL, 0xA9BE57FEu, 0, 0 },
-    { "PhotonNetwork::set_offlineMode",               0x2EEF11CULL, 0xA9BE57FEu, 0, 0 },
-    { "PhotonNetwork::Disconnect",                    0x2EEBCB8ULL, 0xF81E0FFEu, 0, 0 },
-    { "PhotonNetwork::LeaveRoom",                     0x2EF3C8CULL, 0xD10103FFu, 0, 0 },
-    { "LobbyManager::OnConnectedToMaster",            0x315E234ULL, 0xD10243FFu, 0, 0 },
-    { "LobbyManager::CreateRoom",                     0x315E608ULL, 0xD10503FFu, 0, ms_h_createroom },
-    { "LobbyManager::CreateRoomAddShadowFileFinshed", 0x3160364ULL, 0xD101C3FFu, 0, 0 },
-    { "PhotonNetwork::CreateRoom(s,opt,lobby)",       0x2EF2B34ULL, 0xA9BD5FFEu, 0, 0 },
-    { "PhotonNetwork::CreateRoom(s,opt,lobby,exp)",   0x2EF2894ULL, 0xF81C0FFEu, 0, 0 },
-    { "PhotonNetwork::EnterOfflineRoom",              0x2EF2BA4ULL, 0xF81C0FFEu, 0, 0 },
-    { "LobbyManager::OnJoinedRoom",                   0x315CD74ULL, 0xF81B0FFEu, 0, 0 },
-    { "MapInterface::CheckSystemMapMD5",              0x34AFA7CULL, 0xF81B0FFEu, 0, 0 },
-    { "LobbyWaitingCtrl::Enter",                      0x3FAEA54ULL, 0xF81E0FFEu, 0, 0 },
-    { "LobbyWaitingCtrl::Exit",                       0x3FAEDE0ULL, 0xF81E0FFEu, 0, 0 },
-    { "GameStateManager::ChangeGameStateTo",          0x3EA9AF4ULL, 0xF81C0FFEu, 0, gs_h_state },
-    { "clientapp::OnApplicationPause",                0x3022E78ULL, 0xA9BE57FEu, 0, gs_h_pause },
-    { "NetworkLogic::Start",                          0x33096E0ULL, 0xA9BD5FFEu, TF_ARMER, 0 },
-    { "PhotonNetwork::ConnectUsingSettings(String)",  0x2EF0DECULL, 0xD10143FFu, 0, 0 },
-    { "PhotonCustomExtensions::ConnectUsingSettings", 0x3E985DCULL, 0xD10303FFu, 0, 0 },
-    { "LobbyManager::OnDisconnectedFromPhoton",       0x3161254ULL, 0xF81E0FFEu, 0, 0 },
-    { "LobbyManager::ReMatch",                        0x315FA98ULL, 0xF81E0FFEu, 0, 0 },
-    { "MutiplayCheatProtectCtrl::Enter (stubbed)",    0x3FB5E90ULL, 0x52800000u, 0, 0 },
-    { "LoadScenes::MutiplayCheatProtectEnter (stubbed)", 0x37A3254ULL, 0x52800000u, 0, 0 },
-    // embMATCH3: the battle-scene spawn chain inside NetworkLogic::Start, in call order. The last one that fires
-    // before the managed exception names the failing step (il2cpp shares one throw call per function, so the
-    // helper lr alone only names the function). All but SetMode (which runs before Start, in ChangeScenseTo*) are
-    // TF_ARM: several are shared with the lobby (GetCurEquippedSkin, set_team, AddOrUpdateCustomFlag), so they
-    // stay silent until a battle starts and get a fresh budget at every NetworkLogic::Start (reviews A+B).
-    { "NetworkSceneInfo::SetMode",                    0x333F830ULL, 0xF81E0FFEu, 0, 0 },
-    { "NetworkLogic::InitPlayer",                     0x3309AE4ULL, 0xD102C3FFu, TF_ARM, 0 },
-    { "SkinConfigManager::GetCurEquippedSkin",        0x30E6A0CULL, 0xF81E0FFEu, TF_ARM, 0 },
-    { "GameRPCManager::ModeTeamAllocate",             0x350EB0CULL, 0xD100C3FFu, TF_ARM, 0 },
-    { "PhotonNetwork::Instantiate",                   0x2EF52E8ULL, 0xD10283FFu, TF_ARM | TF_STR0, 0 },
-    { "NetworkLogic::AddLocalPlayerComponent",        0x330C7F4ULL, 0xFC170FEEu, TF_ARM, 0 },
-    { "PlayerLogic::set_team",                        0x326BC8CULL, 0xF81E0FFEu, TF_ARM, 0 },
-    { "NetworkLogic::OnChangedWeapon",                0x330A644ULL, 0xA9BE57FEu, TF_ARM, 0 },
-    { "NetworkLogic::LoadNavMeshScenes",              0x330A77CULL, 0xD102C3FFu, TF_ARM, ms_h_navload },
-    { "NavMesh::AddNavMeshData",                      0x6C68CECULL, 0xA9BE57FEu, TF_ARM, 0 },
-    { "NetworkLogic::InitAllAIPlayer",                0x330B204ULL, 0xFC1D0FE8u, TF_ARM, ms_h_initai },
-    { "NetworkLogic::InitAIPlayer",                   0x330B2E8ULL, 0xD10203FFu, TF_ARM, 0 },
-    { "PhotonNetwork::InstantiateSceneObject",        0x2EF58B8ULL, 0xD10303FFu, TF_ARM | TF_STR0, 0 },
-    { "CommonCtrl::ReqUpdateAvatarRecord",            0x3F427ACULL, 0xF81D0FFEu, TF_ARM, 0 },
-    { "CommonCtrl::AddOrUpdateCustomFlag",            0x3F3C2B4ULL, 0xA9BE57FEu, TF_ARM, 0 },
-    { "NetworkLogic::DelayMutiplayPlayerJoined",      0x330AED8ULL, 0xF81E0FFEu, TF_ARM, 0 },
-    { "NetworkLogic.<DelayMutiplayPlayerJoined>::MoveNext", 0x3338AF8ULL, 0xF81E0FFEu, TF_ARM, 0 },
-    // Generic sinks, armed by NetworkLogic::Start. For the three il2cpp throw helpers lr-4 is the managed
-    // faulting call site. The NRE/IOOR helpers take no arguments (x0 is junk). For vm::Exception::Raise the lr
-    // points inside the helper that called it, not at managed code; it also misses rethrows.
-    { "il2cpp raise NullReferenceException",          0x2BC1CECULL, 0xF81F0FFEu, TF_ARM, 0 },
-    { "il2cpp raise IndexOutOfRangeException",        0x2BC1CF4ULL, 0xF81F0FFEu, TF_ARM, 0 },
-    { "il2cpp_codegen_raise_exception",               0x2BC1BB8ULL, 0xF81F0FFEu, TF_ARM | TF_EXC, 0 },
-    { "il2cpp vm::Exception::Raise",                  0x2C3E0A0ULL, 0xA9BF4FFEu, TF_ARM | TF_EXC, 0 },
-    { "Debug::LogError(Object)",                      0x6C983B8ULL, 0xA9BE57FEu, TF_ARM | TF_STR0, 0 },
-    { "ObsoleteResources::LoadAsset",                 0x48DB7F4ULL, 0xF81D0FFEu, TF_ARM | TF_STR0, 0 },
-};
-#define N_TRACE_TARGETS ((int)(sizeof(TRACE_TARGETS) / sizeof(TRACE_TARGETS[0])))
 
 typedef struct { const char *name; uint32_t hits; uintptr_t resume; uint32_t flags; cnr_trace_handler_t handler; } cnr_trace_ctx_t;
 static cnr_trace_ctx_t g_trace_ctx[N_TRACE_TARGETS];
@@ -833,6 +755,7 @@ static int safe_read(uintptr_t addr, void *out, size_t len) {
     return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == (ssize_t)len ? 0 : -1;
 }
 
+// All object reads of the trace lines go through process_vm_readv (safe_read), so a bad pointer only prints '?'.
 // il2cpp class name of an object: *(*(obj)+0x10). Writes "?" on any failure.
 static void trace_class_name(uintptr_t obj, char *buf, size_t cap) {
     uintptr_t klass = 0, np = 0;
@@ -877,6 +800,8 @@ uintptr_t cnr_trace_log(cnr_trace_ctx_t *c, uintptr_t a0, uintptr_t a1, uintptr_
         uintptr_t alt = c->handler(a0, a1, a2, a3, a4);
         if (alt) resume = alt;
     }
+    // quiet (no files/cnr_diag): a functional hook logged its one line at install; nothing per hit
+    if (!cnr_trace_logs_hits(c->flags, g_diag)) return resume;
     if ((c->flags & TF_ARM) && !__atomic_load_n(&g_trace_armed, __ATOMIC_ACQUIRE)) return resume;
     uint32_t n = __atomic_add_fetch(&c->hits, 1, __ATOMIC_RELAXED);
     if (n <= TRACE_MAX && (c->flags & (TF_EXC | TF_STR0))) {
@@ -1070,10 +995,16 @@ static int install_trace(uintptr_t base, int i) {
 // launch via il2cpp (set static NetworkSceneInfo.mIsAIBattle + call PhotonNetwork.set_offlineMode) once the full
 // runtime launch sequence is understood.)
 
+// Set by the gate thread once install_warehouse_unlisten succeeded (only with files/cnr_wh_forcehook).
+static volatile int g_wh_unlisten_ok;
+
+// The embINV WarehouseWindow forcehook, half of the pair (see install_force_onaddlistener_hook): only with the dev
+// marker files/cnr_wh_forcehook AND an installed whunlisten (gate thread, ~8 s earlier). Off by default (A5).
 static void install_fix_hooks(uintptr_t base) {
-    // The inventory fix: force WarehouseWindow::OnAddListener from OnEnable so the window registers its 0x5A6
-    // weapon-list listener. Stock Show also registers; whunlisten (gate thread) removes the second copy on OnDisable.
-    install_force_onaddlistener_hook(base);
+    int unl = __atomic_load_n(&g_wh_unlisten_ok, __ATOMIC_ACQUIRE);
+    if (cnr_wh_forcehook_wanted(g_wh_forcehook, unl)) install_force_onaddlistener_hook(base);
+    else if (g_wh_forcehook) LOGW("forcehook: not installed: whunlisten is not in place (the pair goes in together or not at all)");
+    else LOGI("warehouse: stock listener lifecycle (forcehook pair off; files/cnr_wh_forcehook re-installs it)");
 }
 
 // ---- embMATCH5: empty NoTeam spawn list falls back to all_Spawn ----------------------------------------
@@ -1166,7 +1097,8 @@ static int install_warehouse_tips_guard(uintptr_t base) {
 // pairs (verified), so in OnDisable, right after the stock removal, we remove the forcehook's copy for the instance it
 // registered and clear g_wh_forced_inst. Balanced either way: 2 adds/2 removes when OnEnable completes; if OnEnable
 // throws again it is 1/1 plus a no-op removal (EventCenter only LogErrors, never throws, for a missing listener).
-// Known cost (follow-up): while the window is open each WarehouseWindow handler runs twice per broadcast.
+// Known cost: while the window is open each WarehouseWindow handler runs twice per broadcast (device logs embLIVE1/2),
+// which is why polish tier 1 turned the pair off by default (marker files/cnr_wh_forcehook brings it back).
 //   tramp: ldr x17,=&g_wh_forced_inst ; ldr x16,[x17] ; cmp x16,x0 ; b.ne orig ; str xzr,[x17]
 //          save x0/x1/x30 ; mov x1,#0 ; blr OnRemoveListener ; restore
 //   orig:  stp x30,x21,[sp,#-0x20]! (displaced) ; ldr x16,=site+4 ; br x16
@@ -1214,6 +1146,34 @@ static int install_warehouse_unlisten(uintptr_t base) {
 // the Tier 1/2 AI word patches. See ai_hooks.c and docs/design/ai-behaviour.md.
 #include "ai_hooks.c"
 
+// One gate-thread pass over an expect-checked early word table: write every word that reads back as its expect (decoded,
+// right build) and mark it done. Returns how many entries finished in this pass.
+static int apply_early_words(const cnr_word_patch_t *tab, int n, int *done, int tick) {
+    int fin = 0;
+    for (int i = 0; i < n; i++) {
+        if (done[i]) continue;
+        const cnr_word_patch_t *p = &tab[i];
+        uintptr_t at = g_il2cpp_base + p->rva;
+        uint32_t w = 0;
+        if (read_word(at, &w) != 0) continue;
+        if (w != p->expect) continue; // not decoded yet (or a different build)
+        int rc = write_word(at, p->word);
+        if (rc == 0) LOGI("gate: %s @%p %08x -> %08x after %d ms", p->name, (void *)at, w, p->word, tick * 10);
+        else         LOGW("gate: %s @%p FAILED (mprotect errno=%d)", p->name, (void *)at, -rc);
+        done[i] = 1; fin++;
+    }
+    return fin;
+}
+
+static void log_early_words_pending(const cnr_word_patch_t *tab, int n, const int *done) {
+    for (int i = 0; i < n; i++) {
+        if (done[i]) continue;
+        uint32_t w = 0;
+        read_word(g_il2cpp_base + tab[i].rva, &w);
+        LOGW("gate: %s NOT applied: word %08x, expected %08x", tab[i].name, w, tab[i].expect);
+    }
+}
+
 static void *gate_thread(void *_unused) {
     (void)_unused;
     for (int i = 0; i < 2000 && g_il2cpp_base == 0; i++) { // up to ~20 s
@@ -1227,12 +1187,22 @@ static void *gate_thread(void *_unused) {
     int bdone[N_GATE_PATCHES]; memset(bdone, 0, sizeof(bdone));
     int sdone[N_EARLY_STUBS]; memset(sdone, 0, sizeof(sdone));
     int wdone[N_EARLY_WORD_PATCHES]; memset(wdone, 0, sizeof(wdone));
+    int ddone[N_DIAG_WORD_PATCHES]; memset(ddone, 0, sizeof(ddone));
     int tdone[N_TRACE_TARGETS]; memset(tdone, 0, sizeof(tdone));
     int fbdone = 0;
     int whdone = 0;
-    int wudone = 0;
+    int wudone = !cnr_wh_unlisten_wanted(g_wh_forcehook);   // whunlisten only with the forcehook marker (A5)
     int aiw = 1, t3done = 0;
-    int left = N_GATE_PATCHES + N_EARLY_STUBS + N_EARLY_WORD_PATCHES + N_TRACE_TARGETS + 1 + 1 + 1 + 2; // +1 spawn fallback, +1 warehouse tips guard, +1 warehouse unlisten, +2 AI words/T3 hooks
+    // +1 spawn fallback, +1 warehouse tips guard, (+1 warehouse unlisten), +2 AI words/T3 hooks; the diagnostic trace
+    // entries and the logger words only with files/cnr_diag (A13/A14)
+    int left = N_GATE_PATCHES + N_EARLY_STUBS + N_EARLY_WORD_PATCHES + 1 + 1 + (wudone ? 0 : 1) + 2;
+    int ntrace = 0;
+    for (int i = 0; i < N_TRACE_TARGETS; i++) {
+        if (cnr_trace_wanted(TRACE_TARGETS[i].flags, g_diag)) { left++; ntrace++; } else tdone[i] = 1;
+    }
+    if (g_diag) left += N_DIAG_WORD_PATCHES; else for (int i = 0; i < N_DIAG_WORD_PATCHES; i++) ddone[i] = 1;
+    LOGI("diag: %s: %d of %d entry-trace hooks, logger words %s", g_diag ? "files/cnr_diag present, full diagnostics"
+         : "quiet log (files/cnr_diag absent; status page switch)", ntrace, N_TRACE_TARGETS, g_diag ? "on" : "off");
     for (int tick = 0; tick < 3000 && left > 0; tick++) { // poll every 10 ms, up to ~30 s
         for (int i = 0; i < N_GATE_PATCHES; i++) {
             if (bdone[i]) continue;
@@ -1260,21 +1230,15 @@ static void *gate_thread(void *_unused) {
             else         LOGW("gate: %s @%p FAILED (mprotect errno=%d)", p->name, (void *)at, -rc);
             sdone[i] = 1; left--;
         }
-        for (int i = 0; i < N_EARLY_WORD_PATCHES; i++) {
-            if (wdone[i]) continue;
-            const cnr_word_patch_t *p = &EARLY_WORD_PATCHES[i];
-            uintptr_t at = g_il2cpp_base + p->rva;
-            uint32_t w = 0;
-            if (read_word(at, &w) != 0) continue;
-            if (w != p->expect) continue; // not decoded yet (or a different build)
-            int rc = write_word(at, p->word);
-            if (rc == 0) LOGI("gate: %s @%p %08x -> %08x after %d ms", p->name, (void *)at, w, p->word, tick * 10);
-            else         LOGW("gate: %s @%p FAILED (mprotect errno=%d)", p->name, (void *)at, -rc);
-            wdone[i] = 1; left--;
-        }
+        left -= apply_early_words(EARLY_WORD_PATCHES, N_EARLY_WORD_PATCHES, wdone, tick);
+        left -= apply_early_words(DIAG_WORD_PATCHES, N_DIAG_WORD_PATCHES, ddone, tick);   // all done unless g_diag
         if (!fbdone && install_spawn_fallback(g_il2cpp_base) != 0) { fbdone = 1; left--; }
         if (!whdone && install_warehouse_tips_guard(g_il2cpp_base) != 0) { whdone = 1; left--; }
-        if (!wudone && install_warehouse_unlisten(g_il2cpp_base) != 0) { wudone = 1; left--; }
+        if (!wudone) {
+            int r = install_warehouse_unlisten(g_il2cpp_base);
+            if (r > 0) __atomic_store_n(&g_wh_unlisten_ok, 1, __ATOMIC_RELEASE);
+            if (r != 0) { wudone = 1; left--; }
+        }
         if (aiw && apply_ai_word_patches(g_il2cpp_base) == 0) { aiw = 0; left--; }
         if (!t3done && install_ai_hooks(g_il2cpp_base) != 0) { t3done = 1; left--; }
         // Entry-trace hooks go last in the tick, so a stub/word patch at the same site is already in place.
@@ -1299,20 +1263,15 @@ static void *gate_thread(void *_unused) {
         LOGW("gate: %s NOT applied: first word %08x, expected %08x",
              EARLY_STUBS[i].name, w, EARLY_STUBS[i].expect);
     }
-    for (int i = 0; i < N_EARLY_WORD_PATCHES; i++) {
-        if (wdone[i]) continue;
-        uint32_t w = 0;
-        read_word(g_il2cpp_base + EARLY_WORD_PATCHES[i].rva, &w);
-        LOGW("gate: %s NOT applied: word %08x, expected %08x",
-             EARLY_WORD_PATCHES[i].name, w, EARLY_WORD_PATCHES[i].expect);
-    }
+    log_early_words_pending(EARLY_WORD_PATCHES, N_EARLY_WORD_PATCHES, wdone);
+    log_early_words_pending(DIAG_WORD_PATCHES, N_DIAG_WORD_PATCHES, ddone);
     for (int i = 0; i < N_TRACE_TARGETS; i++) {
         if (tdone[i]) continue;
         uint32_t w = 0;
         read_word(g_il2cpp_base + TRACE_TARGETS[i].rva, &w);
         LOGW("trace: %s NOT hooked: first word %08x, expected %08x", TRACE_TARGETS[i].name, w, TRACE_TARGETS[i].expect);
     }
-    if (!wudone) LOGW("whunlisten: NOT applied (WarehouseWindow::OnDisable not readable)");
+    if (!wudone) LOGW("whunlisten: NOT applied (WarehouseWindow::OnDisable not readable)"); // (only with the marker)
     if (!whdone) LOGW("whguard: NOT applied (WarehouseWindow::CheckWarehouseNewTips not readable)");
     if (!fbdone) {
         uint32_t w = 0, wc = 0, w3 = 0;
@@ -1439,7 +1398,7 @@ static void *patch_thread(void *_unused) {
     int gok = 0;
     for (int i = 0; i < N_WORD_GROUPS; i++) gok += apply_word_group(g_il2cpp_base, i);
     LOGI("showall-group: %d/%d word groups live", gok, N_WORD_GROUPS);
-    install_fix_hooks(g_il2cpp_base); // install the inventory fix (force WarehouseWindow::OnAddListener)
+    install_fix_hooks(g_il2cpp_base); // the embINV forcehook, only with files/cnr_wh_forcehook (off by default)
     return 0;
 }
 
@@ -1510,6 +1469,11 @@ static void install_crash_reporter(void) {
 __attribute__((constructor))
 static void cnr_boot_init(void) {
     LOGI("constructor; pid=%d spawning boot threads", getpid());
+    // The loader switches, read once here (before any thread) from the app's files dir (trace_targets.h).
+    g_diag = access(CNR_FILES_DIR "/" CNR_MARKER_DIAG, F_OK) == 0;
+    g_wh_forcehook = access(CNR_FILES_DIR "/" CNR_MARKER_WH_FORCEHOOK, F_OK) == 0;
+    LOGI("switches: diagnostics %s (files/" CNR_MARKER_DIAG "), warehouse forcehook pair %s (files/" CNR_MARKER_WH_FORCEHOOK ")",
+         g_diag ? "ON" : "off", g_wh_forcehook ? "ON" : "off");
     install_crash_reporter();
     pthread_t t;
     // No anti-kill threads (emb-htC): the NetEase detector libs (libNetHTProtect/libhtpcrash/libnms) are inert hollow

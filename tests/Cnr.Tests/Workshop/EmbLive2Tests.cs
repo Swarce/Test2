@@ -542,10 +542,12 @@ public sealed class EmbLive2Tests : IDisposable
             if (File.Exists(Path.Combine(d.FullName, "Cnr.slnx"))) { root = d.FullName; break; }
         Assert.NotNull(root);
         var boot = File.ReadAllText(Path.Combine(root!, "hosts", "embedded", "native", "boot.c"));
+        // the trace table moved to trace_targets.h (polish tier 1); both hooks are functional (installed without cnr_diag)
+        var table = File.ReadAllText(Path.Combine(root!, "hosts", "embedded", "native", "trace_targets.h"));
         Assert.Contains("dlsym(h, \"cnr_game_state\")", boot);
-        Assert.Contains("{ \"GameStateManager::ChangeGameStateTo\",          0x3EA9AF4ULL, 0xF81C0FFEu, 0, gs_h_state }", boot);
+        Assert.Contains("{ \"GameStateManager::ChangeGameStateTo\",          0x3EA9AF4ULL, 0xF81C0FFEu, TF_FUNC, gs_h_state }", table);
         // review R1: the stock pause callback (stp x30, x21, [sp, #-0x20]!) feeds the pseudo-states -1 / -2
-        Assert.Contains("{ \"clientapp::OnApplicationPause\",                0x3022E78ULL, 0xA9BE57FEu, 0, gs_h_pause }", boot);
+        Assert.Contains("{ \"clientapp::OnApplicationPause\",                0x3022E78ULL, 0xA9BE57FEu, TF_FUNC, gs_h_pause }", table);
         Assert.Contains("if (fn) fn((a1 & 0xFFu) ? -1 : -2);", boot);
         Assert.Equal(-1, WorkshopPresence.PausedState);
         Assert.Equal(-2, WorkshopPresence.ResumedState);

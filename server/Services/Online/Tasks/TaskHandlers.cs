@@ -20,7 +20,7 @@ namespace Cnr.Services.Online.Tasks;
 public static class TaskRules
 {
     // TaskType (riovox.protocol.common.enum.TaskType).
-    public const uint TypeDaily = 0, TypeDailyCombatReward = 10;
+    public const uint TypeDaily = 0, TypeVip = 2, TypeDailyCombatReward = 10;
     /// <summary>The achievement families (ACH_UGC 3, ACH_Classic 4, ACH_Adventure 5, ACH_BattleSeason 6, ACH_Common 7,
     /// ACH_Mutation 12), counted in TaskNotify.achievementCount.</summary>
     public static readonly IReadOnlySet<uint> AchievementTypes = new HashSet<uint> { 3, 4, 5, 6, 7, 12 };
@@ -54,10 +54,27 @@ public static class TaskRules
         _ => null,
     };
 
+    /// <summary>
+    /// VIP daily rewards (polish tier 1, A3): a VIP-type task without a processName is done while its VIP is active
+    /// (expiry after now). Only the tasks whose VIP type is known are listed: 7001, the crafting VIP's daily reward
+    /// (<c>VIPDailyRewardWindow::RefreshCraftVipRewardInfo</c> 0x40F2C28 enables the button on IsVIP(1);
+    /// <c>GetCraftVipReward</c> 0x40F2FE8 claims task 7001). 7002 (targetNum 3) has no caller in that window and stays a
+    /// stored counter until its UI is found.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<uint, uint> VipTaskType = new Dictionary<uint, uint> { [7001] = 1 };
+
+    /// <summary>The VIP type behind <paramref name="r"/> when it is a VIP-derived task, else null.</summary>
+    public static uint? VipOf(TaskRow r)
+        => r.Type == TypeVip && string.IsNullOrEmpty(r.ProcessName) && VipTaskType.TryGetValue(r.Id, out var v) ? v : null;
+
+    /// <summary>True while the VIP of <paramref name="vipType"/> has not expired (BenefitState.Vips: type -> expiry).</summary>
+    public static bool VipActive(LocalAccount a, uint vipType, ulong now) => a.Online.Benefit.Vips.GetValueOrDefault(vipType) > now;
+
     /// <summary>Current progress of <paramref name="r"/> (today's for a daily task).</summary>
     public static int CurNum(LocalAccount a, TaskRow r, ulong now)
     {
         if (Derived(a, r) is { } d) return d;
+        if (VipOf(r) is { } vip) return VipActive(a, vip, now) ? (int)Math.Min(r.TargetNum, int.MaxValue) : 0;
         var t = a.Online.Tasks;
         if (IsDaily(r)) return t.DailyStamp == Periods.DayStart(now) ? (int)Math.Min(t.DailyProgress.GetValueOrDefault(r.Id), int.MaxValue) : 0;
         return (int)Math.Min(t.Progress.GetValueOrDefault(r.Id), int.MaxValue);

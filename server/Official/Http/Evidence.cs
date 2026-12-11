@@ -48,6 +48,30 @@ public sealed class OfficialEvidence(ISeenIds? seen = null)
         lock (_lock) return position == 0 || (_positions.TryGetValue(listKey, out var s) && s.Contains(position));
     }
 
+    /// <summary>The A8 (GetShareFileVersionInfo) first-page cursor: the client opens the version panel with cursorId
+    /// 0xFFFFFFFF and isIncreasing false (<c>UGCPreviewWindow::ShowDetailPanel</c> 0x2F8ABFC; polish tier 1, A4). The
+    /// cursor is a version bound ("below the newest"), so that value is the history's first page, like position 0 of a
+    /// list.</summary>
+    public const long VersionFirstPage = 0xFFFFFFFF;
+
+    /// <summary>The paging key of one share's version history in one direction.</summary>
+    public static string VersionKey(ulong shareId, bool increasing) => $"A8|{shareId}|{(increasing ? 1 : 0)}";
+
+    /// <summary>A8 cursors: 0, the decreasing first page 0xFFFFFFFF, or a version an earlier A8 answer listed for the
+    /// same share (in either direction).</summary>
+    public bool AllowsVersionCursor(ulong shareId, bool increasing, long cursor)
+        => (!increasing && cursor == VersionFirstPage) || AllowsPosition(VersionKey(shareId, increasing), cursor);
+
+    /// <summary>Record the versions an A8 answer listed as later cursors of that share (both directions).</summary>
+    internal void AddVersions(ulong shareId, IEnumerable<uint> versions)
+    {
+        foreach (var v in versions)
+        {
+            AddPosition(VersionKey(shareId, false), v);
+            AddPosition(VersionKey(shareId, true), v);
+        }
+    }
+
     /// <summary>GetShareFileRank's magicNumbers (design §5.2, §9.2; V, all.fds: request field 7, response field 3
     /// nextMagicNumbers): page 1 (position 0) sends none; a later page must echo exactly the nextMagicNumbers of the
     /// answer that handed out its cursor for the same list key (the newest such answer, if one cursor came twice).</summary>

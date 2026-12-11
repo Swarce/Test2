@@ -212,7 +212,13 @@ special offers, weapon rebuild cards and the products whose names are constants 
 fund `specialoffer10dollar`/`GrowthFund`, GemBoost `specialoffer3dollar`/`GemBoost` (VIP type 4, 15 days, INFERRED),
 Social VIP `socialpack` (30 days), crafting VIP `craftingvip7days` / `craftingvip30days` (VIP type 1); every coupon spent fills the cumulative recharge
 counter), special offers generated per day by weight and level, the FestivalGacha event VIP (draws, collections, gift
-records, task counters) and the cumulative recharge rewards. Xmas event items start at 1000 and gain 500 a day. Theme
+records, task counters) and the cumulative recharge rewards. The recharge tiers are the six rows the client's event
+window bakes in (`CumulativeRechargeEventCtrl::CreateTiers` 0x369C058 / `.cctor` 0x369D1F8; polish tier 1, A2): 60 gift
+boxes x10; 300 x25; 900 x25 + icon frame 169; 1600 x50 + spray 67; 2800 x50 + background frame 17; 3888 x100 + armor
+446, pushed the same in ConfigNotify 23 (the window ignores the pushed tiers; the old INFERRED 980 / 1980 / 3280 / 6480
+never matched a claim and simply stay unmatched in an old save). The crafting VIP's daily reward (task 7001, type VIP,
+no processName) counts as done while VIP type 1 is active (`VIPDailyRewardWindow::GetCraftVipReward` 0x40F2FE8); 7002
+has no known UI and stays a stored counter. Xmas event items start at 1000 and gain 500 a day. Theme
 chests are not implemented: `SlotCandyTreasureBox` is always refused (NotInEvent) and no CandyTreasureBoxes notify is
 sent; `ThemeChests` only opens the candy window (ServerSwitches 64/65), so leave it off. Retired events (light
 chaser, moon light, lucky money, event energy, time-limited games, ...) are refused.

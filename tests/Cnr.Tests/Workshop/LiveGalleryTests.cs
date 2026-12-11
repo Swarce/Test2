@@ -471,6 +471,44 @@ public sealed class LiveGalleryTests : IDisposable
     }
 
     [Fact]
+    public async Task Official_suits_are_served_with_mapped_item_ids_and_raw_ids_still_resolve()
+    {
+        // polish tier 1, A1 (L3: "BatchDownloadShareFiles -> 0 of 5 snapshot(s)" and a KeyNotFound per raw id)
+        var e = Env();
+        await e.Rank(1, 1, 0, 12);                                            // weapons 1-12 seen
+        var suits = await e.Rank(8, 1, 0, 12);
+        Assert.Equal(2, suits.Count);
+        var config = OnlineKit.Field(suits[0], 23);
+        var items = LiveEnv.Items(config, 1);
+        Assert.Equal([B + FakeCatalogue.ShareId(1, 5), B + FakeCatalogue.ShareId(1, 6)], items.Select(i => CommonCodec.Varints(i)[1]));
+        Assert.Equal([1ul, 1ul], items.Select(i => CommonCodec.Varints(i)[2]));          // type kept
+        Assert.Equal(2ul, CommonCodec.Varints(items[0])[3]);                              // subType kept
+
+        ulong raw5 = FakeCatalogue.ShareId(1, 5), raw6 = FakeCatalogue.ShareId(1, 6);
+        // preview with the mapped ids (what a fresh client sends) and with raw ids (a suit cached before the fix):
+        // each entry comes back under the id that was sent
+        var mapped = await e.Dispatch("BatchDownloadShareFiles", w => w.LenField(1, Packed(B + raw5, B + raw6)));
+        Assert.Equal([B + raw5, B + raw6], LiveEnv.Items(mapped, 1).Select(x => CommonCodec.Varints(x)[1]));
+        var rawBatch = await e.Dispatch("BatchDownloadShareFiles", w => w.LenField(1, Packed(raw5, raw6)));
+        Assert.Equal([raw5, raw6], LiveEnv.Items(rawBatch, 1).Select(x => CommonCodec.Varints(x)[1]));
+        // a raw id nobody handed out is not looked up: absent, and nothing is sent for it
+        int before = e.Http.Requests.Count;
+        Assert.Empty(LiveEnv.Items(await e.Dispatch("BatchDownloadShareFiles", w => w.LenField(1, Packed(FakeCatalogue.ShareId(1, 30)))), 1));
+        Assert.Equal(before, e.Http.Requests.Count);
+
+        // use: mapped ids copy, keyed by the sent id; raw ids too; an unknown raw id alone is TARGET_FILE_INVALID
+        var use = await e.Dispatch("BuySuit", w => w.LenField(4, Packed(B + raw5, B + raw6)));
+        Assert.Equal([B + raw5, B + raw6], LiveEnv.Items(use, 2).Select(x => CommonCodec.Varints(x)[1]));
+        var useRaw = await e.Dispatch("BuySuit", w => w.LenField(4, Packed(raw5)));
+        Assert.Equal([raw5], LiveEnv.Items(useRaw, 2).Select(x => CommonCodec.Varints(x)[1]));
+        Assert.Equal(2u, e.K.Acc.Online.Ugc.OfficialDownloads[B + raw5]);              // bookkeeping under the mapped id
+        Assert.Contains(e.K.Acc.Online.Ugc.Files, f => f.CopiedFrom == B + raw5);
+        var unknown = await e.Dispatch("BuySuit", w => w.LenField(4, Packed(FakeCatalogue.ShareId(1, 30))));
+        Assert.Equal((ulong)UgcApi.BuySuitTargetInvalid, CommonCodec.Varints(unknown)[1]);
+        Assert.Equal(0, e.Http.Count("Copy") + e.Http.Count("BuySuit"));
+    }
+
+    [Fact]
     public async Task Batch_downloads_and_suits_of_official_items_keep_one_overall_deadline()
     {
         // F3: one request that fetches several official items has ONE deadline (not 25 s per item); items fetched in

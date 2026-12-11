@@ -104,6 +104,13 @@ internal sealed class FakeCatalogue : IHttpSender
             w.OptFloat(18, 4f);
             var p = Property(type);
             if (p.Length > 0) w.LenField(22, p);
+            // a suit's SuitConfig{1 items rep SuitItem{1 shareId, 2 type, 3 subType}}: raw official ids of weapons 5 and 6
+            if (type == 8)
+                w.LenField(23, Msg(c =>
+                {
+                    c.LenField(1, Msg(it => { it.OptVarint(1, ShareId(1, 5)); it.OptVarint(2, 1); it.OptVarint(3, 2); }));
+                    c.LenField(1, Msg(it => { it.OptVarint(1, ShareId(1, 6)); it.OptVarint(2, 1); }));
+                }));
             switch (MixedExtra ? i % 4 : 0)
             {
                 case 0: w.LenField(28, Msg(e => { e.PackedUInt32(1, [5]); e.OptVarint(2, 300); })); break;   // systemTags [5], couponPrice 300

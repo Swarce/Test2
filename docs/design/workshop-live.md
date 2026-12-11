@@ -63,6 +63,19 @@ server, and the tests use only synthetic fakes.
   scrolling). Every item the server sends, official or your own, now carries `extraData` (the tags as sent, never a
   coupon price, so no coupon dialog), and a weapon's property always carries its own `extraData` (the preview reads its
   level). Device-confirmed in embLIVE3: no client NullReferenceException (docs/STATUS.md, embLIVE3 device result).
+- **Official suits** (polish tier 1, A1): a suit's `config` (ShareFileData field 23, `SuitConfig{1 items rep
+  SuitItem{1 shareId, 2 type, 3 subType}}`) names its items by official share id. Those ids are mapped like every other
+  official id (other bytes kept as sent; an item that cannot be mapped is dropped), so the suit preview
+  (`BatchDownloadShareFiles`) and "use suit" (`BuySuit`) ask for ids the server knows. Before the fix they went out raw
+  (embLIVE3: `0 of 5 snapshot(s)` and a client `KeyNotFoundException` per suit). A raw official id a phone kept from
+  an earlier visit is still recognised when it is below 2^32 (own ids are avatarId*100000+n, about 1e12), is not one
+  of your shares and an official answer handed it out; the answer then carries the id the client sent. Expected; to be
+  confirmed on a device.
+- **Version history** (polish tier 1, A4): the panel asks with `cursorId` 0xFFFFFFFF, decreasing, count 10
+  (`UGCPreviewWindow::ShowDetailPanel` 0x2F8ABFC): the cursor is a version bound, not an offset. Your own items list
+  the versions below the cursor newest first (increasing: above it, oldest first); official items read the history live
+  once the gate accepts 0xFFFFFFFF as the first page, and later pages only with a version an earlier answer listed for
+  that item. Before the fix every answer was `0 version(s)`. Expected; to be confirmed on a device.
 - **When anything fails** (no network, a slow answer, the official side refusing): the player simply sees fewer items
   (the local gallery), a default tile instead of a preview, or a "download failed" message for a copy. Nothing hangs
   longer than its budget and no error is turned into a sign-in prompt.

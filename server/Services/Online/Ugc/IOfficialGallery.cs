@@ -100,6 +100,11 @@ public interface IOfficialGallery : IAsyncDisposable
     /// <summary>The item and its Data for a local copy, or null. Never sends an official copy call.</summary>
     Task<OfficialCopySource?> CopySourceAsync(bool shadow, ulong officialId, CancellationToken ct);
 
+    /// <summary>True when an official answer handed out share <paramref name="officialId"/> (this run or the persistent
+    /// seen set); no traffic. Lets a RAW official id that the client kept from an unmapped suit config (polish tier 1, A1)
+    /// be recognised: local ids are avatarId*100000+n (at least 1e12), so an id below 2^32 is never local.</summary>
+    bool KnowsShare(ulong officialId);
+
     /// <summary>A cached official share (no traffic), or null.</summary>
     byte[]? CachedShare(ulong officialId);
 

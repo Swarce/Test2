@@ -56,6 +56,7 @@ public sealed class ProfileApiHandlers
         api.Register(new ApiHandler("rank", "GetAvailableRank", h.GetAvailableRank));
         api.Register(new ApiHandler("rank", "GetRankRewards", h.GetRankRewards));
         api.Register(new ApiHandler("rank", "GetBattleSeasonSoloRank", h.GetBattleSeasonSoloRank));
+        api.Register(new ApiHandler("rank", "GetBannedBattleSeasonWeapons", h.GetBannedBattleSeasonWeapons));
         api.Register(new ApiHandler("social", "GetAvatarsAllData", h.GetAvatarsAllData));
         api.Register(new ApiHandler("social", "GetAvatarsShareData", h.GetAvatarsShareData));
         api.Register(new ApiHandler("battle-statistic", "GetAvatarsBattleLevel", h.GetAvatarsBattleLevel));
@@ -271,6 +272,14 @@ public sealed class ProfileApiHandlers
         var req = Fields.Parse(c, out _);
         Log.Info("api", $"<- GetBattleSeasonSoloRank(id={req.Varint(1)}) -> rank=0");
         return ApiResult.Ok(ProfileApiCodec.RankPkg + "GetBattleSeasonSoloRankResponse", ProfileApiCodec.BattleSeasonSoloRankResponse());
+    }
+
+    /// <summary>GetBannedBattleSeasonWeaponsRequest -&gt; an empty answer: no weapon is banned offline. Was the last
+    /// request on the FALLBACK path (api.fallback=1 in the embLIVE1/2 logs; polish tier 1, A16).</summary>
+    public ApiResult GetBannedBattleSeasonWeapons(ApiCall c)
+    {
+        Log.Debug("api", "<- GetBannedBattleSeasonWeapons -> none banned");
+        return ApiResult.Ok(ProfileApiCodec.RankPkg + "GetBannedBattleSeasonWeaponsResponse", []);
     }
 
     // ---- social ---------------------------------------------------------------------------------------------

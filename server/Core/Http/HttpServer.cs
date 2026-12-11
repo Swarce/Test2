@@ -111,7 +111,9 @@ public sealed class HttpServer : IAsyncDisposable
                     : !connection.Contains("close", StringComparison.OrdinalIgnoreCase);
                 await WriteResponse(stream, resp, keepAlive, headOnly: req.Method == "HEAD");
                 Stats.Inc("http.req");
-                Log.Info("req", $"{req.Method} {req.Path} in={req.Body.Length} -> {resp.Status} out={resp.Body.Length} {sw.ElapsedMilliseconds}ms");
+                Log.Write(resp.Quiet ? LogLevel.Debug : LogLevel.Info, "req",
+                    $"{req.Method} {req.Path} in={req.Body.Length} -> {resp.Status} out={resp.Body.Length} {sw.ElapsedMilliseconds}ms"
+                    + (resp.LogNote != null ? $" ({resp.LogNote})" : ""));
                 if (!keepAlive) return;
             }
         }

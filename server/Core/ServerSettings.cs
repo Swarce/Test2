@@ -35,6 +35,11 @@ public sealed class ServerSettings
     /// installed APK itself. Read at runtime only, never copied.</summary>
     public string? GameApk { get; set; }
 
+    /// <summary>The app's files dir where libcnrboot looks for its marker files (the embedded host sets it; null on the
+    /// desktop, which then shows no loader switches). The status page's diagnostics switch writes or deletes
+    /// <c>cnr_diag</c> there; the loader reads it once at the next start.</summary>
+    public string? LoaderFilesDir { get; set; }
+
     public string LogDir => Path.Combine(DataDir, "logs");
     public string SaveDir => Path.Combine(DataDir, "saves");
 

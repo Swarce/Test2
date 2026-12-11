@@ -1,0 +1,167 @@
+// The loader's entry-trace table and its diagnostics switch (polish tier 1, A13/A14; checker K1.1/K1.2/K7.1).
+// Platform-free: boot.c includes it near the top, and diag_selftest.c (a host test run by build-boot.sh) includes it
+// with dummy handlers to check the table's tags, the per-build counts and the install rules. No game code: only RVAs,
+// expected instruction words and our own names.
+//
+// Switches (marker files in the app's files dir, read ONCE at the loader's start; the player cannot reach that dir, so
+// the in-app status page writes or deletes them: server/Services/LoaderSwitches.cs):
+//   cnr_diag          present = full diagnostics: the TF_DIAG entry traces, the per-hit lines of the TF_FUNC entries
+//                     and the two Unity logger words (DIAG_WORD_PATCHES), which keep stock Debug.LogError lines and
+//                     managed exception stacks in the log. Absent (the default for players) = a quiet log: only the
+//                     TF_FUNC hooks are installed, each logs one line at install and nothing per hit.
+//   cnr_wh_forcehook  present = re-install the embINV WarehouseWindow pair (forcehook on OnEnable + whunlisten on
+//                     OnDisable). Off by default since polish tier 1 (A5): the stock lifecycle registers the listeners
+//                     itself, and the pair made every inventory handler run twice. Dev fallback only (no page switch).
+#ifndef CNR_TRACE_TARGETS_H
+#define CNR_TRACE_TARGETS_H
+#include <stdint.h>
+
+#define CNR_MARKER_DIAG         "cnr_diag"
+#define CNR_MARKER_WH_FORCEHOOK "cnr_wh_forcehook"
+
+// One expect-checked word patch (also boot.c's store and early word tables).
+typedef struct { const char *name; uint64_t rva; uint32_t expect; uint32_t word; } cnr_word_patch_t;
+
+// Per-target flags. Every entry carries exactly one of TF_FUNC / TF_DIAG (diag_selftest.c checks it):
+//  TF_FUNC   the hook does real work (a handler, or the TF_ARMER battle-start reset): installed always, silent per hit
+//            unless cnr_diag is present;
+//  TF_DIAG   a pure trace: installed only when cnr_diag is present.
+// Logging flags (embMATCH3), meaningful only under cnr_diag:
+//  TF_ARMER  hitting this site (NetworkLogic::Start) arms the TF_ARM sites and resets their hit counters, so
+//            each battle start gets a fresh TRACE_MAX budget for them; it also calls mapsel_battle_start() (clears
+//            the bot-less flag), which is why NetworkLogic::Start is TF_FUNC;
+//  TF_ARM    log only after the first NetworkLogic::Start (never disarmed; budget reset at each Start);
+//  TF_EXC    x0 is an Il2CppException*: log its class name and message;
+//  TF_STR0   x0 is an il2cpp object, usually a String: log the text (or the class name if not a String).
+#define TF_ARMER 1u
+#define TF_ARM   2u
+#define TF_EXC   4u
+#define TF_STR0  8u
+#define TF_FUNC  16u
+#define TF_DIAG  32u
+
+// Optional per-site handler (navmesh loader step, mapsel.c): called on EVERY hit, before the TRACE_MAX budget and the
+// TF_ARM check, with the hooked method's x0..x4. It returns 0 to resume the method, or another address to resume at
+// instead (cnr_ret_stub: return to the caller without running the method; x30 is intact at the entry).
+typedef uintptr_t (*cnr_trace_handler_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4);
+typedef struct { const char *name; uint64_t rva; uint32_t expect; uint32_t flags; cnr_trace_handler_t handler; } cnr_trace_target_t;
+// Defined in mapsel.c (ms_h_*) and boot.c (gs_h_*); dummies in diag_selftest.c.
+static uintptr_t ms_h_join(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+static uintptr_t ms_h_press(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+static uintptr_t ms_h_navload(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+static uintptr_t ms_h_initai(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+static uintptr_t ms_h_createroom(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+static uintptr_t gs_h_state(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+static uintptr_t gs_h_pause(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+
+// The entry-trace hooks (stub layout: boot.c, "entry-trace hooks"). Each first word is a position-independent frame
+// push; the expect word doubles as the decode guard and the build guard.
+static const cnr_trace_target_t TRACE_TARGETS[] = {
+    { "LobbyMatchWindow::MatchingGame",               0x43FE914ULL, 0xF81D0FFEu, TF_DIAG, 0 },
+    { "LobbyMatchCtrl::MatchingJoinRoom",             0x3FAB9D8ULL, 0xF81C0FFEu, TF_FUNC, ms_h_join },
+    // navmesh loader step: the create-room map selection for the next MatchingJoinRoom (mapsel.c, clear site)
+    { "LobbyCreateRoomWindow::PressMathingButton",    0x43F8504ULL, 0xA9BE57FEu, TF_FUNC, ms_h_press },
+    { "BattleBtnControl::MatchingAIBattle",           0x35F71E0ULL, 0xA9BE57FEu, TF_DIAG, 0 },
+    { "PhotonNetwork::set_offlineMode",               0x2EEF11CULL, 0xA9BE57FEu, TF_DIAG, 0 },
+    { "PhotonNetwork::Disconnect",                    0x2EEBCB8ULL, 0xF81E0FFEu, TF_DIAG, 0 },
+    { "PhotonNetwork::LeaveRoom",                     0x2EF3C8CULL, 0xD10103FFu, TF_DIAG, 0 },
+    { "LobbyManager::OnConnectedToMaster",            0x315E234ULL, 0xD10243FFu, TF_DIAG, 0 },
+    { "LobbyManager::CreateRoom",                     0x315E608ULL, 0xD10503FFu, TF_FUNC, ms_h_createroom },
+    { "LobbyManager::CreateRoomAddShadowFileFinshed", 0x3160364ULL, 0xD101C3FFu, TF_DIAG, 0 },
+    { "PhotonNetwork::CreateRoom(s,opt,lobby)",       0x2EF2B34ULL, 0xA9BD5FFEu, TF_DIAG, 0 },
+    { "PhotonNetwork::CreateRoom(s,opt,lobby,exp)",   0x2EF2894ULL, 0xF81C0FFEu, TF_DIAG, 0 },
+    { "PhotonNetwork::EnterOfflineRoom",              0x2EF2BA4ULL, 0xF81C0FFEu, TF_DIAG, 0 },
+    { "LobbyManager::OnJoinedRoom",                   0x315CD74ULL, 0xF81B0FFEu, TF_DIAG, 0 },
+    { "MapInterface::CheckSystemMapMD5",              0x34AFA7CULL, 0xF81B0FFEu, TF_DIAG, 0 },
+    { "LobbyWaitingCtrl::Enter",                      0x3FAEA54ULL, 0xF81E0FFEu, TF_DIAG, 0 },
+    { "LobbyWaitingCtrl::Exit",                       0x3FAEDE0ULL, 0xF81E0FFEu, TF_DIAG, 0 },
+    { "GameStateManager::ChangeGameStateTo",          0x3EA9AF4ULL, 0xF81C0FFEu, TF_FUNC, gs_h_state },
+    { "clientapp::OnApplicationPause",                0x3022E78ULL, 0xA9BE57FEu, TF_FUNC, gs_h_pause },
+    { "NetworkLogic::Start",                          0x33096E0ULL, 0xA9BD5FFEu, TF_FUNC | TF_ARMER, 0 },
+    { "PhotonNetwork::ConnectUsingSettings(String)",  0x2EF0DECULL, 0xD10143FFu, TF_DIAG, 0 },
+    { "PhotonCustomExtensions::ConnectUsingSettings", 0x3E985DCULL, 0xD10303FFu, TF_DIAG, 0 },
+    { "LobbyManager::OnDisconnectedFromPhoton",       0x3161254ULL, 0xF81E0FFEu, TF_DIAG, 0 },
+    { "LobbyManager::ReMatch",                        0x315FA98ULL, 0xF81E0FFEu, TF_DIAG, 0 },
+    { "MutiplayCheatProtectCtrl::Enter (stubbed)",    0x3FB5E90ULL, 0x52800000u, TF_DIAG, 0 },
+    { "LoadScenes::MutiplayCheatProtectEnter (stubbed)", 0x37A3254ULL, 0x52800000u, TF_DIAG, 0 },
+    // embMATCH3: the battle-scene spawn chain inside NetworkLogic::Start, in call order. The last one that fires
+    // before the managed exception names the failing step (il2cpp shares one throw call per function, so the
+    // helper lr alone only names the function). All but SetMode (which runs before Start, in ChangeScenseTo*) are
+    // TF_ARM: several are shared with the lobby (GetCurEquippedSkin, set_team, AddOrUpdateCustomFlag), so they
+    // stay silent until a battle starts and get a fresh budget at every NetworkLogic::Start (reviews A+B).
+    { "NetworkSceneInfo::SetMode",                    0x333F830ULL, 0xF81E0FFEu, TF_DIAG, 0 },
+    { "NetworkLogic::InitPlayer",                     0x3309AE4ULL, 0xD102C3FFu, TF_DIAG | TF_ARM, 0 },
+    { "SkinConfigManager::GetCurEquippedSkin",        0x30E6A0CULL, 0xF81E0FFEu, TF_DIAG | TF_ARM, 0 },
+    { "GameRPCManager::ModeTeamAllocate",             0x350EB0CULL, 0xD100C3FFu, TF_DIAG | TF_ARM, 0 },
+    { "PhotonNetwork::Instantiate",                   0x2EF52E8ULL, 0xD10283FFu, TF_DIAG | TF_ARM | TF_STR0, 0 },
+    { "NetworkLogic::AddLocalPlayerComponent",        0x330C7F4ULL, 0xFC170FEEu, TF_DIAG | TF_ARM, 0 },
+    { "PlayerLogic::set_team",                        0x326BC8CULL, 0xF81E0FFEu, TF_DIAG | TF_ARM, 0 },
+    { "NetworkLogic::OnChangedWeapon",                0x330A644ULL, 0xA9BE57FEu, TF_DIAG | TF_ARM, 0 },
+    { "NetworkLogic::LoadNavMeshScenes",              0x330A77CULL, 0xD102C3FFu, TF_FUNC | TF_ARM, ms_h_navload },
+    { "NavMesh::AddNavMeshData",                      0x6C68CECULL, 0xA9BE57FEu, TF_DIAG | TF_ARM, 0 },
+    { "NetworkLogic::InitAllAIPlayer",                0x330B204ULL, 0xFC1D0FE8u, TF_FUNC | TF_ARM, ms_h_initai },
+    { "NetworkLogic::InitAIPlayer",                   0x330B2E8ULL, 0xD10203FFu, TF_DIAG | TF_ARM, 0 },
+    { "PhotonNetwork::InstantiateSceneObject",        0x2EF58B8ULL, 0xD10303FFu, TF_DIAG | TF_ARM | TF_STR0, 0 },
+    { "CommonCtrl::ReqUpdateAvatarRecord",            0x3F427ACULL, 0xF81D0FFEu, TF_DIAG | TF_ARM, 0 },
+    { "CommonCtrl::AddOrUpdateCustomFlag",            0x3F3C2B4ULL, 0xA9BE57FEu, TF_DIAG | TF_ARM, 0 },
+    { "NetworkLogic::DelayMutiplayPlayerJoined",      0x330AED8ULL, 0xF81E0FFEu, TF_DIAG | TF_ARM, 0 },
+    { "NetworkLogic.<DelayMutiplayPlayerJoined>::MoveNext", 0x3338AF8ULL, 0xF81E0FFEu, TF_DIAG | TF_ARM, 0 },
+    // Generic sinks, armed by NetworkLogic::Start. For the three il2cpp throw helpers lr-4 is the managed
+    // faulting call site. The NRE/IOOR helpers take no arguments (x0 is junk). For vm::Exception::Raise the lr
+    // points inside the helper that called it, not at managed code; it also misses rethrows.
+    { "il2cpp raise NullReferenceException",          0x2BC1CECULL, 0xF81F0FFEu, TF_DIAG | TF_ARM, 0 },
+    { "il2cpp raise IndexOutOfRangeException",        0x2BC1CF4ULL, 0xF81F0FFEu, TF_DIAG | TF_ARM, 0 },
+    { "il2cpp_codegen_raise_exception",               0x2BC1BB8ULL, 0xF81F0FFEu, TF_DIAG | TF_ARM | TF_EXC, 0 },
+    { "il2cpp vm::Exception::Raise",                  0x2C3E0A0ULL, 0xA9BF4FFEu, TF_DIAG | TF_ARM | TF_EXC, 0 },
+    { "Debug::LogError(Object)",                      0x6C983B8ULL, 0xA9BE57FEu, TF_DIAG | TF_ARM | TF_STR0, 0 },
+    { "ObsoleteResources::LoadAsset",                 0x48DB7F4ULL, 0xF81D0FFEu, TF_DIAG | TF_ARM | TF_STR0, 0 },
+};
+#define N_TRACE_TARGETS ((int)(sizeof(TRACE_TARGETS) / sizeof(TRACE_TARGETS[0])))
+
+// The counts THIS build expects: change them together with the table (a row added without its tag or its count fails
+// diag_selftest). embPOL1: 8 functional + 41 diagnostic = 49 (the device log of embLIVE3 shows `trace: hooked` x49).
+// Planned: embROOM1 adds 2 functional (LobbyRoomWindow::OnEnable, LobbyRoomCtrl::JoinRoomAndStart), HnS W0 adds 1
+// (HideNSeekMode::set_CurPhase).
+#define CNR_TRACE_FUNC_EXPECTED 8
+#define CNR_TRACE_DIAG_EXPECTED 41
+
+// The two Unity logger words (embMATCH3), applied by the gate thread like EARLY_WORD_PATCHES but only when cnr_diag is
+// present. Both are clear at rest (disk word = memory word, dg6/w.py), so they land at tick 0, well before
+// GameUILogic::Start turns the logger off (~3 s after boot, ILogger slot 2 @0x355D7DC, the only disable site).
+//  - Logger::set_logEnabled 0x6CC9708 'and w8,w1,#1' -> 'mov w8,#1': every write stores true, and Unity's
+//    uncaught-exception path logs 'E Unity: <Exception>: <msg>' with the managed stack.
+//  - Logger::set_filterLogType 0x6CC971C 'str w1,[x0,#0x1c]' -> 'str wzr,[x0,#0x1c]': any later setter call
+//    (BuglyManager::SetupUnityLoggerFilter would set Exception=4, which hides PUN's LogError lines) stores Error(0)
+//    instead, so Error and Exception still pass. Not 'ret' (review B of embMATCH3): with the filter left at Log,
+//    Bugly's OnLogMessageReceived re-logs every message through Debug.Log.
+// Without them (players, the default) the stock logger goes quiet after boot: stock LogError noise and managed
+// exception stacks no longer reach the log. Bug reports therefore need "switch diagnostics on, restart, repeat".
+static const cnr_word_patch_t DIAG_WORD_PATCHES[] = {
+    { "Logger::set_logEnabled: always true (keep managed exception stacks in the log)",
+      0x6CC9708ULL, 0x12000028u, 0x52800028u },
+    { "Logger::set_filterLogType: store Error (keep LogError + exceptions visible)",
+      0x6CC971CULL, 0xB9001C01u, 0xB9001C1Fu },
+};
+#define N_DIAG_WORD_PATCHES ((int)(sizeof(DIAG_WORD_PATCHES) / sizeof(DIAG_WORD_PATCHES[0])))
+
+// 1 when the entry carries exactly one of TF_FUNC / TF_DIAG and TF_FUNC matches what it does (a handler or TF_ARMER).
+static inline int cnr_trace_tag_ok(const cnr_trace_target_t *t) {
+    int f = (t->flags & TF_FUNC) != 0, d = (t->flags & TF_DIAG) != 0;
+    if (f == d) return 0;
+    int works = t->handler != 0 || (t->flags & TF_ARMER) != 0;
+    return f == works;
+}
+// Install this entry? Functional ones always; diagnostic ones only with cnr_diag. An untagged entry never.
+static inline int cnr_trace_wanted(uint32_t flags, int diag) {
+    return (flags & TF_FUNC) != 0 || ((flags & TF_DIAG) != 0 && diag);
+}
+// Log per-hit lines for this entry? Only with cnr_diag (a functional hook logs once, at install, otherwise).
+static inline int cnr_trace_logs_hits(uint32_t flags, int diag) {
+    return diag && (flags & (TF_FUNC | TF_DIAG)) != 0;
+}
+// The WarehouseWindow pair is one unit: whunlisten only with the marker; the forcehook only with the marker AND an
+// installed whunlisten (a forcehook without its unlisten leaves a second listener copy on the destroyed window: the
+// embMATCH8 NRE). A whunlisten without the forcehook is harmless (it acts only on the instance the forcehook recorded).
+static inline int cnr_wh_unlisten_wanted(int marker) { return marker != 0; }
+static inline int cnr_wh_forcehook_wanted(int marker, int unlisten_installed) { return marker && unlisten_installed; }
+#endif

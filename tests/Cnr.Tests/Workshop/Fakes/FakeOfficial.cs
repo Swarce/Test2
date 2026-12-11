@@ -91,7 +91,7 @@ internal sealed class GateFixture
         {
             case ApiMethod.GetSystemRecommends or ApiMethod.GetShadowRank: ResponseParsers.ShadowList(Gate.Evidence, resp, a); break;
             case ApiMethod.GetUserInfoByIds: ResponseParsers.UserInfos(Gate.Evidence, resp, a); break;
-            case ApiMethod.GetShareFileVersionInfo: break;
+            case ApiMethod.GetShareFileVersionInfo: ResponseParsers.VersionInfo(Gate.Evidence, resp, a); break;
             default: ResponseParsers.ShareList(Gate.Evidence, resp, a); break;
         }
         return resp;

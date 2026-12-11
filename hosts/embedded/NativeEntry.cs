@@ -44,6 +44,7 @@ public static class NativeEntry
                         ? Path.Combine(AppContext.BaseDirectory, "cnr-data")
                         : Path.Combine(dataDir, "cnr-data"),
                 };
+                if (!string.IsNullOrEmpty(dataDir)) settings.LoaderFilesDir = dataDir;   // libcnrboot's marker files (cnr_diag)
                 if (httpPort > 0) settings.HttpPort = httpPort;
                 if (kbePort > 0) settings.KbePort = kbePort;
 

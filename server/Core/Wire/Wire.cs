@@ -76,22 +76,47 @@ public sealed class WireMessage
             if (sb.Length > maxLen) { sb.Append(" …"); break; }
             sb.Append(' ').Append(f.Number).Append('=');
             if (f.Bytes == null) sb.Append(f.Varint);
-            else if (LooksLikeText(f.Bytes)) sb.Append('"').Append(Truncate(Encoding.UTF8.GetString(f.Bytes), 80)).Append('"');
+            else if (LooksLikeText(f.Bytes, out bool control) && !control) sb.Append('"').Append(Truncate(Encoding.UTF8.GetString(f.Bytes), 80)).Append('"');
+            // a nested message whose bytes also read as text with control characters ("\n\tAbyssRank" is {1="AbyssRank"})
             else if (depth < 3 && f.Bytes.Length > 0 && TryParse(f.Bytes, out _)) sb.Append(Describe(f.Bytes, maxLen / 2, depth + 1));
+            else if (control) sb.Append('"').Append(Escape(Truncate(Encoding.UTF8.GetString(f.Bytes), 80))).Append('"');
             else sb.Append('<').Append(f.Bytes.Length).Append("b>");
         }
         return sb.Append(" }").ToString();
     }
 
-    private static bool LooksLikeText(byte[] b)
+    /// <summary>True when <paramref name="b"/> is valid UTF-8 without control characters other than \n, \r and \t;
+    /// <paramref name="control"/> tells whether one of those three occurs (the dump escapes them, so one request never
+    /// spans two log lines).</summary>
+    private static bool LooksLikeText(byte[] b, out bool control)
     {
+        control = false;
         if (b.Length == 0) return true;
         try
         {
             var s = new UTF8Encoding(false, true).GetString(b);
-            return s.All(c => !char.IsControl(c) || c == '\n' || c == '\t');
+            if (!s.All(c => !char.IsControl(c) || c is '\n' or '\r' or '\t')) return false;
+            control = s.Any(c => c is '\n' or '\r' or '\t');
+            return true;
         }
         catch (DecoderFallbackException) { return false; }
+    }
+
+    /// <summary>Control characters (below 0x20, and 0x7F) as \n, \r, \t or \xNN.</summary>
+    public static string Escape(string s)
+    {
+        if (!s.Any(char.IsControl)) return s;
+        var sb = new StringBuilder(s.Length + 8);
+        foreach (var c in s)
+            sb.Append(c switch
+            {
+                '\n' => "\\n",
+                '\r' => "\\r",
+                '\t' => "\\t",
+                _ when char.IsControl(c) => $"\\x{(int)c:X2}",
+                _ => c.ToString(),
+            });
+        return sb.ToString();
     }
 
     private static string Truncate(string s, int n) => s.Length <= n ? s : s[..n] + "…";

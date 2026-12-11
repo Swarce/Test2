@@ -336,10 +336,17 @@ public sealed class LiveWorkshop : IOfficialGallery
         budget.CancelAfter(_o.Budgets.List);
         if (!await _session.EnsureLoginAsync(_o.Budgets.FirstSessionWait, budget.Token).ConfigureAwait(false)) return null;
         var ev = _session.Gate!.Evidence;
-        if (!ev.HasShare(officialId) || !ev.AllowsPosition($"A8|{officialId}|{(increasing ? 1 : 0)}", cursor)) return null;
+        if (!ev.HasShare(officialId) || !ev.AllowsVersionCursor(officialId, increasing, cursor)) return null;
         var read = await _session.ApiAsync(ApiMethod.GetShareFileVersionInfo,
             (fe, tok) => OfficialRequests.GetShareFileVersionInfo(fe, officialId, increasing, cursor, count, tok), budget.Token).ConfigureAwait(false);
-        return read?.Answer.Value;
+        if (read == null) return null;
+        try { ResponseParsers.VersionInfo(ev, read.Response, read.Answer); }       // the listed versions become later cursors
+        catch (Exception e) when (e is FormatException or OverflowException or ArgumentException)
+        {
+            _state.RecordFailure("GetShareFileVersionInfo: the answer did not decode", unreachable: false);
+            return null;
+        }
+        return read.Answer.Value;
     }
 
     // ------------------------------------------------------------------ S3 objects
@@ -436,6 +443,8 @@ public sealed class LiveWorkshop : IOfficialGallery
     }
 
     // ------------------------------------------------------------------ cache-only reads, status
+
+    public bool KnowsShare(ulong officialId) => officialId != 0 && (_items.Shares.TryGet(officialId, out _) || _seen.HasShare(officialId, null));
 
     public byte[]? CachedShare(ulong officialId) => _items.Shares.TryGet(officialId, out var r) ? r : null;
 

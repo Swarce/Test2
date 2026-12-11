@@ -527,6 +527,34 @@ public sealed class BattlePassTests
     }
 
     [Fact]
+    public void Crafting_vip_daily_reward_task_7001_is_done_while_the_crafting_vip_is_active()
+    {
+        // task 7001 (polish tier 1, A3): type VIP (2), targetNum 1, ResetFinishDaily, no processName; synthetic rewards
+        var k = new OnlineKit();
+        k.Config.Preload<IReadOnlyDictionary<uint, TaskRow>>("task", new Dictionary<uint, TaskRow>
+        {
+            [7001] = new(7001, TaskRules.TypeVip, 1, [new Reward(RewardEngine.WeaponDebris, 50), new Reward(RewardEngine.ArmorDebris, 30)], "", RefreshType: 5),
+            [7002] = new(7002, TaskRules.TypeVip, 3, [new Reward(RewardEngine.Gem, 1)], "", RefreshType: 5),
+        });
+        Assert.Equal("08d936" + "1003", Hex(Task(k, 7001).Value));                     // no VIP: TaskNotFinish
+        ulong now = (ulong)T0;
+        k.Edit(a => a.Online.Benefit.Vips[2] = (uint)(now + 86400));                   // a social VIP does not count
+        Assert.Equal("08d936" + "1003", Hex(Task(k, 7001).Value));
+        k.Edit(a => { a.Online.Benefit.Vips[1] = (uint)(now + 30 * 86400); a.Online.Props.WeaponDebris = 0; a.Online.Props.ArmorDebris = 0; });
+        var r = Task(k, 7001);
+        Assert.StartsWith("08d936" + "1001", Hex(r.Value));                             // Success
+        Assert.Equal(50u, k.Acc.Online.Props.WeaponDebris);
+        Assert.Equal(30u, k.Acc.Online.Props.ArmorDebris);
+        Assert.Equal("08d936" + "1004", Hex(Task(k, 7001).Value));                     // claimed today: RewardReceived
+        Assert.Equal("08da36" + "1003", Hex(Task(k, 7002).Value));                     // 7002: no derivation (UI unknown)
+        k.Time.Now = k.Time.Now.AddDays(1);                                            // the next day: claimable again
+        Assert.StartsWith("08d936" + "1001", Hex(Task(k, 7001).Value));
+        Assert.Equal(100u, k.Acc.Online.Props.WeaponDebris);
+        k.Time.Now = k.Time.Now.AddDays(40);                                           // the VIP expired
+        Assert.Equal("08d936" + "1003", Hex(Task(k, 7001).Value));
+    }
+
+    [Fact]
     public void Login_task_notify_lists_daily_and_permanent_tasks()
     {
         var k = Kit();
