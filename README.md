@@ -7,17 +7,21 @@ The project ships **tools and a server, never the game**:
 
 - **`cnr-patch`** turns *your own copy* of the game into a patched, re-signed APK that talks to a local server
   instead of the official one.
-- **`cnr-server`** is that local server. Today it runs on a computer and reaches the phone over USB
-  (`adb reverse`). Later builds will put it inside the APK, started in the game's own process.
+- **`cnr-server`** is that local server. On the phone it runs inside the APK (`libcnrsrv.so`, started in the game's
+  own process by the loader `libcnrboot.so`), so a patched phone needs no computer; for development it also runs on
+  a computer and reaches the phone over USB (`adb reverse`).
 
 Multiplayer is out of scope. Single-player content, progression, saves, the store (purchases are granted
 or disabled, never charged) and scheduled events are the goal.
 
 ## Status
 
-Build 01 (milestone M0): the patcher, the server skeleton (router, login, a safe answer for every API call)
-and the research tools. The game is **not playable yet**: player state lives behind a KBEngine connection
-that is recorded but not yet emulated. See [docs/STATUS.md](docs/STATUS.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
+Milestone M2 (embedded server + offline features), in progress. Device-confirmed: offline login with the server
+inside the APK, the store (everything buyable with the offline currency, never charged), matches against bots on
+the generated nav meshes with map and mode selection, the online/avatar wave features, the run-time game config
+reader, workshop save and load, and the live read-only official workshop. Everything else is expected; to be
+confirmed on a device. Per-build results and device checklists: [docs/STATUS.md](docs/STATUS.md); plan:
+[docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Quick start (developers)
 

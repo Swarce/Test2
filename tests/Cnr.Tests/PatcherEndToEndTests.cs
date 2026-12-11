@@ -171,4 +171,29 @@ public class PatcherEndToEndTests
         Assert.Equal(json, FastFollowMerger.WriteConfig(packs));
         Assert.Equal("{\"Entries\":[]}"u8.ToArray(), FastFollowMerger.WriteConfig([]));
     }
+
+    [Fact]
+    public void Key_change_warning_quotes_a_short_or_edited_report_value_without_crashing()
+    {
+        var dir = TestData.TempDir();
+        var cert = new string('a', 64);
+        var notes = new List<string>();
+        File.WriteAllText(Path.Combine(dir, "patch-report-b01.txt"), $"signed cnr-b01-base.apk: certificate sha256={cert}\n");
+        ApkPatcher.WarnIfKeyChanged(dir, cert, notes.Add);
+        Assert.Empty(notes);                                                         // same key: silent
+        File.WriteAllText(Path.Combine(dir, "patch-report-b01.txt"), "signed cnr-b01-base.apk: certificate sha256=unknown\n");
+        ApkPatcher.WarnIfKeyChanged(dir, cert, notes.Add);
+        Assert.Contains(notes, n => n.Contains("was signed with a different key (unknown…)", StringComparison.Ordinal));
+        notes.Clear();
+        File.WriteAllText(Path.Combine(dir, "patch-report-b01.txt"), $"signed: certificate sha256={new string('b', 64)}\n");
+        ApkPatcher.WarnIfKeyChanged(dir, cert, notes.Add);
+        Assert.Contains(notes, n => n.Contains($"different key ({new string('b', 16)}…)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Random_map_pools_are_on_by_default_as_in_the_delivered_builds()
+    {
+        Assert.True(new PatchOptions().NavPools);
+        Assert.True(new PatchOptions().NavAssets);
+    }
 }

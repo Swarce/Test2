@@ -405,8 +405,8 @@ assets. The patcher now generates them for every system map (design: [navmesh.md
 - **Which maps are nav-ready** comes from `assets/cnr/nav_ready.txt`, written by cnr-patch with the nav bundle and
   checked against the installed `base.apk` (bundle size, catalog CRC). A player without the generated bundle keeps
   today's behaviour (map 33 for every mode).
-- **Random pools are opt-in** (`cnr-patch --nav-pools`, recorded in the marker) until the device tests pass: a plain
-  patch keeps map 33 for every mode; the generated maps can be forced for tests (`cnr_mapsel_force`).
+- **Random pools are on by default** (recorded in the marker as `pools 1`, as delivered since embNAV1);
+  `cnr-patch --no-nav-pools` keeps map 33 for every mode; the generated maps can be forced for tests (`cnr_mapsel_force`).
 - One AI map per app session (the game never removes a navmesh), chosen from maps where every spawn list lies on one
   navmesh island, so bots reach each other in every later mode; FFA/ArmRace stay on 33 (every map offering them has
   split spawns). Breadcrumb `mapsel: mode=%d pool=%s pick=%d src=...`. Switches: `files/cnr_no_mapsel` (full effect

@@ -114,10 +114,3 @@ public sealed class GameSource : IGameFiles, IDisposable
         _open.Clear();
     }
 }
-
-/// <summary>In-memory file set (tests, and the patcher handing over entries it already read).</summary>
-public sealed class MemoryGameFiles(IReadOnlyDictionary<string, byte[]> files) : IGameFiles
-{
-    public IEnumerable<string> Names => files.Keys;
-    public byte[] Read(string name) => files.TryGetValue(name, out var b) ? b : throw new FileNotFoundException($"{name} is not in the game copy");
-}

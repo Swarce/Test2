@@ -6,13 +6,22 @@ level (a Grade_Empty weapon is treated as not-owned and hidden from the inventor
 game; this reads it from the player's own copy and emits a git-ignored generated table. No game data is
 committed — only this extractor and the fallback in WeaponGrades.cs are in the repo.
 
-Usage: gen_weapon_grades.py <configs_bundle_or_assets_dir> <out.g.cs>
-  The first arg may be the Unity `configs_assets_all_*.bundle`, or a directory to search for it.
+Usage: gen_weapon_grades.py <configs_bundle | folder | .apk | .xapk> <out.g.cs>
+  The first arg may be the Unity `configs_assets_all_*.bundle`, a folder to search for it, an .apk or an .xapk.
 Hand-parses the needed protobuf fields (SystemWeaponProps: id=1, lvInfos=4, defaultGrade=15), so it needs only
-UnityPy to crack the TextAsset out of the bundle — no .proto/descriptor dependency. Skips cleanly (writing an
-empty Load) if the bundle or UnityPy is unavailable, so the build never hard-fails for want of a game copy.
+UnityPy to crack the TextAsset out of the bundle — no .proto/descriptor dependency. When the input or UnityPy is
+unavailable it keeps an existing output (a good snapshot is never replaced by an empty one) and otherwise writes an
+empty Load, so the build never hard-fails for want of a game copy.
+
+Also holds the helpers gen_armor_types.py shares: the protobuf walker, the bundle search and the TextAsset reader.
 """
-import sys, os, glob
+import glob
+import io
+import os
+import sys
+import zipfile
+
+BUNDLE_PREFIX = "assets/aa/Android/configs_assets_all_"
 
 
 def varint(b, i):
@@ -67,35 +76,71 @@ def parse_table(raw):
 
 
 def find_bundle(path):
+    """The configs bundle itself, or the first one (by path) found under a folder."""
     if os.path.isfile(path):
         return path
     hits = glob.glob(os.path.join(path, "**", "configs_assets_all_*.bundle"), recursive=True)
-    return hits[0] if hits else None
+    return sorted(hits)[0] if hits else None
 
 
-def extract_system_weapon(bundle):
+def bundle_bytes(src):
+    """The configs bundle as bytes from a bundle file, a folder holding one, an .apk, or an .xapk (base APK inside)."""
+    if os.path.isfile(src) and zipfile.is_zipfile(src):
+        with zipfile.ZipFile(src) as z:
+            hit = next((n for n in z.namelist() if n.startswith(BUNDLE_PREFIX) and n.endswith(".bundle")), None)
+            if hit:
+                return z.read(hit)
+            for inner in sorted((n for n in z.namelist() if n.endswith(".apk")), key=lambda n: "config." in n):
+                with zipfile.ZipFile(io.BytesIO(z.read(inner))) as iz:
+                    hit = next((n for n in iz.namelist() if n.startswith(BUNDLE_PREFIX) and n.endswith(".bundle")), None)
+                    if hit:
+                        return iz.read(hit)
+        return None
+    bundle = find_bundle(src)
+    if not bundle:
+        return None
+    with open(bundle, "rb") as f:
+        return f.read()
+
+
+def extract_text_asset(data, name):
+    """The bytes of the TextAsset called `name` in a Unity bundle (needs UnityPy), or None."""
     import UnityPy
-    env = UnityPy.load(bundle)
+    env = UnityPy.load(data)
     for o in env.objects:
         if o.type.name == "TextAsset":
             d = o.read()
-            if getattr(d, "m_Name", "") == "system_weapon":
+            if getattr(d, "m_Name", "") == name:
                 s = d.m_Script
                 return s.encode("utf-8", "surrogateescape") if isinstance(s, str) else bytes(s)
     return None
 
 
+def read_table(tool, src, asset, parse):
+    """parse(TextAsset `asset` of the configs bundle in `src`); {} when the input, the asset or UnityPy is missing."""
+    try:
+        data = bundle_bytes(src)
+        raw = extract_text_asset(data, asset) if data else None
+        return parse(raw) if raw else {}
+    except Exception as e:                        # UnityPy missing / unreadable input
+        sys.stderr.write(f"{tool}: {e}\n")
+        return {}
+
+
+def write_partial(tool, out, lines, count, what):
+    """Write the generated partial, unless nothing was read and an earlier output exists: that one is kept, so a run
+    without UnityPy or with an unreadable copy never replaces a good snapshot with an empty one."""
+    if count == 0 and os.path.exists(out):
+        sys.stderr.write(f"{tool}: nothing read; kept existing {out}\n")
+        return
+    with open(out, "w") as f:
+        f.write("\n".join(lines))
+    print(f"{tool}: wrote {out} with {count} {what}")
+
+
 def main():
     src, out = sys.argv[1], sys.argv[2]
-    table = {}
-    try:
-        bundle = find_bundle(src)
-        if bundle:
-            raw = extract_system_weapon(bundle)
-            if raw:
-                table = parse_table(raw)
-    except Exception as e:                        # UnityPy missing / unreadable bundle: emit an empty table
-        sys.stderr.write(f"gen_weapon_grades: {e}; writing empty table\n")
+    table = read_table("gen_weapon_grades", src, "system_weapon", parse_table)
 
     lines = [
         "// <auto-generated> Weapon grade/level table extracted from the game's system_weapon config.",
@@ -111,9 +156,7 @@ def main():
         g, lv = table[wid]
         lines.append(f"        t[{wid}] = ({g}, {lv});")
     lines += ["    }", "}", ""]
-    with open(out, "w") as f:
-        f.write("\n".join(lines))
-    print(f"gen_weapon_grades: wrote {out} with {len(table)} weapons")
+    write_partial("gen_weapon_grades", out, lines, len(table), "weapons")
 
 
 if __name__ == "__main__":

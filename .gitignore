@@ -19,7 +19,8 @@ deliver/
 # Local server data (saves, logs)
 cnr-data/
 
-# Workshop archive tool: the player's work dir and archive packs (official answers, other players' creations)
+# Workshop probe tool: the player's work dir (official answers); *.cnrws: packs of the dropped PC archive, still
+# ignored so an old one (other players' creations) can never be committed
 workshop-work/
 *.cnrws
 

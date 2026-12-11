@@ -27,7 +27,7 @@ it.
 | orchestration | `NavAssetBuilder.cs`, `NavAssetCheck.cs` | all maps → bundle + catalog + report, structural re-read checks; used by `patcher/Steps/NavAssets.cs` |
 
 Measured on the player's copy (2026-12-09; expected; to be confirmed on a device): map 1 regenerates 3 of 4 stock
-tiles byte-identically (IoU 1.000), map 33 IoU 0.904, all 64 maps validate with 0 errors.
+tiles byte-identically (IoU 1.000), map 33 IoU 0.902, all 64 maps validate with 0 errors.
 
 ## Tests
 
@@ -48,10 +48,13 @@ The real-game tests read everything in memory and write nothing.
 
 The device side lives in libcnrboot: `hosts/embedded/native/mapsel.c` (handlers on MatchingJoinRoom,
 PressMathingButton, LoadNavMeshScenes, InitAllAIPlayer) with its rules in `mapsel_pure.h` (pools, picker, guard,
-nav-ready marker). The patcher writes `assets/cnr/nav_ready.txt` with the bundle; random per-mode pools only with
-`cnr-patch --nav-pools`. Design: [docs/design/navmesh.md](../../docs/design/navmesh.md) "Loader".
+nav-ready marker). The patcher writes `assets/cnr/nav_ready.txt` with the bundle; random per-mode pools are on by
+default (`cnr-patch --no-nav-pools` keeps every bot match on map 33).
+Design: [docs/design/navmesh.md](../../docs/design/navmesh.md) "Loader".
 
 ## Not done yet
 
-Off-mesh links, a spawn filter for births off the mesh or on small islands (FFA/ArmRace maps), and every device test
-(expected; to be confirmed on a device). Third-party notices: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Off-mesh links and a spawn filter for births off the mesh or on small islands (FFA/ArmRace maps; they stay on map 33).
+Bot matches on the generated maps and the per-mode map selection are device-confirmed; still open (expected; to be
+confirmed on a device): `--nav-regen-stock`, the larger and special maps, several maps in one session
+(`cnr_mapsel_multi`) and FFA/ArmRace bots. Third-party notices: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

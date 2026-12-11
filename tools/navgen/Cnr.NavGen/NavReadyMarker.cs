@@ -14,7 +14,7 @@ namespace Cnr.NavGen;
 /// bundle &lt;apk entry&gt; &lt;size&gt;
 /// catalog &lt;apk entry&gt; &lt;crc32, 8 lowercase hex digits&gt;
 /// maps &lt;comma-separated ids&gt;
-/// pools 1                       (only with cnr-patch --nav-pools: the loader may pick the maps at random)
+/// pools 1                       (cnr-patch's default; not with --no-nav-pools: the loader may pick the maps at random)
 /// </code>
 /// Without "pools 1" the maps are loadable (forced device tests, the loader's guard) but every bot match stays on 33.
 /// Contains only our own file names, a size, a checksum of the patched catalog and map ids: nothing of the game.

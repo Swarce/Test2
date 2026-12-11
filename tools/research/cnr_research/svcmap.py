@@ -10,6 +10,7 @@ placeholder in their signature, which is why ~120 of the ~217 /api methods were 
 convention fallback; the server applied the same convention at runtime, but an explicit, schema-verified table no
 longer depends on naming luck.)
 """
+import ast
 import json
 import re
 
@@ -97,7 +98,7 @@ def endpoints(_args):
             continue
         cls = name.split('::')[0].split('+')[0].rsplit('.', 1)[1]
         svc = service_name(cls)
-        literals = eval(short, {'__builtins__': {}})  # a Python list literal written by svcmap
+        literals = ast.literal_eval(short)  # a Python list of string literals written by svcmap
         method = next((x for x in literals if re.fullmatch(r'[A-Z][A-Za-z0-9]+', x)), None)
         if not method:
             continue

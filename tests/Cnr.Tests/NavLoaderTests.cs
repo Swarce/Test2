@@ -107,7 +107,7 @@ public class NavLoaderTests
         foreach (var b in bad) Assert.Null(NavReadyMarker.Parse(Encoding.ASCII.GetBytes(b)));
         Assert.NotNull(NavReadyMarker.Parse("cnrnav-ready 1\r\nbundle assets/b 5\r\ncatalog assets/c 00000000\r\nfuture x\r\nmaps 7\r\n"u8));
 
-        // random pools: only with --nav-pools ("pools 1"); absent = off
+        // random pools: "pools 1" = on (cnr-patch's default); absent (--no-nav-pools) = off
         Assert.False(back.Pools);
         var on = NavReadyMarker.Write(c with { Pools = true });
         Assert.EndsWith("maps 1,3,33\npools 1\n", Encoding.ASCII.GetString(on), StringComparison.Ordinal);

@@ -29,6 +29,10 @@ public static class ExitCodes
     public const int RefusedLocally = 3;
     /// <summary>The gate refused one of the tool's own requests: a bug, nothing was sent.</summary>
     public const int InternalGateRefusal = 4;
+    /// <summary>The output folder or a file in it could not be written (read-only, a file of that name, no permission).</summary>
+    public const int LocalIo = 5;
+    /// <summary>Cancelled with Ctrl-C.</summary>
+    public const int Cancelled = 30;
 
     public static int For(Decision d) => d switch
     {

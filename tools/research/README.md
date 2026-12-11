@@ -10,6 +10,9 @@ outputs are derived from the game and stay on your machine.
 python3 -m venv .venv && .venv/bin/pip install -r tools/research/requirements.txt
 ```
 
+The same `.venv` (it includes UnityPy) runs the build-time snapshot generators `tools/gen_armor_types.py` and
+`tools/gen_weapon_grades.py`; `scripts/build.sh` uses it when it exists (`$PYTHON` overrides it).
+
 Cpp2IL is built from source (https://github.com/SamboyCoding/Cpp2IL, `dotnet build -c Release`); point
 `CNR_CPP2IL` at the resulting `Cpp2IL.dll`.
 
@@ -46,5 +49,6 @@ Inspection helpers:
 
 - 45,924 string literals; 23,786 types; 192,199 methods with addresses.
 - 53 of 56 descriptor files rebuild. The three that do not: a test message, `UnityEngine.Android` (no
-  protobuf), and the large `Kbe` client file (1,167 chunks; to fix in b02).
+  protobuf), and the large `Kbe` client file (1,167 chunks; not rebuilt and not needed: the KBE ids come from the runtime
+  extraction, research/04).
 - 238 service methods mapped; 97 endpoints with a response type taken from the method's own callback type.

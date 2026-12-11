@@ -19,14 +19,27 @@ public static class Program
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
         using var sender = new HttpClientSender();
+        return await Run(new ProbeRunner(opts!.Probe, sender, () => DateTimeOffset.UtcNow, Console.Out), opts.Probe.OutDir,
+            Console.Out, cts.Token);
+    }
+
+    /// <summary>Runs the probe. A cancel, or an output folder that cannot be written (read-only, a file of that name,
+    /// no permission), ends with its exit code and one line, never with a stack trace.</summary>
+    internal static async Task<int> Run(ProbeRunner runner, string outDir, TextWriter output, CancellationToken ct)
+    {
         try
         {
-            return (await new ProbeRunner(opts!.Probe, sender, () => DateTimeOffset.UtcNow, Console.Out).RunAsync(cts.Token)).ExitCode;
+            return (await runner.RunAsync(ct)).ExitCode;
         }
         catch (OperationCanceledException)
         {
-            Console.Out.WriteLine("Cancelled.");
-            return 30;
+            output.WriteLine("Cancelled.");
+            return ExitCodes.Cancelled;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            output.WriteLine($"error: cannot write to {outDir}: {e.Message}");
+            return ExitCodes.LocalIo;
         }
     }
 }
@@ -55,7 +68,8 @@ public static class Cli
 
         exit codes: 0 ACCEPTED, 10 REJECTED_AUTH, 11 ROUTER_FAILED, 12 UNREACHABLE, 13 MAINTENANCE,
                     14 REJECTED_OTHER, 15 ACCEPTED_EMPTY, 2 usage, 3 refused locally (nothing sent),
-                    4 internal gate refusal (nothing sent), 30 cancelled
+                    4 internal gate refusal (nothing sent), 5 the output folder cannot be written,
+                    30 cancelled
         """;
 
     public static bool TryParse(string[] args, TextWriter output, out CliOptions? options, out int exitCode)

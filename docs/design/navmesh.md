@@ -106,7 +106,7 @@ exactly their existing keys.
   The embNAV1 base had nav assets on a PAD-on base and its ff_late content (firing range, workshop, custom mode) hung
   at loading (device log 10_12-07-56).
 
-Options: `--no-nav` (skip), `--nav-pools` (let bot matches pick random maps from the per-mode pools; off by default,
+Options: `--no-nav` (skip), `--no-nav-pools` (keep every bot match on map 33; random per-mode pools are on by default,
 see "Loader"), `--nav-regen-stock` (also replace the stock maps' assets; off until device test i-b), `--nav-maps a,b`
 (device tests: deliver only these maps; all are still generated and checked).
 
@@ -137,7 +137,7 @@ cnrnav-ready 1
 bundle assets/aa/Android/cnrnav_assets_all_<md5>.bundle <size>
 catalog assets/aa/catalog.json <crc32 of the patched catalog>
 maps 1,2,3,...
-pools 1          (only with --nav-pools)
+pools 1          (the default; not with --no-nav-pools)
 ```
 
 Both il2cpp addresses the loader reads are `.got` slots: each holds the address of a metadata variable, and that
@@ -151,10 +151,10 @@ marker is Stored with a good CRC, the bundle entry exists with that size and the
 player without the generated bundle (`--no-nav`, an older patch, or a catalog replaced later) has no valid marker and
 keeps today's behaviour: every match uses map 33; the guard allows only the stock maps 1 and 33.
 
-**Staged rollout.** A valid marker without `pools 1` (plain `cnr-patch`) makes the listed maps loadable (the guard,
-`cnr_mapsel_force`) but the picker keeps map 33 for every mode, as today. Random per-mode pools need
-`cnr-patch --nav-pools`; that is meant for after device tests 1-4 pass. If Unity refused the generated bundle, a
-plain patch would therefore only affect forced test matches.
+**Pools switch.** A valid marker without `pools 1` (`cnr-patch --no-nav-pools`) makes the listed maps loadable (the
+guard, `cnr_mapsel_force`) but the picker keeps map 33 for every mode. Random per-mode pools (`pools 1`) were first
+opt-in (`--nav-pools`, staged rollout); the delivered builds carry them since embNAV1, and they are cnr-patch's
+default.
 
 **Policy** (v1: stock agent, no off-mesh links, no spawn filter):
 
@@ -193,7 +193,7 @@ keep the stock tag (a mode-2 room) as before, since map 33 lacks their features 
 Device switches (files in `/data/data/com.joydo.minestrikenew/files/`): `cnr_no_mapsel` (handlers and guard do
 nothing from then on; `AIMapId` is a static that keeps the last pick, so full stock behaviour needs an app restart),
 `cnr_mapsel_multi` (no session lock, for device test iii), `cnr_mapsel_force` (a map id; used if its nav assets
-exist, e.g. `1` for the first map-1 test; works without `--nav-pools`).
+exist, e.g. `1` for the first map-1 test; works with `--no-nav-pools` too).
 
 Breadcrumbs: `mapsel: nav marker ok ... N maps nav-ready ...; pools on|off` (or the reason it is not trusted),
 `mapsel: mode=%d pool=%s pick=%d src=force|session|pending|pool|fallback|keep tag_was=...`,
@@ -223,15 +223,15 @@ The CLI refuses an output folder inside a git work tree unless it is under a (gi
 
 ## Device tests (in order)
 
-1. Catalog + bundle (`--nav-maps 3`, no `--nav-pools`): the game boots and plays map 33 as before, no Addressables
+1. Catalog + bundle (`--nav-maps 3`, `--no-nav-pools`): the game boots and plays map 33 as before, no Addressables
    errors; the log has `mapsel: nav marker ok ... 3 maps nav-ready {1,3,33}; pools off`.
-2. `--nav-regen-stock` (no `--nav-pools`): regenerated map 33 through the new bundle; bots behave as with the stock
+2. `--nav-regen-stock` (`--no-nav-pools`): regenerated map 33 through the new bundle; bots behave as with the stock
    asset; no "Loading NavMesh failed" messages.
 3. Map 1 with `cnr_mapsel_force` = `1` (stock assets, never run on a device).
 4. A connected team map: `cnr_mapsel_force` = `3` (or 5, 28, 55): `LoadNavMeshScenes map=3`, no NavMesh /
    AssetBundle / "not close enough" errors, bots cross to the enemy side.
 5. Larger and special maps (a 9-tile map, map 17 world clip, a roof-layer map), then the random pools
-   (`--nav-pools`).
+   (the default; `--nav-pools` while they were opt-in).
 6. Several maps in one session with `cnr_mapsel_multi` (NavMeshData is never removed by the game; meshes may pile
    up). Until this passes the loader keeps one map per app session.
 
@@ -248,5 +248,4 @@ The CLI refuses an output folder inside a git work tree unless it is under a (gi
   the app session, also a mode the map does not offer in its description (e.g. Ghost or FFA after a KillingComp match
   on 55). Today's stock build does the same with map 33 for every mode; expected to play, to be confirmed on a device.
 - A bot-less battle (guard, or an unsafe session map) has not run on a device; the picker avoids both in normal use.
-- Random pools are off unless the APK was patched with `--nav-pools` (staged rollout); turn the default on once device
-  tests 1-4 pass.
+- Random pools are on by default (as delivered since embNAV1); `--no-nav-pools` turns them off.

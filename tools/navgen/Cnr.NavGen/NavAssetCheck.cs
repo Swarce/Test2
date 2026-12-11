@@ -27,8 +27,8 @@ public static class NavAssetCheck
             errors.Add("bundle does not parse: " + e.Message);
             return container;
         }
-        var hash = fileName.StartsWith("cnrnav_assets_all_", StringComparison.Ordinal) && fileName.EndsWith(".bundle", StringComparison.Ordinal)
-            ? fileName["cnrnav_assets_all_".Length..^".bundle".Length] : null;
+        var hash = fileName.StartsWith(NavAssetBuilder.BundlePrefix, StringComparison.Ordinal) && fileName.EndsWith(".bundle", StringComparison.Ordinal)
+            ? fileName[NavAssetBuilder.BundlePrefix.Length..^".bundle".Length] : null;
         if (hash is null) errors.Add($"unexpected bundle file name {fileName}");
         else if (fs.Nodes[0].Path != NavBundle.CabName(hash)) errors.Add($"CAB name {fs.Nodes[0].Path} != {NavBundle.CabName(hash)}");
         if (!sf.Types.Select(t => t.ClassId).SequenceEqual(NavBundleTemplate.Classes)) errors.Add("type list is not [Transform, GameObject, NavMeshData, AssetBundle]");
@@ -182,7 +182,7 @@ public static class NavAssetCheck
         {
             var x = b.Extra(bundleEntry.ExtraData) ?? throw new InvalidDataException("no request options");
             using var opts = JsonDocument.Parse(x.Json);
-            var hash = fileName["cnrnav_assets_all_".Length..^".bundle".Length];
+            var hash = fileName[NavAssetBuilder.BundlePrefix.Length..^".bundle".Length];
             if (opts.RootElement.GetProperty("m_BundleSize").GetInt64() != bundleSize) errors.Add("m_BundleSize != bundle size");
             if (opts.RootElement.GetProperty("m_Crc").GetInt64() != 0) errors.Add("m_Crc != 0");
             if (opts.RootElement.GetProperty("m_Hash").GetString() != hash || opts.RootElement.GetProperty("m_BundleName").GetString() != hash) errors.Add("m_Hash/m_BundleName");

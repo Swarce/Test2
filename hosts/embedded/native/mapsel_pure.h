@@ -151,9 +151,9 @@ static inline const char *ms_mask_str(const char *name, uint64_t mask, char *buf
 //   bundle <apk entry path> <size in bytes>
 //   catalog <apk entry path> <crc32 of the patched catalog, 8 hex digits>
 //   maps <comma-separated map ids whose four nav keys resolve in the patched catalog>
-//   pools 1                      (optional; only cnr-patch --nav-pools writes it)
+//   pools 1                      (optional; cnr-patch writes it by default, not with --no-nav-pools)
 // Without "pools 1" the listed maps are loadable (cnr_mapsel_force, the guard) but the picker keeps the stock map 33:
-// random per-mode pools stay off until the device tests pass (design: staged rollout).
+// random per-mode pools are off.
 // The loader trusts the list only if the bundle entry exists with that size and the catalog entry has that CRC, i.e.
 // the installed base.apk still carries exactly what the patcher wrote.
 #define MS_MARKER_PATH "assets/cnr/nav_ready.txt"

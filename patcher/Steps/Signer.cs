@@ -16,14 +16,12 @@ public sealed class Signer
     public string KeyStore { get; }
     public string PassFile { get; }
     private readonly string apksigner;
-    private readonly Action<string> log;
 
-    private Signer(string keyStore, string passFile, string apksigner, Action<string> log)
+    private Signer(string keyStore, string passFile, string apksigner)
     {
         KeyStore = keyStore;
         PassFile = passFile;
         this.apksigner = apksigner;
-        this.log = log;
     }
 
     public static string DefaultKeyDir() =>
@@ -48,7 +46,7 @@ public sealed class Signer
             log($"created a new signing key: {keyStore}");
             log("BACK UP this folder. Every future build must be signed with this key to install over this one.");
         }
-        return new Signer(keyStore, passFile, apksigner, log);
+        return new Signer(keyStore, passFile, apksigner);
     }
 
     /// <summary>
@@ -97,11 +95,10 @@ public sealed class Signer
         var text = Tools.Run(apksigner, ["verify", "--verbose", "--print-certs", apk]);
         if (!text.Contains("Verifies", StringComparison.Ordinal))
             throw new SigningException($"apksigner could not verify {apk}:\n{text}");
-        var line = text.Split('\n').FirstOrDefault(l => l.Contains("certificate SHA-256 digest:", StringComparison.Ordinal));
-        return line?.Split(':', 2)[1].Trim() ?? "unknown";
+        var line = text.Split('\n').FirstOrDefault(l => l.Contains("certificate SHA-256 digest:", StringComparison.Ordinal))
+            ?? throw new SigningException($"apksigner printed no certificate SHA-256 digest for {apk}:\n{text}");
+        return line.Split(':', 2)[1].Trim();
     }
-
-    public void Log(string msg) => log(msg);
 }
 
 public static class Tools

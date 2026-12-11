@@ -136,7 +136,8 @@ without the proxy, the result is UNREACHABLE.
 | UNREACHABLE | 12 | no answer at all (port 15030 blocked, DNS, TLS, timeout) | try a home network or a phone hotspot |
 
 Other exit codes: 2 a mistyped option, 3 refused before sending anything (the 24-hour rule, or the date guard
-below), 4 an internal error caught by the send gate (nothing was sent; please report it), 30 cancelled with Ctrl-C.
+below), 4 an internal error caught by the send gate (nothing was sent; please report it), 5 the output folder cannot be
+written (pick another `--out`), 30 cancelled with Ctrl-C.
 
 From 17 January 2027 the tool warns that the servers have closed. From **1 February 2027** it refuses to send
 anything: the official certificate expires then, and the address could later belong to someone else.

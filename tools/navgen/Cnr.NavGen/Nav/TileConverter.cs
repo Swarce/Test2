@@ -25,7 +25,7 @@ public static class TileConverter
             foreach (var a in (ReadOnlySpan<int>)[0, 2])
             {
                 double v = verts[3 * i + a];
-                var k = (int)Math.Round(v / (256 / 6.0), MidpointRounding.ToEven);
+                var k = (int)Math.Round(v / VandValidate.TileWorld, MidpointRounding.ToEven);
                 var border = TileBorder(k);
                 if (Math.Abs(v - border) < 1e-3) verts[3 * i + a] = border; // stock: border verts are exactly f32(k·TS)
             }
@@ -51,7 +51,7 @@ public static class TileConverter
             p.VertCount = (byte)n;
             t.Polys.Add(p);
         }
-        var tw = 256 / 6.0;
+        var tw = VandValidate.TileWorld;
         t.BMin = [(float)Math.Max(t.X * tw, src.MinX), src.MinY, (float)Math.Max(t.Y * tw, src.MinZ)];
         t.BMax = [(float)Math.Min((t.X + 1) * tw, src.MaxX), (float)(src.MaxY + 4.1), (float)Math.Min((t.Y + 1) * tw, src.MaxZ)];
         return VandRebuild.Rebuild(t);

@@ -29,10 +29,12 @@ cc -O2 -Wall -Wextra -Werror "$here/ai_selftest.c" -o "$out/ai_selftest" -lm
 echo "== host self-test (mapsel_pure.h / mapsel_apk.h: map pools, picker, guard, nav-ready marker) =="
 cc -O2 -Wall -Wextra -Werror "$here/mapsel_selftest.c" -o "$out/mapsel_selftest"
 "$out/mapsel_selftest" "$out" ${CNR_MAPSEL_APK:+"$CNR_MAPSEL_APK"}
-echo "== host test (mapsel.c handlers on fake il2cpp objects) =="
-cc -O2 -Wall -Wextra -Werror "$here/mapsel_hosttest.c" -o "$out/mapsel_hosttest"
-"$out/mapsel_hosttest" >"$out/mapsel_hosttest.log" || { cat "$out/mapsel_hosttest.log"; exit 1; }
-tail -n 1 "$out/mapsel_hosttest.log"
+if [[ "$(uname -s)" == Linux ]]; then   # the handlers read through process_vm_readv, which is Linux-only
+  echo "== host test (mapsel.c handlers on fake il2cpp objects) =="
+  cc -O2 -Wall -Wextra -Werror "$here/mapsel_hosttest.c" -o "$out/mapsel_hosttest"
+  "$out/mapsel_hosttest" >"$out/mapsel_hosttest.log" || { cat "$out/mapsel_hosttest.log"; exit 1; }
+  tail -n 1 "$out/mapsel_hosttest.log"
+fi
 
 echo "== host self-test (https_pure.h: HTTPS bridge rules, buffer, error table, driver over a fake transport) =="
 cc -O2 -Wall -Wextra -Werror "$here/https_selftest.c" -o "$out/https_selftest"

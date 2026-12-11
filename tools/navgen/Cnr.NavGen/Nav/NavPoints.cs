@@ -44,7 +44,7 @@ public sealed record NavPointsOptions
 /// <summary>Generated NavPoints of one map. <see cref="Points"/> are world navmesh positions (y = nav surface); the
 /// prefab child local position is <see cref="NavPoints.ToLocal"/> of each.</summary>
 public sealed record NavPointsResult(IReadOnlyList<(double X, double Y, double Z)> Points, int CoverPoints, int Samples, int ComponentsKept,
-    int ComponentsTotal, bool MainFromBirths, double KeptM2, double TotalM2, double MaxNearest, double FractionWithin10, double FractionWithin25);
+    int ComponentsTotal, bool MainFromBirths, double KeptM2, double TotalM2, double MaxNearest, double FractionWithin10);
 
 /// <summary>NavPoints generation (design §4; port of the research prototype navpoints.py, deterministic with a fixed
 /// seed per map): points on the components the birth blocks stand on, a wall-hugging cover subset first, then
@@ -93,7 +93,7 @@ public static class NavPoints
         }
         var keptM2 = keep.Sum(c => area[c]);
         var totalM2 = area.Values.Sum();
-        if (S.Count == 0) return new NavPointsResult([], 0, 0, keep.Count, area.Count, fromBirths, keptM2, totalM2, double.PositiveInfinity, 0, 0);
+        if (S.Count == 0) return new NavPointsResult([], 0, 0, keep.Count, area.Count, fromBirths, keptM2, totalM2, double.PositiveInfinity, 0);
 
         // distance from each sample to the nearest boundary edge on its level (only distances up to the cover radius
         // matter: farther is "far"), and that edge's outward normal (polys wind clockwise seen from above: outward is
@@ -202,7 +202,7 @@ public static class NavPoints
 
         // coverage of every reachable sample
         double maxNearest = 0;
-        int within10 = 0, within25 = 0;
+        int within10 = 0;
         foreach (var s in S)
         {
             var best = double.PositiveInfinity;
@@ -210,10 +210,9 @@ public static class NavPoints
             var d = Math.Sqrt(best);
             maxNearest = Math.Max(maxNearest, d);
             if (d < 10) within10++;
-            if (d < 25) within25++;
         }
         return new NavPointsResult(pts, cover, S.Count, keep.Count, area.Count, fromBirths, keptM2, totalM2, maxNearest,
-            within10 / (double)S.Count, within25 / (double)S.Count);
+            within10 / (double)S.Count);
     }
 
     private static void Samples((double X, double Y, double Z)[] vs, double grid, List<(double, double, double)> output)

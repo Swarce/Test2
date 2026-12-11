@@ -18,8 +18,6 @@ public sealed record ZipEntryInfo(
 {
     /// <summary>Offset of the entry's (compressed) data; filled in when the local header is read.</summary>
     public long DataOffset { get; init; } = -1;
-
-    public bool IsDirectory => Name.EndsWith('/');
 }
 
 public sealed class ZipFormatException(string message) : Exception(message);

@@ -78,6 +78,8 @@ public static class NavAssetBuilder
     public const string AddressPrefix = "Gameplays/Guide/";
     public const string NavMeshType = "UnityEngine.AI.NavMeshData";
     public const string GameObjectType = "UnityEngine.GameObject";
+    /// <summary>File-name prefix of the generated bundle: <c>cnrnav_assets_all_&lt;md5&gt;.bundle</c>.</summary>
+    public const string BundlePrefix = "cnrnav_assets_all_";
 
     /// <summary>The four Addressables keys LoadNavMeshScenes asks for (design §5.2), with the bundle container key and
     /// resource type of each.</summary>
@@ -91,12 +93,6 @@ public static class NavAssetBuilder
             ($"{AddressPrefix}Prefabs/Nav/Nav_{s}/BlueNavInstruction_{s}.prefab", $"n{s}b", GameObjectType),
             ($"{AddressPrefix}Prefabs/Nav/Nav_{s}/RedNavInstruction_{s}.prefab", $"n{s}r", GameObjectType),
         ];
-    }
-
-    public static NavAssetResult Build(IGameFiles files, NavAssetOptions? options = null, Action<string>? log = null)
-    {
-        var inputs = NavInputs.Load(files);
-        return Build(inputs, files.Read(files.Find(GameAssets.GuideBundle())), files.Read(GameAssets.CatalogJson), options, log);
     }
 
     /// <summary>Generates every system map (in parallel, results in map order). <paramref name="cached"/> may supply
@@ -193,7 +189,7 @@ public static class NavAssetBuilder
         if (delivered.Count == 0) throw new NavGenException("nav: no map to deliver");
 
         var hash = BundleHash(maps.Where(m => delivered.Contains(m.Report.MapId)));
-        var fileName = $"cnrnav_assets_all_{hash}.bundle";
+        var fileName = $"{BundlePrefix}{hash}.bundle";
         var assets = new List<NavBundleAsset>();
         var catAssets = new List<CatalogAsset>();
         foreach (var m in maps.Where(m => delivered.Contains(m.Report.MapId)))

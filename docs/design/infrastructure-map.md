@@ -225,7 +225,7 @@ flag it already applied, and it comes back at the next login in LoginExtraData.c
 **The constraint, corrected (2026-12-07):** alias/utype ids are HTProtect-encrypted in the static binary, so guessing one
 is forbidden — an unknown alias makes the client throw `KeyNotFoundException` and break its receive loop (strictly worse
 than silence). BUT the ids are NOT limited to the handled subset: the 2026-12-05 runtime extraction (task #13,
-`tools/frida` + `scratchpad/frida/entitydef`) wrote the **complete** Avatar table — every client property and every
+`scratchpad/frida/entitydef`) wrote the **complete** Avatar table — every client property and every
 remote method with `id_the_server_sends`, utype, aliasID and argument `DATATYPE_*`s — to
 `scratchpad/kbe-extract/cnr-entitydef.json` (copy under `dldump/cnr-output/`). Any new KBE handler = look its ids up
 there (no new device run), then implement + byte-exact test. Only `KbeEntityDef.cs` had been transcribed from it so

@@ -446,6 +446,56 @@ public class GameConfigReaderTests(ITestOutputHelper output)
         Assert.DoesNotContain("t[", text);
     }
 
+    private static (int Exit, string Stdout, string Stderr) RunPython(string python, params string[] args)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo(python, ["-I", .. args]) { RedirectStandardOutput = true, RedirectStandardError = true };
+        using var p = System.Diagnostics.Process.Start(psi)!;
+        var stderr = p.StandardError.ReadToEndAsync();
+        var stdout = p.StandardOutput.ReadToEnd();
+        p.WaitForExit(60_000);
+        return (p.ExitCode, stdout, stderr.Result);
+    }
+
+    [Theory]
+    [InlineData("gen_armor_types.py", "SystemArmorTypes.g.cs")]
+    [InlineData("gen_weapon_grades.py", "WeaponGrades.g.cs")]
+    public void Snapshot_generators_keep_an_existing_partial_when_they_read_nothing(string tool, string file)
+    {
+        var root = RepoRoot();
+        var python = FindOnPath("python3");
+        if (root == null || python == null) Assert.Skip("python3 or the repo checkout not available");
+        var outFile = Path.Combine(TestData.TempDir(), file);
+        const string Good = "// a good snapshot from an earlier run\n        t[1] = 2;\n";
+        File.WriteAllText(outFile, Good);
+        var r = RunPython(python, Path.Combine(root, "tools", tool), TestData.TempDir(), outFile);   // empty folder: no bundle
+        Assert.Equal(0, r.Exit);
+        Assert.Equal(Good, File.ReadAllText(outFile));
+        Assert.Contains("kept existing", r.Stderr);
+        File.Delete(outFile);
+        Assert.Equal(0, RunPython(python, Path.Combine(root, "tools", tool), TestData.TempDir(), outFile).Exit);
+        Assert.DoesNotContain("t[", File.ReadAllText(outFile));                      // none yet: the empty fallback
+    }
+
+    [Fact]
+    public void Snapshot_generators_parse_synthetic_config_tables()
+    {
+        var root = RepoRoot();
+        var python = FindOnPath("python3");
+        if (root == null || python == null) Assert.Skip("python3 or the repo checkout not available");
+        // system_weapon: map<u32, SystemWeaponProps{1 id, 4 lvInfos map entry {1 level}, 15 defaultGrade}>; weapon 7
+        // has grade 3 and levels 5 and 2, weapon 9 neither (defaults 1, 1). system_armor: {1 id, 3 armorType}.
+        const string Code = """
+            import sys; sys.path.insert(0, sys.argv[1])
+            import gen_weapon_grades as w, gen_armor_types as a
+            weapons = bytes.fromhex("0a10" "0807" "120c" "0807" "7803" "22020805" "22020802" "0a06" "0809" "1202" "0809")
+            armors = bytes.fromhex("0a08" "0805" "1204" "0805" "1802" "0a06" "0806" "1202" "0806")
+            print(sorted(w.parse_table(weapons).items()), sorted(a.parse_table(armors).items()))
+            """;
+        var r = RunPython(python, "-c", Code, Path.Combine(root, "tools"));
+        Assert.True(r.Exit == 0, r.Stderr);
+        Assert.Equal("[(7, (3, 2)), (9, (1, 1))] [(5, 2)]", r.Stdout.Trim());     // armor 6 has no type: left out
+    }
+
     private static string? RepoRoot()
     {
         for (var d = new DirectoryInfo(AppContext.BaseDirectory); d != null; d = d.Parent)

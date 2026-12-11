@@ -18,9 +18,9 @@ public sealed class PatchOptions
     public bool NavAssets { get; set; } = true;
     /// <summary>Re-point the stock nav keys (maps 1, 33) to the generated assets (<c>--nav-regen-stock</c>).</summary>
     public bool NavRegenerateStock { get; set; }
-    /// <summary>Let the loader pick random maps from the per-mode pools (<c>--nav-pools</c>; written to the nav-ready
-    /// marker). Off by default: staged rollout, every bot match stays on map 33 until the device tests pass.</summary>
-    public bool NavPools { get; set; }
+    /// <summary>Let the loader pick random maps from the per-mode pools (written to the nav-ready marker). On by default,
+    /// as in the delivered builds since embNAV1; <c>--no-nav-pools</c> keeps every bot match on map 33.</summary>
+    public bool NavPools { get; set; } = true;
     /// <summary>Device-test option: deliver only these maps (all are still generated and validated).</summary>
     public IReadOnlySet<int>? NavMaps { get; set; }
 }
@@ -106,7 +106,7 @@ public sealed class ApkPatcher(PatchOptions options, Action<string> log)
                 Note($"output {name}: {new FileInfo(tmp).Length} bytes sha256={Sha256(tmp)}");
                 staged.Add((tmp, Path.Combine(options.OutDir, name)));
             }
-            if (certificate is not null) WarnIfKeyChanged(certificate);
+            if (certificate is not null) WarnIfKeyChanged(options.OutDir, certificate, Note);
 
             Note("");
             Note("Install (USB debugging on; the first time, the Play version must be uninstalled first):");
@@ -127,17 +127,18 @@ public sealed class ApkPatcher(PatchOptions options, Action<string> log)
         }
     }
 
-    /// <summary>Warns loudly when earlier reports in the output folder name a different signing certificate.</summary>
-    private void WarnIfKeyChanged(string certificate)
+    /// <summary>Warns loudly when earlier reports in the output folder name a different signing certificate. A report
+    /// value of any length (an edited or truncated report) is only quoted, never trusted to be a full digest.</summary>
+    internal static void WarnIfKeyChanged(string outDir, string certificate, Action<string> note)
     {
-        foreach (var report in Directory.EnumerateFiles(options.OutDir, "patch-report-b*.txt"))
+        foreach (var report in Directory.EnumerateFiles(outDir, "patch-report-b*.txt"))
         {
             var line = File.ReadLines(report).FirstOrDefault(l => l.Contains("certificate sha256=", StringComparison.Ordinal));
             var previous = line?.Split("certificate sha256=", 2)[1].Trim();
             if (previous is null || previous == certificate) continue;
-            Note($"WARNING: {Path.GetFileName(report)} was signed with a different key ({previous[..16]}…).");
-            Note("WARNING: this build will NOT install over that one. Do not uninstall the game to get around it (that");
-            Note("WARNING: deletes its data). Restore your original key folder (see --key-dir) and patch again.");
+            note($"WARNING: {Path.GetFileName(report)} was signed with a different key ({previous[..Math.Min(16, previous.Length)]}…).");
+            note("WARNING: this build will NOT install over that one. Do not uninstall the game to get around it (that");
+            note("WARNING: deletes its data). Restore your original key folder (see --key-dir) and patch again.");
             return;
         }
     }

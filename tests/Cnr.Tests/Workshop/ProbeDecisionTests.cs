@@ -420,4 +420,20 @@ public sealed class ProbeDecisionTests : IDisposable
             foreach (var p in q.EnumerateObject()) Assert.Contains(p.Name, allowed);
         Assert.DoesNotContain(Encoding.UTF8.GetString(DefaultRouterReply()), File.ReadAllText(Path.Combine(_dir, ProbeRunner.DecisionFile)));
     }
+
+    [Fact]
+    public async Task An_output_folder_that_cannot_be_written_ends_with_its_exit_code_and_sends_nothing()
+    {
+        Directory.CreateDirectory(_dir);
+        var blocked = Path.Combine(_dir, "a-file");
+        File.WriteAllText(blocked, "not a folder");                                 // --out names an existing file
+        var fake = new FakeOfficial();
+        var sw = new StringWriter();
+        var runner = new ProbeRunner(new ProbeOptions(blocked, null, false, false), fake, () => Today, sw, (_, _) => Task.CompletedTask);
+        Assert.Equal(ExitCodes.LocalIo, await Program.Run(runner, blocked, sw, CancellationToken.None));
+        Assert.Contains("error: cannot write to " + blocked, sw.ToString());
+        Assert.Empty(fake.Requests);
+        Assert.Equal(5, ExitCodes.LocalIo);
+        Assert.Equal(30, ExitCodes.Cancelled);                                       // the documented Ctrl-C code
+    }
 }

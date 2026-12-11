@@ -10,7 +10,6 @@ namespace Cnr.Patcher.Steps;
 /// Everything here is derived from the player's own copy at patch time; nothing of it is in the repo.</summary>
 public static class NavAssets
 {
-    public const string BundlePrefix = "cnrnav_assets_all_";
     private const string NoNavHint = " (pass --no-nav to patch without the bot navigation assets)";
 
     /// <summary>The player's APK entries as generator inputs (read on demand, original bytes).</summary>
@@ -26,13 +25,13 @@ public static class NavAssets
 
     public static Output Run(ZipReader baseApk, PatchOptions options, Action<string> note)
     {
-        if (baseApk.Entries.Any(e => e.Name.StartsWith(GameAssets.BundleDir + BundlePrefix, StringComparison.Ordinal)))
-            throw new PatchFailedException($"nav: the APK already has a {BundlePrefix}* bundle; is this APK already patched?");
+        if (baseApk.Entries.Any(e => e.Name.StartsWith(GameAssets.BundleDir + NavAssetBuilder.BundlePrefix, StringComparison.Ordinal)))
+            throw new PatchFailedException($"nav: the APK already has a {NavAssetBuilder.BundlePrefix}* bundle; is this APK already patched?");
         if (baseApk.Find(NavReadyMarker.Path) is not null)
             throw new PatchFailedException($"nav: the APK already has {NavReadyMarker.Path}; is this APK already patched?");
         var catalogEntry = baseApk.Find(GameAssets.CatalogJson) ?? throw new PatchFailedException($"nav: {GameAssets.CatalogJson} is not in the base APK" + NoNavHint);
         var stockCatalog = baseApk.ReadAll(catalogEntry);
-        if (stockCatalog.AsSpan().IndexOf(System.Text.Encoding.ASCII.GetBytes(BundlePrefix)) >= 0)
+        if (stockCatalog.AsSpan().IndexOf(System.Text.Encoding.ASCII.GetBytes(NavAssetBuilder.BundlePrefix)) >= 0)
             throw new PatchFailedException("nav: the catalog already lists generated nav assets; is this APK already patched?");
         if (baseApk.Find(GameAssets.MapZip) is null)
             throw new PatchFailedException($"nav: {GameAssets.MapZip} is not in the base APK" + NoNavHint);
@@ -48,7 +47,7 @@ public static class NavAssets
             var marker = NavReadyMarker.Write(new NavReadyMarker.Content(result.BundlePath, result.Bundle.Length, GameAssets.CatalogJson,
                 Crc32.Compute(result.Catalog), result.Ready, options.NavPools));
             note($"nav: loader marker {NavReadyMarker.Path} written ({result.Ready.Count} maps nav-ready; random map pools " +
-                 (options.NavPools ? "ON (--nav-pools))" : "off: bot matches stay on map 33, pass --nav-pools to enable them)"));
+                 (options.NavPools ? "on)" : "off (--no-nav-pools): bot matches stay on map 33)"));
             return new Output(result, stockCatalog, marker);
         }
         catch (PatchFailedException e) when (!e.Message.EndsWith(NoNavHint, StringComparison.Ordinal))

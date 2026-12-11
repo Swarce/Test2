@@ -20,7 +20,7 @@
 // nav bundle (format in mapsel_pure.h). Without a valid marker (APK patched with --no-nav, an older patch, or a
 // catalog replaced afterwards) the picker keeps today's map 33 and the guard allows only the stock maps 1 and 33.
 // With a valid marker the listed maps are loadable (guard, cnr_mapsel_force), but the picker uses them only if the
-// marker says "pools 1" (cnr-patch --nav-pools): random pools stay off by default until the device tests pass.
+// marker says "pools 1" (cnr-patch's default; --no-nav-pools leaves it out and keeps every bot match on map 33).
 //
 // Device switches (files in the app's files dir, checked at each Match press):
 //   cnr_no_mapsel        H, P and the guard do nothing from then on (AIMapId is no longer written). AIMapId is a

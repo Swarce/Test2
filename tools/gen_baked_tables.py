@@ -4,8 +4,9 @@
 These tables live in the game's code (not in a config TextAsset), so they are GAME DATA and never committed. The
 research extractors write them, from the player's own decrypted copy, as JSON / text files; this tool turns whatever
 of them it finds into C# partials that implement the `Load` methods declared in
-server/Services/Online/Config/Baked/BakedTables.cs. A missing input is skipped (its table stays empty and the feature
-uses its documented fallback); the build never fails for want of it.
+server/Services/Online/Config/Baked/BakedTables.cs. A missing or unreadable input is skipped: its <Class>.g.cs is
+left as it is (empty fallback if never generated, and the feature uses its documented fallback); the build never
+fails for want of it.
 
 Usage: gen_baked_tables.py <extractor-output-dir> <out-dir>
   Inputs, searched recursively under <extractor-output-dir> (first match wins):
@@ -144,12 +145,12 @@ def main():
     for cls, name, gen in TABLES:
         src = find(root, name) if os.path.isdir(root) else None
         if not src:
-            print(f"gen_baked_tables: {name} not found; {cls} stays empty (fallback)")
+            print(f"gen_baked_tables: {name} not found; {cls}.g.cs left as it is (empty fallback if never generated)")
             continue
         try:
             sig, body = gen(src)
         except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError) as e:
-            sys.stderr.write(f"gen_baked_tables: {src}: {e}; {cls} skipped\n")
+            sys.stderr.write(f"gen_baked_tables: {src}: {e}; {cls}.g.cs left as it is (empty fallback if never generated)\n")
             continue
         write(out_dir, cls, sig, body)
     return 0

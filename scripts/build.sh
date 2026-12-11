@@ -5,7 +5,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 CONFIG="${CONFIG:-Release}"
-PY="${PYTHON:-python3}"
+# Python for the generators and research: $PYTHON, else the repo's .venv (README Setup), else python3.
+if [[ -n "${PYTHON:-}" ]]; then PY="$PYTHON"
+elif [[ -x "$ROOT/.venv/bin/python" ]]; then PY="$ROOT/.venv/bin/python"
+else PY=python3
+fi
 
 usage() {
   cat <<'USAGE'
@@ -13,7 +17,8 @@ usage: scripts/build.sh <command>
 
   build       build the server, patcher and tests (default); with CNR_BAKED set, first generate the
               client-baked online tables from that extractor-output folder (tools/gen_baked_tables.py);
-              with CNR_XAPK set, the armor-type fallback snapshot (tools/gen_armor_types.py)
+              with CNR_XAPK set, the armor-type and weapon-grade fallback snapshots (tools/gen_armor_types.py,
+              tools/gen_weapon_grades.py; both need UnityPy and keep an existing snapshot when they cannot read)
   test        run the tests; real-game tests run when CNR_XAPK / CNR_FF_LATE / CNR_PROTOS are set
   server      run the standalone server on 127.0.0.1:15030 (data in ./cnr-data)
   patch       patch your game: needs CNR_XAPK and CNR_FF_LATE; writes ./deliver
@@ -26,7 +31,8 @@ usage: scripts/build.sh <command>
   workshop-archive probe [--dry-run] [options]
               the read-only official workshop probe tool (docs/workshop-archive.md): one router check and one
               list page with no login and no token (the tool has no login; the guest is the phone's)
-  publish     self-contained cnr-server and cnr-patch for linux-x64, win-x64, osx-arm64 and cnr-workshop-archive for linux-x64, win-x64 in build/publish
+  publish     self-contained cnr-server and cnr-patch for linux-x64, win-x64, osx-arm64 and cnr-workshop-archive for
+              linux-x64, win-x64 in build/publish; none embeds endpoints.json, no .pdb, no local paths
   publish-workshop-archive
               only cnr-workshop-archive, one single-file program per system in build/publish/workshop-archive/<rid>,
               zipped with docs/workshop-archive.md as build/publish/workshop-archive-<rid>.zip (for players without
@@ -43,34 +49,20 @@ build() {
   if [[ -n "${CNR_BAKED:-}" ]]; then
     "$PY" -I tools/gen_baked_tables.py "$CNR_BAKED" server/Services/Online/Config/Baked
   fi
-  # Armor-type snapshot (system_armor id -> type) from your own copy: the server's fallback when the run-time config
-  # read fails on a device (git-ignored SystemArmorTypes.g.cs; needs UnityPy, skipped cleanly without it).
+  # Armor-type (system_armor id -> type) and weapon-grade (system_weapon id -> default grade, minimum level) snapshots
+  # from your own copy: the server's fallbacks when the run-time config read fails on a device (git-ignored *.g.cs;
+  # need UnityPy: without it, or with an unreadable copy, an existing snapshot is kept and a missing one is empty).
   if [[ -n "${CNR_XAPK:-}" && -f "${CNR_XAPK}" ]]; then
     "$PY" -I tools/gen_armor_types.py "$CNR_XAPK" server/Services/Online/Config/Baked/SystemArmorTypes.g.cs
+    "$PY" -I tools/gen_weapon_grades.py "$CNR_XAPK" server/Services/Kbe/WeaponGrades.g.cs
   fi
   dotnet build Cnr.slnx -c "$CONFIG" -nologo -v:q
-  # Verify the native loader's pure rules (host self-tests; no NDK needed): stub encoding and hook-slot slab, AI
-  # helpers, map selection, HTTPS bridge. The arm64 libcnrboot.so itself (and the JNI glue test, which needs the NDK's
-  # jni.h) is built by hosts/embedded/native/build-boot.sh with CNR_NDK set. Each compile is its own command, so a
-  # self-test that fails to compile fails the build (set -e does not stop at the left side of `a && b`).
+  # Verify the native loader's pure rules with its own host self-tests (no NDK needed; the list lives only in
+  # build-boot.sh): stub encoding and hook-slot slab, AI helpers, map selection, HTTPS bridge. The arm64
+  # libcnrboot.so itself (and the JNI glue test, which needs the NDK's jni.h) is built by build-boot.sh with CNR_NDK.
   if command -v cc >/dev/null 2>&1; then
-    local t n="hosts/embedded/native"; t="$(mktemp -d)"
-    cc -O2 -Wall -Wextra -Werror "$n/boot_selftest.c" -o "$t/boot_selftest"
-    "$t/boot_selftest"
-    cc -O2 -Wall -Wextra -Werror "$n/ai_selftest.c" -o "$t/ai_selftest" -lm
-    "$t/ai_selftest"
-    # offline-match map selection: pools, picker, guard, nav-ready marker (mapsel_pure.h / mapsel_apk.h), and on
-    # Linux the device handlers of mapsel.c against fake il2cpp objects (process_vm_readv is Linux-only)
-    cc -O2 -Wall -Wextra -Werror "$n/mapsel_selftest.c" -o "$t/mapsel_selftest"
-    "$t/mapsel_selftest" "$t"
-    # the libcnrboot HTTPS bridge rules and request driver over a fake transport (https_pure.h)
-    cc -O2 -Wall -Wextra -Werror "$n/https_selftest.c" -o "$t/https_selftest"
-    "$t/https_selftest"
-    if [[ "$(uname -s)" == Linux ]]; then
-      cc -O2 -Wall -Wextra -Werror "$n/mapsel_hosttest.c" -o "$t/mapsel_hosttest"
-      "$t/mapsel_hosttest" >"$t/mapsel_hosttest.log" || { cat "$t/mapsel_hosttest.log"; exit 1; }
-      tail -n 1 "$t/mapsel_hosttest.log"
-    fi
+    local t; t="$(mktemp -d)"
+    CNR_NDK= hosts/embedded/native/build-boot.sh "$t"
     rm -rf "$t"
   fi
 }
@@ -118,7 +110,7 @@ install() {
   reverse
 }
 
-research() { "$PY" tools/research/cnr-research all; }
+research() { "$PY" -I tools/research/cnr-research all; }
 
 navgen() {
   : "${CNR_XAPK:?set CNR_XAPK to your copy of the game}"
@@ -131,21 +123,23 @@ workshop_archive() {
   dotnet "tools/workshop-archive/Cnr.WorkshopArchive/bin/$CONFIG/net10.0/cnr-workshop-archive.dll" "$@"
 }
 
-# The workshop archive program is handed to players, so it must carry no game-derived data: the endpoint table that
-# Cnr.Services embeds when build/research/endpoints.json exists is switched off, and no .pdb or build path goes in.
+# Every published program can be handed on, so it must carry no game-derived data and nothing of this computer: the
+# endpoint table that Cnr.Services embeds when build/research/endpoints.json exists is switched off (cnr-server reads
+# content/endpoints.json from its data folder or next to the binary instead), and no .pdb or local build path goes in.
+PUBLISH_SAFE=(-p:CnrEndpointsJson="$ROOT/build/no-endpoints.json" -p:DebugType=none -p:PathMap="$ROOT=/_")
+
 publish_archive_tool() {
   local rid="$1" out="$2"
   dotnet publish tools/workshop-archive/Cnr.WorkshopArchive/Cnr.WorkshopArchive.csproj -c Release -r "$rid" \
-    --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
-    -p:CnrEndpointsJson="$ROOT/build/no-endpoints-for-the-archive-tool.json" -p:DebugType=none \
-    -p:PathMap="$ROOT=/_" -o "$out" -nologo -v:q
+    --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true "${PUBLISH_SAFE[@]}" \
+    -o "$out" -nologo -v:q
 }
 
 publish() {
   for rid in linux-x64 win-x64 osx-arm64; do
     for proj in hosts/standalone/Cnr.Standalone.csproj patcher/Cnr.Patcher.csproj; do
       dotnet publish "$proj" -c Release -r "$rid" --self-contained -p:PublishSingleFile=true \
-        -p:IncludeNativeLibrariesForSelfExtract=true -o "build/publish/$rid" -nologo -v:q
+        -p:IncludeNativeLibrariesForSelfExtract=true "${PUBLISH_SAFE[@]}" -o "build/publish/$rid" -nologo -v:q
     done
     [[ "$rid" == osx-arm64 ]] || publish_archive_tool "$rid" "build/publish/$rid"   # archive tool: Windows and Linux only
   done

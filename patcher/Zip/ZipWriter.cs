@@ -22,8 +22,6 @@ public sealed class ZipWriter : IDisposable
 
     public ZipWriter(Stream output) { this.output = output; }
 
-    public IReadOnlyCollection<string> Names => names;
-
     public void CopyFrom(ZipReader source, ZipEntryInfo e)
     {
         var header = e with { Flags = (ushort)(e.Flags & ~0x0008) }; // sizes are known: no data descriptor
