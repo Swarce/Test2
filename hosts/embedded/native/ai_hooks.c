@@ -57,6 +57,7 @@
 #define T3_MARKER_B2 "/data/data/com.joydo.minestrikenew/files/cnr_no_b2" // exists => group b2 off (install + runtime)
 #define T3_MARKER_B3 "/data/data/com.joydo.minestrikenew/files/cnr_no_b3" // exists => group b3 off (install + runtime)
 #define T3_MARKER_B5 "/data/data/com.joydo.minestrikenew/files/cnr_no_b5" // exists => group b5 off (install + runtime)
+#define T3_MARKER_HNS "/data/data/com.joydo.minestrikenew/files/" CNR_MARKER_NO_HNS   // exists => hide and seek W0 + W1 off
 
 // ================================================================================================
 // Types, RVAs, layout
@@ -930,8 +931,12 @@ static void pk_heal(void *self) {
     float t = T3C(t3_fn_f, T3_RVA_TIME)(0);
     if (T3_RD(float, self, ST_NEXTTIME) > t + 60.f) T3_RD(float, self, ST_NEXTTIME) = t - PK_FORCE_TICK;
 }
+static int hns_exec_skip_ai(void *ai);
+static int hns_chk(void *ai, float angle);
+static void hns_pre_dmg(void *ai, const uint8_t *a);
 static void h_exec(void *self, void *ai, const void *mi) {
     g_st_exec++;
+    if (hns_exec_skip_ai(ai)) return;            // hide and seek: hiders never shoot, seekers frozen in the hide phase
     if (g_t3_kill || !self || !ai || !t3_main()) { if (g_t3_main_tid && gettid() == g_t3_main_tid) pk_heal(self); o_exec(self, ai, mi); return; }
     if (!t3_is(self, &K_ATTACK)) { t3_anomaly("AttackState klass mismatch"); o_exec(self, ai, mi); return; }
     t3_bot_t *e = t3_enter(ai, &g_busy_exec);
@@ -1346,6 +1351,7 @@ static void h_rot(void *ai, float speed, const void *mi) {
 // ================================================================================================
 static uint32_t h_chk(void *ai, float angle, const void *mi) {
     g_st_chk++;
+    { int r = hns_chk(ai, angle); if (r >= 0) return (uint32_t)r; }   // hide and seek (mode 7) targeting
     if (!g_t3_b2 || g_t3_kill) return o_chk(ai, angle, mi);
     t3_bot_t *e = t3_enter(ai, &g_busy_chk);
     if (!e) return o_chk(ai, angle, mi);
@@ -1375,6 +1381,7 @@ static void aw_clear(t3_bot_t *e) {              // the bot died: drop transient
 }
 static void h_dmg(void *ai, const uint8_t *a, const void *mi) {
     g_st_dmg_calls++;
+    hns_pre_dmg(ai, a);                          // hide and seek: a hidden hider's agent back before a lethal hit; T4 line
     // thread first, silently: OnDamaged is not called from AILogic.Update, so an unexpected thread just forwards
     if (!g_t3_b3 || g_t3_kill || !ai || !a || !g_t3_main_tid || gettid() != g_t3_main_tid) { o_dmg(ai, a, mi); return; }
     t3_bot_t *e = t3_enter(ai, &g_busy_dmg);
@@ -1484,19 +1491,23 @@ static uint32_t h_snd(void *ws, const void *mi) {
     return o_snd(ws, mi);
 }
 
+#include "hns_bots.c"   // hide and seek W1 (group "hns" below; hooks into H_EXEC / H_CHK / H_DMG above)
+
 // ================================================================================================
 // Install (two-phase per group). 1 installed, 0 not ready (retry), -1 terminal.
 // ================================================================================================
-typedef struct { const char *name; uint32_t rva, expect; uint8_t enc; void *repl; void *orig; uint32_t *slot; uint32_t w0; } t3_hook_t;
+// shape 0: the generic slot below; shape 1: hns_pure.h's role slot (`mov x4, sp` before the branch: H_ROLE needs the entry
+// sp; checker K3.1).
+typedef struct { const char *name; uint32_t rva, expect; uint8_t enc; void *repl; void *orig; uint32_t *slot; uint32_t w0; uint8_t shape; } t3_hook_t;
 // ---- group "core": the five embMATCH6 hooks and their sentinels, unchanged.
 static t3_hook_t g_t3_hooks_core[] = {
-    { "AttackState::Execute",               T3_RVA_EXEC,       0xFC1D0FE8u, 0, (void *)h_exec,    (void *)&o_exec,    0, 0 },
-    { "AILogic::FindHidePosition",          T3_RVA_HIDE,       0xD10283FFu, 1, (void *)h_hide,    (void *)&o_hide,    0, 0 },
-    { "AILogic::FindClosetTarget",          T3_RVA_CLOSEST,    0xD102C3FFu, 1, (void *)h_closest, (void *)&o_closest, 0, 0 },
-    { "NetworkCharacter::GetWalkDir",       T3_RVA_WALKDIR,    0xA9BF4FFEu, 1, (void *)h_walkdir, (void *)&o_walkdir, 0, 0 },
-    { "AILogic::RandomJump (tick)",         T3_RVA_RANDJUMP,   0xFC1E0FE8u, 1, (void *)h_tick,    (void *)&o_tick,    0, 0 },
+    { "AttackState::Execute",               T3_RVA_EXEC,       0xFC1D0FE8u, 0, (void *)h_exec,    (void *)&o_exec,    0, 0, 0 },
+    { "AILogic::FindHidePosition",          T3_RVA_HIDE,       0xD10283FFu, 1, (void *)h_hide,    (void *)&o_hide,    0, 0, 0 },
+    { "AILogic::FindClosetTarget",          T3_RVA_CLOSEST,    0xD102C3FFu, 1, (void *)h_closest, (void *)&o_closest, 0, 0, 0 },
+    { "NetworkCharacter::GetWalkDir",       T3_RVA_WALKDIR,    0xA9BF4FFEu, 1, (void *)h_walkdir, (void *)&o_walkdir, 0, 0, 0 },
+    { "AILogic::RandomJump (tick)",         T3_RVA_RANDJUMP,   0xFC1E0FE8u, 1, (void *)h_tick,    (void *)&o_tick,    0, 0, 0 },
 #if T3_ENABLE_HOP
-    { "RemotePlayerAnimatorControl::PlayerJump", T3_RVA_PLAYERJUMP, 0xA9BE57FEu, 0, (void *)h_jump, (void *)&o_jump, 0, 0 },
+    { "RemotePlayerAnimatorControl::PlayerJump", T3_RVA_PLAYERJUMP, 0xA9BE57FEu, 0, (void *)h_jump, (void *)&o_jump, 0, 0, 0 },
 #endif
 };
 
@@ -1539,8 +1550,8 @@ static const t3_sentinel_t g_t3_sent_b1[] = {
 };
 // ---- group "b2": per-bot profiles, turn speed / no wall tracking (H_ROT), per-bot FOV (H_CHK).
 static t3_hook_t g_t3_hooks_b2[] = {
-    { "AILogic::RotateToTarget",            T3_RVA_ROT,        0xD10243FFu, 1, (void *)h_rot,     (void *)&o_rot,     0, 0 },
-    { "AILogic::CheckEnemy",                T3_RVA_CHKENEMY,   0xD10303FFu, 1, (void *)h_chk,     (void *)&o_chk,     0, 0 },
+    { "AILogic::RotateToTarget",            T3_RVA_ROT,        0xD10243FFu, 1, (void *)h_rot,     (void *)&o_rot,     0, 0, 0 },
+    { "AILogic::CheckEnemy",                T3_RVA_CHKENEMY,   0xD10303FFu, 1, (void *)h_chk,     (void *)&o_chk,     0, 0, 0 },
 };
 static const t3_sentinel_t g_t3_sent_b2[] = {
     { T3_RVA_DELTATIME,   0xA9BF4FFEu, 0, "Time.get_deltaTime" },
@@ -1550,9 +1561,9 @@ static const t3_sentinel_t g_t3_sent_b2[] = {
 // ---- group "b3": awareness. Hook first words are not PC-relative (the install refuses those anyway). The sentinels
 // pin the field offsets the hooks read (each is the game's own load of that field).
 static t3_hook_t g_t3_hooks_b3[] = {
-    { "AILogic::OnDamaged",                 T3_RVA_ONDMG,      0xF81C0FFDu, 1, (void *)h_dmg,     (void *)&o_dmg,     0, 0 },
-    { "WeaponShoot::TriggerSpecialSound",   T3_RVA_SPSND,      0xF81E0FFEu, 0, (void *)h_spsnd,   (void *)&o_spsnd,   0, 0 },
-    { "WeaponShoot::TriggerSound",          T3_RVA_SND,        0xA9BE57FEu, 0, (void *)h_snd,     (void *)&o_snd,     0, 0 },
+    { "AILogic::OnDamaged",                 T3_RVA_ONDMG,      0xF81C0FFDu, 1, (void *)h_dmg,     (void *)&o_dmg,     0, 0, 0 },
+    { "WeaponShoot::TriggerSpecialSound",   T3_RVA_SPSND,      0xF81E0FFEu, 0, (void *)h_spsnd,   (void *)&o_spsnd,   0, 0, 0 },
+    { "WeaponShoot::TriggerSound",          T3_RVA_SND,        0xA9BE57FEu, 0, (void *)h_snd,     (void *)&o_snd,     0, 0, 0 },
 };
 static const t3_sentinel_t g_t3_sent_b3[] = {
     { 0x3230B5Cu,         0xB94006B4u, 1, "OnDamaged: ldr w20,[x21,#4] (DamageEventArgs.Id)" },
@@ -1575,6 +1586,40 @@ static const t3_sentinel_t g_t3_sent_b5[] = {
     { 0x322F808u,         0x3941A668u, 1, "SetAttackState: ldrb w8,[x19,#0x69] (AILogic.isReloading)" },
 };
 
+// ---- group "hns": hide and seek W1 (hns_bots.c). Needs core, b2 (H_CHK targeting) and b3 (H_DMG); files/cnr_no_hns
+// turns it off (together with W0). H_ROLE replaced W0's entry trace on the same first word (trace_targets.h has no row
+// for 0x331FB3C any more, or this expect word would never match). Every site is HTProtect-encrypted at rest: the expect
+// words are the decoded ones (dg6 + chk/w.py), and the install waits until they read back decoded.
+static t3_hook_t g_t3_hooks_hns[] = {
+    { "NetworkLogic::SendHideNSeekModeAllocRoleRPC", (uint32_t)HNS_ROLE_RVA, HNS_ROLE_W0, 1, (void *)h_role, (void *)&o_role, 0, 0, 1 },
+    { "NetworkCharacter::GetHideNSeekState",         0x32AABECu, 0xF81E0FFEu, 1, (void *)h_gst,  (void *)&o_gst,  0, 0, 0 },
+    { "NetworkCharacter::GetHideNSeekBlockPosition", 0x32AACC0u, 0xF81E0FFEu, 1, (void *)h_gpos, (void *)&o_gpos, 0, 0, 0 },
+    { "NetworkCharacter::GetHideNSeekBlockID",       0x32AADACu, 0xF81E0FFEu, 1, (void *)h_gid,  (void *)&o_gid,  0, 0, 0 },
+    { "NetworkCharacter::GetHideNSeekHideTime",      0x32AAE80u, 0xF81E0FFEu, 1, (void *)h_ght,  (void *)&o_ght,  0, 0, 0 },
+    { "HitBox_Player::TakeDamage",                   (uint32_t)HNS_HBX_RVA, HNS_HBX_W0, 1, (void *)h_hbx, (void *)&o_hbx, 0, 0, 0 },
+};
+static const t3_sentinel_t g_t3_sent_hns[] = {
+    { HNS_RVA_SETTEAM,      0xA9BE57FEu, 1, "NetworkCharacter::set_team" },
+    { 0x32A1ED4u,           0x39432288u, 1, "set_team: ldrb w8,[x20,#0xc8] (NetworkCharacter._team)" },
+    { HNS_RVA_BECOMEBLOCK,  0xA9BE57FEu, 1, "MapInterface::HiderBecomeBlock" },
+    { HNS_RVA_BECOMEPLAYER, 0xA9BE57FEu, 1, "MapInterface::HiderBecomePlayer" },
+    { HNS_RVA_CANHIDE,      0xD101C3FFu, 1, "MapInterface::CanHide" },
+    { HNS_RVA_OFFX0Z,       0xF81F0FFEu, 1, "MapInterface::get_NewMapEngineOffsetX0Z" },
+    { HNS_RVA_BLOCKIDS,     0xD102C3FFu, 1, "MapInterface::GetHideNSeekBlockId" },
+    { 0x322DFC0u,           0xF9455D08u, 1, "GetSpawnPosition: ldr x8,[x8,#0xab8] (SpawnPositionManager klass .got)" },
+    { 0x320D910u,           0xF9402295u, 1, "HitBox_Player::TakeDamage: ldr x21,[x20,#0x40] (NetworkCharacter)" },
+    { 0x3230DD8u,           0xF9401E60u, 1, "OnDamaged: ldr x0,[x19,#0x38] (AILogic.mNavMeshAgent)" },
+    { HNS_RVA_GETTEAM,      HNS_W_GETTEAM, 1, "NetworkCharacter::GetTeam" },
+    { HNS_RVA_GETPLAYER,    HNS_W_GETPLAYER, 1, "PhotonNetwork::get_player" },
+    // plain helpers and il2cpp exports: a mismatch means a different build (never ready; logged on timeout)
+    { HNS_RVA_SETENABLED,   0xA9BE57FEu, 0, "Behaviour.set_enabled" },
+    { HNS_RVA_SETPOS,       0xD100C3FFu, 0, "Transform.set_position" },
+    { HNS_RVA_ARRNEW,       0x1400C5CDu, 0, "il2cpp_array_new" },
+    { HNS_RVA_GCHNEW,       0x12000021u, 0, "il2cpp_gchandle_new" },
+    { HNS_RVA_CORLIB,       0x14002F44u, 0, "il2cpp_get_corlib" },
+    { HNS_RVA_CLSNAME,      0x14007DABu, 0, "il2cpp_class_from_name" },
+};
+
 typedef struct {
     const char *name, *marker;       // marker: per-group off switch (install + runtime); NULL for core (global marker)
     t3_hook_t *hooks; int nhooks;
@@ -1582,15 +1627,17 @@ typedef struct {
     volatile int *live;              // set to 1 once every site of the group is flipped (NULL: core)
     int state;                       // 0 pending, 1 installed, -1 refused
     int dep;                         // index of the group that must be installed first (0 = core)
+    int dep2;                        // a second group it needs (0 = none beyond dep)
 } t3_group_t;
 #define T3_N(a) ((int)(sizeof(a) / sizeof((a)[0])))
-enum { T3G_CORE, T3G_B1, T3G_B2, T3G_B3, T3G_B5, T3G_N };   // index = position in g_t3_groups
+enum { T3G_CORE, T3G_B1, T3G_B2, T3G_B3, T3G_B5, T3G_HNS, T3G_N };   // index = position in g_t3_groups
 static t3_group_t g_t3_groups[] = {  // [0] must be core: the others are installed only after it
-    { "core", 0,            g_t3_hooks_core, T3_N(g_t3_hooks_core), g_t3_sent_core, T3_N(g_t3_sent_core), 0,       0, 0 },
-    { "b1",   0,            0,               0,                     g_t3_sent_b1,   T3_N(g_t3_sent_b1),   &g_t3_b1, 0, 0 },
-    { "b2",   T3_MARKER_B2, g_t3_hooks_b2,   T3_N(g_t3_hooks_b2),   g_t3_sent_b2,   T3_N(g_t3_sent_b2),   &g_t3_b2, 0, 0 },
-    { "b3",   T3_MARKER_B3, g_t3_hooks_b3,   T3_N(g_t3_hooks_b3),   g_t3_sent_b3,   T3_N(g_t3_sent_b3),   &g_t3_b3, 0, 0 },
-    { "b5",   T3_MARKER_B5, 0,               0,                     g_t3_sent_b5,   T3_N(g_t3_sent_b5),   &g_t3_b5, 0, T3G_B3 },
+    { "core", 0,            g_t3_hooks_core, T3_N(g_t3_hooks_core), g_t3_sent_core, T3_N(g_t3_sent_core), 0,       0, 0,      0 },
+    { "b1",   0,            0,               0,                     g_t3_sent_b1,   T3_N(g_t3_sent_b1),   &g_t3_b1, 0, 0,      0 },
+    { "b2",   T3_MARKER_B2, g_t3_hooks_b2,   T3_N(g_t3_hooks_b2),   g_t3_sent_b2,   T3_N(g_t3_sent_b2),   &g_t3_b2, 0, 0,      0 },
+    { "b3",   T3_MARKER_B3, g_t3_hooks_b3,   T3_N(g_t3_hooks_b3),   g_t3_sent_b3,   T3_N(g_t3_sent_b3),   &g_t3_b3, 0, 0,      0 },
+    { "b5",   T3_MARKER_B5, 0,               0,                     g_t3_sent_b5,   T3_N(g_t3_sent_b5),   &g_t3_b5, 0, T3G_B3, 0 },
+    { "hns",  T3_MARKER_HNS, g_t3_hooks_hns, T3_N(g_t3_hooks_hns),  g_t3_sent_hns,  T3_N(g_t3_sent_hns),  &g_hns_w1, 0, T3G_B3, T3G_B2 },
 };
 _Static_assert(T3_N(g_t3_groups) == T3G_N, "group index enum out of date");
 #define T3_NGROUPS T3_N(g_t3_groups)
@@ -1625,13 +1672,19 @@ static int t3_group_install(t3_group_t *g, uintptr_t base) {
         uintptr_t site = base + h->rva;
         if (read_word(site, &h->w0) != 0 || h->w0 != h->expect) return 0;   // raced: retry next tick
         if (trace_word_pc_relative(h->w0)) { T3_GREFUSE(g, "%s first word %08x is PC-relative", h->name, h->w0); return -1; }
-        uint32_t *s = slab_alloc(site, 0x28);
+        uint32_t *s = slab_alloc(site, h->shape == 1 ? HNS_ROLE_SLOT_WORDS * 4 : 0x28);
         if (!s) { T3_GREFUSE(g, "%s no slot within branch range", h->name); return -1; }
         uintptr_t fn = (uintptr_t)h->repl, back = site + 4, orig = (uintptr_t)&s[4];
-        s[0] = 0x58000050u; s[1] = 0xD61F0200u; memcpy(&s[2], &fn, 8);                 // ldr x16,#8 ; br x16 ; .quad fn
-        s[4] = h->w0; s[5] = 0x58000070u; s[6] = 0xD61F0200u; s[7] = 0xD503201Fu;      // orig: w0 ; ldr x16,#0xC ; br ; nop
-        memcpy(&s[8], &back, 8);                                                         // .quad site+4
-        __builtin___clear_cache((char *)s, (char *)&s[10]);
+        if (h->shape == 1) {                                                             // mov x4,sp ; ldr/br fn ; orig
+            hns_encode_role_slot(s, fn, h->w0, back);
+            orig = (uintptr_t)&s[HNS_ROLE_ORIG_WORD];
+            __builtin___clear_cache((char *)s, (char *)&s[HNS_ROLE_SLOT_WORDS]);
+        } else {
+            s[0] = 0x58000050u; s[1] = 0xD61F0200u; memcpy(&s[2], &fn, 8);             // ldr x16,#8 ; br x16 ; .quad fn
+            s[4] = h->w0; s[5] = 0x58000070u; s[6] = 0xD61F0200u; s[7] = 0xD503201Fu;  // orig: w0 ; ldr x16,#0xC ; br ; nop
+            memcpy(&s[8], &back, 8);                                                     // .quad site+4
+            __builtin___clear_cache((char *)s, (char *)&s[10]);
+        }
         memcpy(h->orig, &orig, sizeof(orig));    // publish the trampoline before any site goes live
         h->slot = s;
     }
@@ -1656,7 +1709,7 @@ static int t3_group_install(t3_group_t *g, uintptr_t base) {
         uint32_t w = 0; t3_hook_t *h = &g->hooks[i];
         read_word(base + h->rva, &w);
         LOGI("t3: hooked %s @%p rva=%#x was %08x now %08x slot %p orig %p", h->name, (void *)(base + h->rva), h->rva,
-             h->w0, w, (void *)h->slot, (void *)&h->slot[4]);
+             h->w0, w, (void *)h->slot, (void *)&h->slot[h->shape == 1 ? HNS_ROLE_ORIG_WORD : 4]);
     }
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     if (g->live) *g->live = 1;                   // the group's hooks forward to stock until this point
@@ -1700,11 +1753,16 @@ static int install_ai_hooks(uintptr_t base) {
         if (g->marker && access(g->marker, F_OK) == 0) {
             LOGW("t3: group %s NOT installed: disabled by marker %s", g->name, g->marker); g->state = -1; continue;
         }
-        if (g->dep > 0 && g->dep < i) {          // groups are listed after the group they depend on
-            const t3_group_t *d = &g_t3_groups[g->dep];
-            if (d->state < 0) { LOGW("t3: group %s NOT installed: group %s not installed", g->name, d->name); g->state = -1; continue; }
-            if (d->state == 0) { pending++; continue; }
+        int wait = 0, refused = 0;
+        for (int k = 0; k < 2; k++) {            // groups are listed after the groups they depend on
+            int di = k ? g->dep2 : g->dep;
+            if (di <= 0 || di >= i) continue;
+            const t3_group_t *d = &g_t3_groups[di];
+            if (d->state < 0) { LOGW("t3: group %s NOT installed: group %s not installed", g->name, d->name); refused = 1; break; }
+            if (d->state == 0) wait = 1;
         }
+        if (refused) { g->state = -1; continue; }
+        if (wait) { pending++; continue; }
         g->state = t3_group_install(g, base);
         if (g->state > 0) LOGI("t3: group %s installed (%d hooks, %d sentinels)", g->name, g->nhooks, g->nsent);
         else if (g->state == 0) pending++;
@@ -1721,6 +1779,7 @@ static void t3_log_pending(uintptr_t base) {     // gate_thread timeout: say whi
         if (gi == 0) snprintf(pre, sizeof pre, "t3: NOT installed:");
         else snprintf(pre, sizeof pre, "t3: group %s NOT installed:", g->name);
         if (g->dep > 0 && g_t3_groups[g->dep].state == 0) { LOGW("%s waiting for group %s", pre, g_t3_groups[g->dep].name); continue; }
+        if (g->dep2 > 0 && g_t3_groups[g->dep2].state == 0) { LOGW("%s waiting for group %s", pre, g_t3_groups[g->dep2].name); continue; }
         for (int i = 0; i < g->nhooks; i++) {
             int r = read_word(base + g->hooks[i].rva, &w);
             if (r != 0 || w != g->hooks[i].expect)

@@ -143,4 +143,291 @@ static inline void hns_format_chars(const hns_char_t *c, int n, int32_t local_id
     }
     buf[o < cap ? o : cap - 1] = 0;
 }
+
+// =====================================================================================================================
+// W1: bot roles, disguise, death rule, cleanup (hns_bots.c, group "hns" of ai_hooks.c; design Part C W1 with the checker's
+// K3.1/K3.2/K3.5 and the user decision of 2026-12-10: the stock random draw stays). Platform-free; every rule hns_bots.c
+// applies on the device is here and host-tested by hns_selftest.c. No game code: RVAs, expected words, our own rules.
+// =====================================================================================================================
+#include <math.h>
+
+// ---- the role hook (H_ROLE): NetworkLogic::SendHideNSeekModeAllocRoleRPC(PhotonPlayer target, bool roleIsHider) ------
+// Static, encrypted at rest (decoded first word `sub sp,sp,#0x40`). The draw (HideNSeekMode::Check) calls it from four
+// sites inside a foreach over GetAllCharacters(); at each call the foreach's current NetworkCharacter sits at the CALLER's
+// sp+0x30 (`str x8,[sp,#0x30]` before `ldr w0,[x8,#0xcc]` ... bl), which is the callee's entry sp+0x30. Target is
+// PhotonPlayer.Find(nc.playerId): null for a bot (no PhotonPlayer), so the stock RPC reaches nobody and bots kept team 1.
+// The trace-handler API passes only x0..x4, so the hook is an ai_hooks-style no-link slot with one extra instruction,
+// `mov x4, sp`, before the branch (checker K3.1): C gets (target, hider, mi, x3, entry sp) and lr = the draw's return
+// address (__builtin_return_address(0)). x4..x7 are free (the method has 3 argument registers).
+#define HNS_ROLE_RVA     0x331FB3CULL
+#define HNS_ROLE_W0      0xD10103FFu     // sub sp,sp,#0x40 (PC-independent: runs from the trampoline)
+#define HNS_ROLE_NC_SP   0x30
+// The draw's return addresses (BL+4) and the role each passes in w1 (dg6: 0x3353668 / 0x3353C3C `mov w1,#1`,
+// 0x3353CC0 / 0x3353DD8 `mov w1,wzr`).
+static const struct { uint64_t ra; int hider; } HNS_ROLE_CALLERS[] = {
+    { 0x335366CULL, 1 }, { 0x3353C40ULL, 1 }, { 0x3353CC4ULL, 0 }, { 0x3353DDCULL, 0 },
+};
+#define N_HNS_ROLE_CALLERS ((int)(sizeof(HNS_ROLE_CALLERS) / sizeof(HNS_ROLE_CALLERS[0])))
+// The role a draw call site passes (1 hider, 0 seeker), or -1 when `ra_rva` is not one of the draw's four calls.
+static inline int hns_role_caller(uint64_t ra_rva) {
+    for (int i = 0; i < N_HNS_ROLE_CALLERS; i++) if (HNS_ROLE_CALLERS[i].ra == ra_rva) return HNS_ROLE_CALLERS[i].hider;
+    return -1;
+}
+// What H_ROLE does with one call. FORWARD: run the stock RPC (the human, or anything we cannot vouch for). BOT: give the
+// bot its role ourselves and skip the RPC (it would reach nobody). BOT_AND_FORWARD: a bot whose viewID equals the local
+// actor id (checker K3.6): the dictionary then lost the human, and Find() returned the local player, so the stock RPC is
+// the human's only role; the bot gets the same role too (the human fallback without a second managed call).
+enum { HNS_RA_FORWARD = 0, HNS_RA_BOT, HNS_RA_BOT_AND_FORWARD };
+static inline int hns_role_action(int caller_role, int hider_arg, int nc_ok, int is_ai, int target_is_local) {
+    if (caller_role < 0 || caller_role != (hider_arg & 1) || !nc_ok || !is_ai) return HNS_RA_FORWARD;
+    return target_is_local ? HNS_RA_BOT_AND_FORWARD : HNS_RA_BOT;
+}
+// The slot: 12 words (0x30 bytes, 16-byte aligned) of the shared hook slab.
+//   +00 mov x4,sp ; +04 ldr x16,#0xC ; +08 br x16 ; +0C nop ; +10 .quad fn
+//   +18 <displaced first word> ; +1C ldr x16,#0xC ; +20 br x16 ; +24 nop ; +28 .quad site+4      (= the original)
+#define HNS_ROLE_SLOT_WORDS 12
+#define HNS_ROLE_ORIG_WORD  6
+static inline void hns_encode_role_slot(uint32_t s[HNS_ROLE_SLOT_WORDS], uint64_t fn, uint32_t w0, uint64_t back) {
+    s[0] = 0x910003E4u;                          // mov x4, sp   (add x4, sp, #0)
+    s[1] = 0x58000070u; s[2] = 0xD61F0200u; s[3] = 0xD503201Fu;
+    s[4] = (uint32_t)fn; s[5] = (uint32_t)(fn >> 32);
+    s[6] = w0;
+    s[7] = 0x58000070u; s[8] = 0xD61F0200u; s[9] = 0xD503201Fu;
+    s[10] = (uint32_t)back; s[11] = (uint32_t)(back >> 32);
+}
+
+// ---- the per-character getters (H_GST / H_GPOS / H_GID / H_GHT) ------------------------------------------------------
+// NetworkCharacter::GetHideNSeekState / GetHideNSeekBlockPosition / GetHideNSeekBlockID / GetHideNSeekHideTime read the
+// character's PhotonPlayer properties "s" / "sp" / "t" / "u" and return 0 (null) for a bot. Bots draw through
+// NetPlayerController::UpdateNetPlayerModeInfo (mode-7 branch 0x32BEB2C), which applies state (set__hideNSeekState ->
+// SwitchToHideState, only with team 5) and then the block id (set__hiderItemId -> CreateHiderBlock, only with team 5 and a
+// non-zero id); SwitchToHideState(1) reads the block position byte[3] (length >= 3). So the getters ARE the bots'
+// disguise interface. All four are encrypted at rest; first word `str x30,[sp,#-0x20]!` each.
+#define HNS_GETTERS 4
+static const struct { const char *name; uint64_t rva; uint32_t expect; } HNS_GETTER_SITES[HNS_GETTERS] = {
+    { "NetworkCharacter::GetHideNSeekState",         0x32AABECULL, 0xF81E0FFEu },
+    { "NetworkCharacter::GetHideNSeekBlockPosition", 0x32AACC0ULL, 0xF81E0FFEu },
+    { "NetworkCharacter::GetHideNSeekBlockID",       0x32AADACULL, 0xF81E0FFEu },
+    { "NetworkCharacter::GetHideNSeekHideTime",      0x32AAE80ULL, 0xF81E0FFEu },
+};
+// HitBox_Player::TakeDamage(DamageEventArgs) 0x320D840 (encrypted; `sub sp,sp,#0x1b0`), the T4 safety net (H_HBX). A bot's
+// disguise (the "HiderItem" child made by NetPlayerController::CreateHiderBlock, non-trigger collider) carries the
+// remote-player hitbox, whose TakeDamage calls only NetworkCharacter::OnDamaged (hit effects, a damage RPC to the owner,
+// which a bot does not have). A bot's own HitBox_AIPlayer::TakeDamage (0x320D508) calls NetworkCharacter::OnDamaged AND
+// AILogic::OnDamaged. H_HBX runs the stock method and then, when the hitbox belongs to a tracked mode-7 bot, the
+// missing AILogic::OnDamaged, so shooting a bot's disguise damages it either way (risk T4a; HitBox_AIPlayer overrides
+// TakeDamage, so a disguise that already carries the AI hitbox never reaches this hook and nothing is doubled).
+#define HNS_HBX_RVA      0x320D840ULL
+#define HNS_HBX_W0       0xD106C3FFu
+#define HNS_HBX_NC       0x40            // HitBox_Player -> NetworkCharacter (TakeDamage 0x320D910 `ldr x21,[x20,#0x40]`)
+
+// ---- the bot table ---------------------------------------------------------------------------------------------------
+// One entry per character the draw handed a role through H_ROLE (bots; the human's NetworkCharacter is remembered apart
+// for the seekers' targeting). Pointers are compared only; the device glue validates them (m_CachedPtr unchanged) before
+// any dereference. Frames are Time.frameCount; staged values only ever take effect LATER than asked, never earlier.
+#define HNS_MAX_BOTS 16
+#define HNS_TEAM_SEEKER 4
+#define HNS_TEAM_HIDER  5
+typedef struct {
+    uintptr_t nc, nc_native, ai;     // ai: the bot's AILogic (found through the Tier 3 table), 0 = not known yet
+    int32_t pid;
+    uint8_t used, role;              // role: the team the draw gave (4/5)
+    uint8_t dead;                    // a hider that died: now a seeker (team 4 staged), hide time frozen
+    uint8_t state;                   // wanted getter state: 1 hidden (from frame state_frame), 0 visible
+    uint8_t placed;                  // a voxel of ours stands at cell (HiderBecomeBlock): on the cleanup list
+    uint8_t frozen;                  // its NavMeshAgent was disabled by us (seeker in the hide phase, hidden hider)
+    uint8_t warped;                  // seeker: placed at the draw (or tried)
+    uint8_t flushed;                 // hider: found while hidden and flushed out (W1 detection)
+    uint16_t block;                  // disguise block id (0 = none)
+    int32_t id_frame;                // block id visible from this frame on (0 = never)
+    int32_t state_frame;             // state 1 visible from this frame on
+    int32_t team4_frame;             // death: team 4 is set at this frame (0 = none pending)
+    int32_t cell[3];
+    float hide_t0, hide_acc; uint8_t hide_run;   // seconds survived as a hider in the seek phase (prop "u")
+    float next_try;                  // hider: next hide attempt (Time.time)
+    float unhide_t;                  // hider: when it was flushed out
+    float next_detect;               // seeker: next detection check
+    float next_onmesh;               // seeker: next "still on the nav mesh" check (K4 mitigation on map 32)
+    uintptr_t pos_arr; uint32_t pos_gch;   // the bot's byte[3] for GetHideNSeekBlockPosition (strong GC handle)
+} hns_bot_t;
+typedef struct { hns_bot_t b[HNS_MAX_BOTS]; int n; } hns_tab_t;
+
+static inline int hns_tab_find(const hns_tab_t *t, uintptr_t nc) {
+    if (!nc) return -1;
+    for (int i = 0; i < HNS_MAX_BOTS; i++) if (t->b[i].used && t->b[i].nc == nc) return i;
+    return -1;
+}
+// Adds (or re-roles) a character; returns its index or -1 when the table is full. `frame` is the current frame: a hider's
+// block id becomes visible one frame later (the bot view applies the team first: staged transition, design C.2).
+static inline int hns_tab_role(hns_tab_t *t, uintptr_t nc, uintptr_t native, int32_t pid, int role, uint16_t block, int32_t frame) {
+    int i = hns_tab_find(t, nc);
+    if (i < 0) {
+        for (int k = 0; k < HNS_MAX_BOTS; k++) if (!t->b[k].used) { i = k; break; }
+        if (i < 0) return -1;
+        memset(&t->b[i], 0, sizeof t->b[i]);
+        t->b[i].used = 1; t->n++;
+    }
+    hns_bot_t *b = &t->b[i];
+    b->nc = nc; b->nc_native = native; b->pid = pid; b->role = (uint8_t)role;
+    b->dead = 0; b->state = 0; b->state_frame = 0; b->team4_frame = 0;
+    b->block = role == HNS_TEAM_HIDER ? block : 0;
+    b->id_frame = b->block ? frame + 1 : 0;
+    return i;
+}
+// The team the bot should have now (4/5), as the left counts see it.
+static inline int hns_team(const hns_bot_t *b) { return b->role == HNS_TEAM_HIDER && !b->dead ? HNS_TEAM_HIDER : HNS_TEAM_SEEKER; }
+static inline int hns_is_hider(const hns_bot_t *b) { return b->used && b->role == HNS_TEAM_HIDER && !b->dead; }
+
+// Getter values for a tracked bot at frame `f` (the stock getter answers for everything else).
+static inline int32_t hns_get_state(const hns_bot_t *b, int32_t f) {
+    return hns_is_hider(b) && b->state == 1 && b->placed && b->state_frame && f >= b->state_frame ? 1 : 0;
+}
+static inline int32_t hns_get_block(const hns_bot_t *b, int32_t f) {
+    return hns_is_hider(b) && b->block && b->id_frame && f >= b->id_frame ? (int32_t)b->block : 0;
+}
+static inline int32_t hns_get_hidetime(const hns_bot_t *b, float now) {
+    if (b->role != HNS_TEAM_HIDER) return 0;
+    float s = b->hide_acc + (b->hide_run && now >= b->hide_t0 ? now - b->hide_t0 : 0.f);
+    return s > 0.f && s < 100000.f ? (int32_t)s : 0;
+}
+static inline void hns_hidetime_start(hns_bot_t *b, float now) { if (hns_is_hider(b) && !b->hide_run) { b->hide_t0 = now; b->hide_run = 1; } }
+static inline void hns_hidetime_stop(hns_bot_t *b, float now) {
+    if (b->hide_run) { if (now >= b->hide_t0) b->hide_acc += now - b->hide_t0; b->hide_run = 0; }
+}
+
+// Hide (staged): the block id must have been visible for at least one frame before the state turns 1. 1 = may hide now.
+static inline int hns_can_hide(const hns_bot_t *b, int32_t f) {
+    return hns_is_hider(b) && !b->placed && b->block && b->id_frame && f >= b->id_frame + 1;
+}
+// After HiderBecomeBlock(block, cell) succeeded at frame f: the cell joins the cleanup list; state 1 from the next frame
+// (the position bytes are written before, SwitchToHideState(1) reads them).
+static inline void hns_did_hide(hns_bot_t *b, const int32_t cell[3], int32_t f) {
+    b->placed = 1; memcpy(b->cell, cell, sizeof b->cell);
+    b->state = 1; b->state_frame = f + 1; b->flushed = 0;
+}
+// Unhide at frame f (flushed out, death, cleanup): the state is 0 at once; returns 1 when the caller must remove the
+// voxel at b->cell (HiderBecomePlayer), which this call takes off the cleanup list. A death also stages team 4 for the
+// next frame (design C.2: state 0 -> next frame team 4) and freezes the hide time.
+enum { HNS_UNHIDE_FLUSH = 0, HNS_UNHIDE_DEATH, HNS_UNHIDE_CLEANUP };
+static inline int hns_unhide(hns_bot_t *b, int why, int32_t f, float now) {
+    int had = b->placed;
+    b->placed = 0; b->state = 0; b->state_frame = 0;
+    if (why == HNS_UNHIDE_DEATH && b->role == HNS_TEAM_HIDER && !b->dead) {
+        b->dead = 1; b->team4_frame = f + 1; hns_hidetime_stop(b, now);
+    } else if (why == HNS_UNHIDE_FLUSH) { b->flushed = 1; b->unhide_t = now; }
+    return had;
+}
+static inline const char *hns_unhide_name(int why) {
+    return why == HNS_UNHIDE_DEATH ? "death" : why == HNS_UNHIDE_CLEANUP ? "cleanup" : "found";
+}
+// 1 once when the staged team 4 is due (clears it).
+static inline int hns_team4_due(hns_bot_t *b, int32_t f) {
+    if (!b->team4_frame || f < b->team4_frame) return 0;
+    b->team4_frame = 0; return 1;
+}
+// The cleanup list: every cell of ours still standing, each exactly once (the unhide clears it). Returns the count.
+static inline int hns_cleanup_list(hns_tab_t *t, int32_t (*cells)[3], int cap, int32_t f, float now) {
+    int n = 0;
+    for (int i = 0; i < HNS_MAX_BOTS; i++) {
+        hns_bot_t *b = &t->b[i];
+        if (!b->used || !b->placed) continue;
+        if (n < cap) memcpy(cells[n], b->cell, sizeof b->cell);
+        n++;
+        hns_unhide(b, HNS_UNHIDE_CLEANUP, f, now);
+    }
+    return n < cap ? n : cap;
+}
+static inline int hns_placed_count(const hns_tab_t *t) {
+    int n = 0;
+    for (int i = 0; i < HNS_MAX_BOTS; i++) if (t->b[i].used && t->b[i].placed) n++;
+    return n;
+}
+
+// ---- hiding: where and when -------------------------------------------------------------------------------------------
+// The cell the human's hiding uses (HideNSeekModeHidingCtrl::HideNSeekCheckCanHide, 0x355A6F0..0x355A980): each axis
+// Math.Round(pos - MapInterface.NewMapEngineOffsetX0Z) in double precision, ties to even, then CanHide(ref cell).
+static inline int32_t hns_round_even(double v) {
+    double r = floor(v), d = v - r;
+    if (d > 0.5 || (d == 0.5 && fmod(r, 2.0) != 0.0)) r += 1.0;
+    return (int32_t)r;
+}
+static inline void hns_cell(const float pos[3], const float off[3], int32_t cell[3]) {
+    for (int k = 0; k < 3; k++) cell[k] = hns_round_even((double)pos[k] - (double)off[k]);
+}
+// Cells tried around the bot when CanHide refuses its own cell: here, then the four neighbours, then one up.
+#define HNS_HIDE_TRIES 6
+static inline void hns_hide_try_cell(const int32_t base[3], int k, int32_t out[3]) {
+    static const int8_t d[HNS_HIDE_TRIES][3] = { { 0, 0, 0 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 }, { 0, 1, 0 } };
+    int j = k >= 0 && k < HNS_HIDE_TRIES ? k : 0;
+    for (int a = 0; a < 3; a++) out[a] = base[a] + d[j][a];
+}
+// GetHideNSeekBlockPosition's byte[3]: SwitchToHideState converts each byte with ucvtf, so only cells 0..255 fit.
+static inline int hns_cell_fits_bytes(const int32_t c[3]) {
+    for (int k = 0; k < 3; k++) if (c[k] < 0 || c[k] > 255) return 0;
+    return 1;
+}
+// W1 hiders hide where they stand 10 s into the hide phase (35 s left of 45; design C.3 step 6), retrying every second
+// until the seek phase. A hider that was flushed out re-hides once no seeker is within 6 m and 8 s have passed.
+#define HNS_HIDE_AFTER_S   10.0f
+#define HNS_HIDE_RETRY_S   1.0f
+#define HNS_REHIDE_AFTER_S 8.0f
+#define HNS_REHIDE_CLEAR_M 6.0f
+static inline int hns_hide_due(int phase, float now, float t2, float next_try) {
+    return phase == 2 && t2 > 0.f && now >= t2 + HNS_HIDE_AFTER_S && now >= next_try;
+}
+static inline int hns_rehide_due(int phase, float now, float unhide_t, float nearest_seeker_m, float next_try) {
+    return phase == 3 && now >= unhide_t + HNS_REHIDE_AFTER_S && nearest_seeker_m >= HNS_REHIDE_CLEAR_M && now >= next_try;
+}
+
+// ---- seekers ----------------------------------------------------------------------------------------------------------
+// Master-client duty the draw leaves out (checker K3.2): a bot that gets team 4 from H_ROLE is not moved, so bot seekers
+// would stand among the hiders for the whole hide phase. In phase 2 each bot seeker is placed once and frozen (its
+// NavMeshAgent disabled, as AILogic::Respawn does around its own transform move; AILogic::SetDestination checks
+// agent.enabled first, so the stock state machine's moves are no-ops), and unfrozen at the seek phase. Where: a seeker
+// birth (SpawnPositionManager.seeker_Spawn, list 4) when the map has them (map 32), else the nav point farthest from the
+// hiders (map 33 has no seeker births and no cage).
+// Index of the point whose nearest "avoid" point (x/z distance) is farthest, -1 without points; with nothing to avoid, 0.
+static inline int hns_pick_far(const float (*pts)[3], int n, const float (*avoid)[3], int m) {
+    int best = -1; float bd = -1.f;
+    for (int i = 0; i < n; i++) {
+        float dmin = 1e30f;
+        for (int j = 0; j < m; j++) {
+            float dx = pts[i][0] - avoid[j][0], dz = pts[i][2] - avoid[j][2], d = dx * dx + dz * dz;
+            if (d < dmin) dmin = d;
+        }
+        if (dmin > bd) { bd = dmin; best = i; }
+    }
+    return best;
+}
+// Targeting (H_CHK in mode 7): hiders never acquire anyone; seekers, in the seek phase only, acquire the nearest hider that
+// is NOT hidden, within HNS_SEE_M, inside the bot's view cone (full angle, as CheckEnemy's argument: the stock code halves
+// it) and with a clear eye line. Hidden hiders are found only through detection (below), never by the stock acquisition.
+#define HNS_SEE_M 25.0f
+static inline int hns_in_cone(float fx, float fz, float dx, float dz, float full_deg) {
+    float lf = sqrtf(fx * fx + fz * fz), ld = sqrtf(dx * dx + dz * dz);
+    if (ld < 0.5f) return 1;                    // standing on it
+    if (lf < 1e-4f || !(full_deg > 0.f)) return 0;
+    float c = (fx * dx + fz * dz) / (lf * ld);
+    return c >= cosf(full_deg * 0.5f * 3.14159265f / 180.f);
+}
+// Detection of a hidden hider (design C.2): a seeker within 5 m with a clear line to a point in front of the cell finds
+// it with chance 0.15 + 0.35 * (1 - d/5) per check (every 0.5 s); at most HNS_DETECT_LC Linecasts per frame in total.
+// A found bot hider is flushed out (unhidden; its agent back on) and becomes a normal target.
+#define HNS_DETECT_M      5.0f
+#define HNS_DETECT_EVERY  0.5f
+#define HNS_DETECT_LC     4
+static inline float hns_detect_chance(float d) {
+    if (!(d >= 0.f) || d >= HNS_DETECT_M) return 0.f;
+    return 0.15f + 0.35f * (1.f - d / HNS_DETECT_M);
+}
+
+// ---- what the Tier 3 hooks do for a tracked mode-7 bot -----------------------------------------------------------------
+// AttackState::Execute (H_EXEC): skipped for a hider (hiders never shoot; a hider that stock OnDamaged retargeted stays
+// still) and for a seeker frozen in the hide phase. CheckEnemy (H_CHK): -1 = not ours (stock), else the hns answer.
+static inline int hns_exec_skip(const hns_bot_t *b) { return b && b->used && (hns_is_hider(b) || b->frozen); }
+
+// ---- switches -------------------------------------------------------------------------------------------------------
+// files/cnr_no_hns turns W1 off together with W0 (the "hns" group is not installed; at run time its hooks forward to stock
+// and the next phase tick removes every voxel of ours). W1 needs the Tier 3 groups core, b2 and b3 installed.
+static inline int hns_w1_wanted(int no_hns, int core_ok, int b2_ok, int b3_ok) { return !no_hns && core_ok && b2_ok && b3_ok; }
 #endif

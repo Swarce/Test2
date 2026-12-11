@@ -95,6 +95,9 @@ public sealed class PolishTier1Tests
         Assert.Contains("Diagnostics", page);
         Assert.Contains("<b>off</b>", page);
         Assert.Contains("/cnr/diagnostics/on", page);
+        // hide and seek W3: the "restart before a team match" caveat is on the page (user decision 2026-12-10)
+        Assert.Contains(GameServer.HideAndSeekNote, page);
+        Assert.Contains("Restart the game before a team match", page);
 
         page = Encoding.UTF8.GetString((await server.Handle(Req("POST", "/cnr/diagnostics/on"))).Body);
         Assert.True(File.Exists(marker));
@@ -118,6 +121,7 @@ public sealed class PolishTier1Tests
         await using var plain = new GameServer(new ServerSettings { DataDir = TestData.TempDir() }, new OnlineKit.Clock(OnlineKit.T0));
         Assert.False(plain.Loader.Available);
         Assert.DoesNotContain("/cnr/diagnostics/", Encoding.UTF8.GetString((await plain.Handle(Req("GET", "/cnr/status"))).Body));
+        Assert.DoesNotContain("Hide and Seek", Encoding.UTF8.GetString((await plain.Handle(Req("GET", "/cnr/status"))).Body));
         Assert.Contains("no loader", Encoding.UTF8.GetString((await plain.Handle(Req("POST", "/cnr/diagnostics/on"))).Body));
         Assert.False(plain.Loader.SetDiag(true));
     }

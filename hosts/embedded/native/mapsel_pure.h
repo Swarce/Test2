@@ -38,6 +38,16 @@ typedef struct { int mode; int policy; uint64_t pool; const char *name; int warn
 // session lock (one AI map per app session) the FIRST map of a session comes from here, because every later mode of
 // the session plays on it. (15 is not: its solo births lie on two islands; it is picked only with cnr_mapsel_multi.)
 #define MS_POOL_SESSION_SAFE (MS_BIT(1) | MS_BIT(3) | MS_BIT(5) | MS_BIT(28) | MS_BIT(33) | MS_BIT(55) | MS_BIT(59))
+// Hide and seek (mode 7) on its real maps (hide and seek W3; user decision of 2026-12-10: real HnS maps NOW, map 32 first,
+// overriding the checker's "dev only" K6/K7.8). Of the four maps whose description offers mode 7 (17, 32, 35, 60) only 32
+// has every hider and seeker birth on the mesh and on ONE island (the HnS pool rule: hider + seeker births, the wait room
+// excluded, since all_Spawn never uses it); 17 splits its hiders over 2 islands, 35 over 3, 60 over 10. Map 32 keeps only
+// 644 of 4108 m2 (16 %) of its walkable floor in the nav mesh (17 nav points, 3 with cover; checker K4): bots stay on that
+// part (see docs/design/hide-and-seek.md, W3). The HnS maps are an own session class: mode 7 may START a session on one
+// of them (MS_SESSION_OWN), and once the session map is an HnS map, every other mode is bot-less (its births are not on
+// the map: 32 has no cop/robber/solo births) until the app restarts, because the old nav mesh is never removed (design
+// R3; NavMesh.RemoveNavMeshData is stripped from the build). Accepted caveat (user decision), shown on the status page.
+#define MS_POOL_HNS (MS_BIT(32))
 static const ms_mode_t MS_MODES[] = {
     { 2,  MS_POOL, MS_BIT(1) | MS_BIT(3) | MS_BIT(5) | MS_BIT(28) | MS_BIT(33) | MS_BIT(55), "kc",        0 },
     { 5,  MS_POOL, MS_BIT(33),                                                                 "ghost",     0 },
@@ -46,6 +56,7 @@ static const ms_mode_t MS_MODES[] = {
     { 20, MS_POOL, MS_BIT(1) | MS_BIT(15) | MS_BIT(59),                                        "partywars", 0 },
     // Stronghold: maps 6/7/12 have capture points, but bots have no objective code yet -> stock map, with a warning.
     { 1,  MS_POOL, 0,                                                                          "stronghold", 1 },
+    { 7,  MS_POOL, MS_POOL_HNS,                                                                "hns",       0 },
 };
 #define MS_NMODES ((int)(sizeof(MS_MODES) / sizeof(MS_MODES[0])))
 
@@ -53,13 +64,15 @@ static inline const ms_mode_t *ms_mode(int mode) {
     for (int i = 0; i < MS_NMODES; i++) if (MS_MODES[i].mode == mode) return &MS_MODES[i];
     return 0;   // every other mode: KEEP
 }
-// mSearchGameModeTag (+0x10) is written only for modes that play on the map the picker gives them (2, 3, 5, 14, 20).
+// mSearchGameModeTag (+0x10) is written only for modes that play on the map the picker gives them (2, 3, 5, 14, 20, 7).
 // Stronghold (and every KEEP mode) would get a room of its own mode on a map without its features (no capture
 // points, a race that never ends, ...), so those keep the stock tag (a mode-2 room), as before this step.
 static inline int ms_writes_tag(int mode) {
     const ms_mode_t *md = ms_mode(mode);
     return md && md->policy == MS_POOL && !md->warn_noobj;
 }
+// Maps a mode may start a session on although they are not session-safe (its own session class): the HnS maps for mode 7.
+static inline uint64_t ms_session_own(int mode) { return mode == 7 ? MS_POOL_HNS : 0; }
 static inline int ms_popcount(uint64_t m) { int n = 0; while (m) { m &= m - 1; n++; } return n; }
 static inline int ms_has(uint64_t mask, int map) { return map >= 1 && map <= MS_MAX_MAP && (mask & MS_BIT(map)) != 0; }
 // The n-th (0-based) set map of mask, or 0.
@@ -108,7 +121,8 @@ static inline ms_out_t ms_pick(const ms_in_t *in) {
         return o;
     }
     // under the lock this pick becomes the map of every later mode: session-safe maps only
-    uint64_t first = in->session_lock ? cand & MS_POOL_SESSION_SAFE : cand;
+    // (or a map of the mode's own session class: an HnS map for mode 7, whose session then stays HnS-only)
+    uint64_t first = in->session_lock ? cand & (MS_POOL_SESSION_SAFE | ms_session_own(in->mode)) : cand;
     int n = ms_popcount(first);
     if (in->pending && ms_has(first, in->pending)) { o.map = in->pending; o.src = MS_SRC_PENDING; return o; }
     if (n > 0) { o.map = ms_nth(first, (int)(in->rnd % (uint32_t)n)); o.src = MS_SRC_POOL; return o; }
@@ -355,7 +369,8 @@ static inline char *ms_maps_line_base_apk(char *line) {
 // after the first match, only the modes whose pool holds the session map (or every pool-less mode when it is 33).
 // v1 modes (user decision 2026-12-10): Team, FFA, ArmRace, Ghost, PartyWars, plus Hide and Seek, Peace and Parkour,
 // which start but whose bots may be idle or missing. Stronghold stays out (bots without an objective, a mode-2 room).
-// When a mode gains a pool (hide and seek W3: map 32), its rows follow from the same rule without a change here.
+// When a mode gains a pool (hide and seek W3: map 32), its rows follow from the same rule; HnS also keeps a stock-map row
+// (ms_stock_row) for a session that started on 33.
 static const int MS_BROWSER_MODES[] = { 2, 3, 14, 5, 20, 7, 4, 10 };
 #define MS_BROWSER_NMODES ((int)(sizeof(MS_BROWSER_MODES) / sizeof(MS_BROWSER_MODES[0])))
 #define MS_BROWSER_MAX_ROWS 48     // 8 modes x at most 6 maps today; the window pages 8 rows per page
@@ -368,11 +383,14 @@ typedef struct { int mode, map; } ms_room_t;
 typedef struct { ms_room_t r[MS_RECENT_MAX]; int n; } ms_recent_t;   // newest first, no duplicates
 typedef struct { int mode, map, src, recent; } ms_row_t;
 
+// A pool mode that also plays on the stock map 33: Hide and Seek (its W1 test bed; the W0 spawn fallbacks cover the missing
+// HnS births). Its row is on 32 before the first match and stays listed, on 33, after a session that started on 33.
+static inline int ms_stock_row(int mode) { return mode == 7; }
 // 1 when (mode, map) may be listed under the pool rule above.
 static inline int ms_row_pool_ok(int mode, int map, uint64_t ready) {
     const ms_mode_t *md = ms_mode(mode);
     uint64_t cand = md && md->policy == MS_POOL ? md->pool & ready : 0;
-    return cand ? ms_has(cand, map) : map == MS_STOCK_MAP;
+    return cand ? ms_has(cand, map) || (ms_stock_row(mode) && map == MS_STOCK_MAP) : map == MS_STOCK_MAP;
 }
 // The row ms_pick gives for (mode, pending = map), or 0 when that pick is random, bot-less or outside the pool rule.
 static inline int ms_row_for(const ms_in_t *base, int mode, int map, ms_row_t *row) {
@@ -398,7 +416,7 @@ static inline int ms_browser_rows(const ms_in_t *base, const ms_recent_t *recent
         int mode = MS_BROWSER_MODES[i];
         const ms_mode_t *md = ms_mode(mode);
         uint64_t cand = md && md->policy == MS_POOL ? md->pool & base->ready : 0;
-        uint64_t tries = cand ? cand : MS_BIT(MS_STOCK_MAP);
+        uint64_t tries = cand ? cand | (ms_stock_row(mode) ? MS_BIT(MS_STOCK_MAP) : 0) : MS_BIT(MS_STOCK_MAP);
         for (int m = 1; m <= MS_MAX_MAP && n < MS_BROWSER_MAX_ROWS; m++) {
             ms_row_t r;
             if (!ms_has(tries, m) || !ms_row_for(base, mode, m, &r)) continue;

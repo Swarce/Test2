@@ -25,7 +25,7 @@ cc -O2 -Wall -Wextra -Werror "$here/boot_selftest.c" -o "$out/boot_selftest"
 "$out/boot_selftest"
 
 echo "== host self-test (trace_targets.h: entry-trace tags and counts, cnr_diag gate, logger words, warehouse pair) =="
-cc -O2 -Wall -Wextra -Werror "$here/diag_selftest.c" -o "$out/diag_selftest"
+cc -O2 -Wall -Wextra -Werror "$here/diag_selftest.c" -o "$out/diag_selftest" -lm
 "$out/diag_selftest"
 # the logger words and the trace table live only in trace_targets.h (one place, host-tested)
 if grep -qE '0x6CC9708ULL|0x6CC971CULL|cnr_trace_target_t TRACE_TARGETS' "$here/boot.c"; then
@@ -37,11 +37,11 @@ cc -O2 -Wall -Wextra -Werror "$here/ai_selftest.c" -o "$out/ai_selftest" -lm
 "$out/ai_selftest"
 
 echo "== host self-test (hns_pure.h: hide-and-seek W0 label word, spawn fallbacks 4/5/6, log rules) =="
-cc -O2 -Wall -Wextra -Werror "$here/hns_selftest.c" -o "$out/hns_selftest"
+cc -O2 -Wall -Wextra -Werror "$here/hns_selftest.c" -o "$out/hns_selftest" -lm
 "$out/hns_selftest"
 if [[ "$(uname -s)" == Linux ]]; then   # the handlers read through process_vm_readv, which is Linux-only
   echo "== host test (hns.c handlers on fake il2cpp objects) =="
-  cc -O2 -Wall -Wextra -Werror "$here/hns_hosttest.c" -o "$out/hns_hosttest"
+  cc -O2 -Wall -Wextra -Werror "$here/hns_hosttest.c" -o "$out/hns_hosttest" -lm
   "$out/hns_hosttest" >"$out/hns_hosttest.log" || { cat "$out/hns_hosttest.log"; exit 1; }
   tail -n 1 "$out/hns_hosttest.log"
 fi

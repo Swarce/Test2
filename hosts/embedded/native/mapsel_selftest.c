@@ -21,7 +21,7 @@ static ms_in_t in_for(int mode, uint64_t ready) {
 }
 
 static void test_pools(void) {
-    int pool_modes[] = { 2, 5, 3, 14, 20, 1 };
+    int pool_modes[] = { 2, 5, 3, 14, 20, 1, 7 };
     for (int i = 0; i < (int)(sizeof pool_modes / sizeof pool_modes[0]); i++) {
         const ms_mode_t *m = ms_mode(pool_modes[i]);
         CHECK(m && m->policy == MS_POOL, "mode %d has no pool policy", pool_modes[i]);
@@ -40,7 +40,7 @@ static void test_pools(void) {
     CHECK(ms_has(MS_POOL_SESSION_SAFE, MS_STOCK_MAP), "33 is session-safe");
     // the tag (+0x10) is written only for modes that play on their pick
     for (int m = 0; m < 64; m++)
-        CHECK(ms_writes_tag(m) == (m == 2 || m == 3 || m == 5 || m == 14 || m == 20), "tag write for mode %d", m);
+        CHECK(ms_writes_tag(m) == (m == 2 || m == 3 || m == 5 || m == 14 || m == 20 || m == 7), "tag write for mode %d", m);
     // .got variable resolution rule
     CHECK(ms_resolved_ptr(0x7a12345670ULL) && !ms_resolved_ptr(0) && !ms_resolved_ptr(0x20013C8FULL) &&
           !ms_resolved_ptr(0x7a12345674ULL) && !ms_resolved_ptr(0x8000), "resolved ptr rule");
@@ -50,7 +50,7 @@ static void test_pools(void) {
     for (int i = 0; i < 6; i++) CHECK(!ms_has(ms_mode(2)->pool, never_kc[i]), "map %d must stay out of KC", never_kc[i]);
     CHECK(!ms_has(ms_mode(5)->pool, 4) && !ms_has(ms_mode(5)->pool, 7) && !ms_has(ms_mode(5)->pool, 8), "Ghost exclusions");
     // modes without a pool: KEEP = the session map under the lock, else the stock map; never force/pending
-    int keep[] = { 0, 4, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 21, 63 };
+    int keep[] = { 0, 4, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 21, 63 };
     for (int i = 0; i < (int)(sizeof keep / sizeof keep[0]); i++) {
         ms_in_t in = in_for(keep[i], ALL);
         in.force = 5; in.pending = 5; in.session_map = 3;
@@ -407,8 +407,49 @@ static void check_rows_invariant(const ms_in_t *base, const ms_row_t *r, int n, 
         // pool rule (checker K2.4): a pool mode only on its pool, a pool-less mode only on 33
         const ms_mode_t *md = ms_mode(r[i].mode);
         uint64_t cand = md && md->policy == MS_POOL ? md->pool & base->ready : 0;
-        CHECK(cand ? ms_has(cand, r[i].map) : r[i].map == MS_STOCK_MAP, "%s: row %d@%d breaks the pool rule", what, r[i].mode, r[i].map);
+        CHECK(cand ? ms_has(cand, r[i].map) || (ms_stock_row(r[i].mode) && r[i].map == MS_STOCK_MAP) : r[i].map == MS_STOCK_MAP,
+              "%s: row %d@%d breaks the pool rule", what, r[i].mode, r[i].map);
+        CHECK(ms_row_pool_ok(r[i].mode, r[i].map, base->ready), "%s: ms_row_pool_ok disagrees for %d@%d", what, r[i].mode, r[i].map);
     }
+}
+
+// Hide and seek W3: the mode-7 pool {32} under the session lock (user decision: real HnS maps now; own session class).
+static void test_hns_pool(void) {
+    CHECK(ms_mode(7) && ms_mode(7)->policy == MS_POOL && ms_mode(7)->pool == MS_BIT(32) && MS_POOL_HNS == MS_BIT(32), "HnS pool {32}");
+    CHECK(!ms_has(MS_POOL_SESSION_SAFE, 32), "32 is not session-safe (no cop/robber births)");
+    CHECK(ms_session_own(7) == MS_BIT(32) && ms_session_own(2) == 0 && ms_session_own(3) == 0, "own session class");
+    // the first match of a session: HnS picks 32 (random pool pick and pending)
+    ms_in_t in = in_for(7, ALL);
+    in.session_lock = 1; in.session_map = 0;
+    for (uint32_t r = 0; r < 5; r++) { in.rnd = r; ms_out_t o = ms_pick(&in); CHECK(o.map == 32 && o.src == MS_SRC_POOL && !o.botless, "HnS first pick %d", o.map); }
+    in.pending = 32;
+    CHECK(ms_pick(&in).map == 32 && ms_pick(&in).src == MS_SRC_PENDING, "HnS pending 32");
+    in.pending = 33;
+    CHECK(ms_pick(&in).map == 32, "HnS pending 33 under the lock: the pool (33 does not offer mode 7)");
+    // other modes never start a session on 32
+    ms_in_t t2 = in_for(2, ALL); t2.session_lock = 1; t2.session_map = 0; t2.pending = 32;
+    CHECK(ms_pick(&t2).map != 32, "Team never picks 32");
+    // an HnS session (session map 32): HnS keeps 32; a team match is bot-less (the accepted caveat: restart the app)
+    in.pending = 0; in.session_map = 32;
+    CHECK(ms_pick(&in).map == 32 && ms_pick(&in).src == MS_SRC_SESSION && !ms_pick(&in).botless, "HnS after HnS");
+    int others[] = { 2, 3, 5, 14, 20 };
+    for (int i = 0; i < 5; i++) {
+        ms_in_t o = in_for(others[i], ALL); o.session_lock = 1; o.session_map = 32;
+        ms_out_t r = ms_pick(&o);
+        CHECK(r.map == 32 && r.botless, "mode %d after an HnS session: bot-less on 32 (got %d, botless %d)", others[i], r.map, r.botless);
+    }
+    // a session that started on a team map: HnS plays there (W0 spawn fallbacks), with bots
+    in.session_map = 3;
+    CHECK(ms_pick(&in).map == 3 && !ms_pick(&in).botless, "HnS after a team session plays the session map");
+    in.session_map = 33;
+    CHECK(ms_pick(&in).map == 33 && !ms_pick(&in).botless, "HnS after a 33 session");
+    // without the nav bundle (stock): 33, as before W3
+    ms_in_t st = in_for(7, MS_STOCK_READY); st.session_lock = 1; st.session_map = 0;
+    CHECK(ms_pick(&st).map == 33 && ms_pick(&st).src == MS_SRC_FALLBACK, "HnS without the bundle: 33");
+    // cnr_mapsel_multi: no lock, 32 at once
+    ms_in_t mu = in_for(7, ALL); mu.session_lock = 0; mu.session_map = 3;
+    CHECK(ms_pick(&mu).map == 32, "multi: 32");
+    printf("ok   HnS pool: first pick 32 under the lock (own session class), HnS session keeps 32, later team modes bot-less, stock 33\n");
 }
 
 static void test_browser_rows(void) {
@@ -435,8 +476,9 @@ static void test_browser_rows(void) {
     CHECK(has_row(r, n, 14, 33) && r[ms_rows_find(r, n, 14, 33)].src == MS_SRC_FALLBACK, "ArmRace@33 fallback");
     CHECK(has_row(r, n, 5, 33) && has_row(r, n, 20, 1) && has_row(r, n, 20, 59), "Ghost@33, PartyWars@{1,59}");
     CHECK(!has_row(r, n, 20, 15), "PartyWars@15 is not session-safe: the picker would choose at random");
-    CHECK(has_row(r, n, 7, 33) && has_row(r, n, 4, 33) && has_row(r, n, 10, 33) &&
-          r[ms_rows_find(r, n, 7, 33)].src == MS_SRC_KEEP, "HnS / Peace / Parkour on 33 (keep)");
+    CHECK(has_row(r, n, 7, 32) && !has_row(r, n, 7, 33) && r[ms_rows_find(r, n, 7, 32)].src == MS_SRC_PENDING,
+          "HnS on its real map 32 (W3 pool; pending)");
+    CHECK(has_row(r, n, 4, 33) && has_row(r, n, 10, 33) && r[ms_rows_find(r, n, 4, 33)].src == MS_SRC_KEEP, "Peace / Parkour on 33 (keep)");
     CHECK(!has_row(r, n, 1, 33), "no Stronghold row");
     check_rows_invariant(&fresh, r, n, "fresh");
 
@@ -474,9 +516,20 @@ static void test_browser_rows(void) {
     // cnr_mapsel_force: pool modes play the forced map, so only those whose pool holds it are listed
     ms_in_t f5 = browser_in(ALL, 0, 1, 5);
     n = ms_browser_rows(&f5, 0, r, MS_BROWSER_MAX_ROWS);
-    CHECK(has_row(r, n, 2, 5) && !has_row(r, n, 2, 3) && !has_row(r, n, 5, 33) && !has_row(r, n, 3, 33) && has_row(r, n, 7, 33),
-          "force 5: Team@5 and the KEEP modes only (%d rows)", n);
+    CHECK(has_row(r, n, 2, 5) && !has_row(r, n, 2, 3) && !has_row(r, n, 5, 33) && !has_row(r, n, 3, 33) && has_row(r, n, 4, 33) &&
+          !has_row(r, n, 7, 33) && !has_row(r, n, 7, 5), "force 5: Team@5 and the KEEP modes only (%d rows)", n);
     check_rows_invariant(&f5, r, n, "force");
+
+    // hide and seek W3: a session that started on map 32 is HnS-only (the accepted "restart for a team match" caveat)
+    ms_in_t s32 = browser_in(ALL, 32, 1, 0);
+    n = ms_browser_rows(&s32, 0, r, MS_BROWSER_MAX_ROWS);
+    CHECK(n == 1 && r[0].mode == 7 && r[0].map == 32 && r[0].src == MS_SRC_SESSION, "session 32: HnS only (%d rows)", n);
+    check_rows_invariant(&s32, r, n, "s32");
+    // without 32 nav-ready (no bundle), HnS keeps its stock-map row
+    ms_in_t no32 = browser_in(ALL & ~MS_BIT(32), 0, 1, 0);
+    n = ms_browser_rows(&no32, 0, r, MS_BROWSER_MAX_ROWS);
+    CHECK(has_row(r, n, 7, 33) && !has_row(r, n, 7, 32) && r[ms_rows_find(r, n, 7, 33)].src == MS_SRC_FALLBACK, "no 32: HnS@33");
+    check_rows_invariant(&no32, r, n, "no32");
 
     // max caps the output
     CHECK(ms_browser_rows(&fresh, 0, r, 3) == 3, "max");
@@ -492,7 +545,7 @@ static void test_browser_rows(void) {
     CHECK(!has_row(r, n, 3, 28), "a recent room the picker would not play is not listed");
     n = ms_browser_rows(&s28, &rc, r, MS_BROWSER_MAX_ROWS);
     CHECK(n == 1 && !r[0].recent, "session 28: the recent rooms are filtered by the same rule");
-    printf("ok   browser rows: stock 8, fresh 14, session 28 -> 1, session 33 -> 7, multi 15, force, recent first; Join plays each row\n");
+    printf("ok   browser rows: stock 8, fresh 14 (HnS on 32), session 28 -> 1, session 33 -> 7, session 32 -> HnS only, multi 15, force, recent first; Join plays each row\n");
 }
 
 static void test_recent(void) {
@@ -566,6 +619,7 @@ int main(int argc, char **argv) {
     test_base_apk_line();
     test_marker();
     test_apk(argc > 1 ? argv[1] : ".");
+    test_hns_pool();
     test_browser_rows();
     test_recent();
     test_room_names_and_words();

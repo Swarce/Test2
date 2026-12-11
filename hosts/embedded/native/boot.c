@@ -11,7 +11,8 @@
 //      word reads back as expected (HTProtect decodes parts of the code segment at runtime), the sign-in gate branch
 //      (GATE_PATCHES), the early return-stubs (EARLY_STUBS: self-quit, anti-cheat, ff_late availability, ads and
 //      analytics), the early word patches (EARLY_WORD_PATCHES: watchdog defang, offline bot match, Photon fixes),
-//      the spawn and warehouse trampolines, the AI hooks (ai_hooks.c) and the entry-trace hooks (TRACE_TARGETS in
+//      the spawn and warehouse trampolines, the AI hooks (ai_hooks.c, with the hide-and-seek W1 group "hns" of
+//      hns_bots.c: bot roles, disguise, death rule, seekers at the draw) and the entry-trace hooks (TRACE_TARGETS in
 //      trace_targets.h, with the map-selection handlers of mapsel.c and the hide-and-seek log handlers of hns.c), and
 //      the hide-and-seek W0 words (hns_pure.h: wait label, spawn fallbacks 4/5/6; off with files/cnr_no_hns). With
 //      files/cnr_diag only (polish tier 1: a player's log is quiet by default; the in-app status page switches the
@@ -1247,10 +1248,11 @@ static void *gate_thread(void *_unused) {
     if (!hns_w0_wanted(g_no_hns)) {
         for (int i = 0; i < N_HNS_WORD_PATCHES; i++) hwdone[i] = 1;
         for (int i = 0; i < N_HNS_SPAWN_CASES; i++) hsdone[i] = 1;
-        LOGI("hns: W0 off (files/" CNR_MARKER_NO_HNS "): stock wait label, no spawn fallback 4/5/6, no hns log hooks");
+        LOGI("hns: W0 off (files/" CNR_MARKER_NO_HNS "): stock wait label, no spawn fallback 4/5/6, no hns log hook; W1 off too");
     } else {
         left += N_HNS_WORD_PATCHES + N_HNS_SPAWN_CASES;
-        LOGI("hns: W0 on: countdown wait label, spawn fallback 4/5/6 -> all_Spawn, phase/role log hooks");
+        LOGI("hns: W0 on: countdown wait label, spawn fallback 4/5/6 -> all_Spawn, phase log hook; W1 (bot roles, disguise, "
+             "death rule) installs with the Tier 3 group hns");
     }
     if (g_diag) left += N_DIAG_WORD_PATCHES; else for (int i = 0; i < N_DIAG_WORD_PATCHES; i++) ddone[i] = 1;
     LOGI("diag: %s: %d of %d entry-trace hooks, logger words %s", g_diag ? "files/cnr_diag present, full diagnostics"

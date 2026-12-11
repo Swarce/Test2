@@ -1,8 +1,8 @@
 # Hide and seek (GameMode 7) offline
 
-Status: **W0 in the loader** (embROOM1 work in progress, 2026-12-11). Not in a delivered build yet; everything below
-about device behaviour is expected; to be confirmed on a device. Later waves (W1 bot roles, W2 behaviour, W3 real HnS
-maps) are planned in the research design (`DESIGN_browser_hns_polish.md` Part C with the checker's K3/K4 and the user
+Status: **W0, W1 and W3 in the loader** (embROOM1 work in progress, 2026-12-11). Not in a delivered build yet; everything
+below about device behaviour is expected; to be confirmed on a device. W2 (hider spot choice, seeker sweep, flee) is
+planned in the research design (`DESIGN_browser_hns_polish.md` Part C with the checker's K3/K4 and the user
 decisions of 2026-12-10, outside the repo). RVAs are libil2cpp.so 18.6.0 arm64; no game code is copied here.
 
 ## How the mode runs offline
@@ -18,6 +18,9 @@ Phases (`HideNSeekGamePhase`): 0 waiting, 1 countdown, 2 hiding (after the draw)
 
 What breaks with bots: their role RPCs reach no PhotonPlayer, so bots keep team 1 (W1 hooks the RPC); the map-33 test
 bed has no seeker, hider or wait birth blocks; the HUD's first label counts Photon players (1 offline).
+
+Since W1 the W0 log row on `SendHideNSeekModeAllocRoleRPC` is gone: W1's H_ROLE owns that first word (below); its
+`hns: role rpc` lines are now written by H_ROLE (`hns_note_role`).
 
 ## W0 (loader only; `hns_pure.h`, `hns.c`, `boot.c`)
 
@@ -116,6 +119,166 @@ seek phase (`phase 3->4` right after `2->3`).
 - `SendHideNSeekModeAllocRoleRPC` is static `(PhotonPlayer, bool)`: x0 is the target (not `this`), so a log-only entry
   trace can read target and role; the W1 role hook still needs lr and sp (K3.1).
 
+## W1: bot roles, disguise, death rule, cleanup (loader: `hns_pure.h`, `hns_bots.c`, `ai_hooks.c` group `hns`)
+
+Design Part C W1 with the checker's K3.1/K3.2/K3.5 and the user decision of 2026-12-10 (the stock random draw stays: the
+player is a seeker about one time in four). No server change. Every RVA and expect word was read with dg6 from the
+decrypted dump (and from the disk image for the clear helpers); the encrypted sites carry their decoded words.
+
+### Hooks (Tier 3 group `hns`, installed after core, b2 and b3; off with `files/cnr_no_hns`)
+
+| id | site | expect | job |
+|---|---|---|---|
+| H_ROLE | `NetworkLogic::SendHideNSeekModeAllocRoleRPC` 0x331FB3C (enc) | `D10103FF` | slot shape 1: `mov x4, sp` then the usual no-link `ldr x16 ; br x16` (K3.1). C gets (target, hider, mi, x3, entry sp) and lr = the draw's return address. lr must be one of the four draw calls (0x335366C / 0x3353C40 hider, 0x3353CC4 / 0x3353DDC seeker, and agree with w1); the NetworkCharacter is `*(sp+0x30)` (the caller's foreach slot, `str x8,[sp,#0x30]` before each call). A bot gets `NetworkCharacter::set_team(4/5)` 0x32A1E6C, a table entry and (hider) a disguise block id; the stock RPC is skipped (it reached nobody). The human runs stock. A bot whose id equals the local actor id (K3.6: the human then is not in the list and Find() returned the local player) gets the role and the stock RPC runs too, which gives the human the same role. |
+| H_GST / H_GPOS / H_GID / H_GHT | `NetworkCharacter::GetHideNSeek{State,BlockPosition,BlockID,HideTime}` 0x32AABEC / 0x32AACC0 / 0x32AADAC / 0x32AAE80 (enc) | `F81E0FFE` x4 | the bots' disguise interface: NetPlayerController::UpdateNetPlayerModeInfo (mode-7 branch 0x32BEB2C) reads state then block id every frame; `set__hiderItemId` creates the HiderItem only with team 5; `SwitchToHideState(1)` reads the position byte[3]. Characters without an entry (the human, every non-HnS match) answer stock. |
+| H_HBX | `HitBox_Player::TakeDamage` 0x320D840 (enc) | `D106C3FF` | the T4a safety net: runs stock, then, for a tracked bot, the missing `AILogic::OnDamaged` (see T4 below). |
+
+Inside the existing Tier 3 hooks: H_EXEC (`AttackState::Execute`) is skipped for a hider (hiders never shoot; a hider that
+the stock OnDamaged retargeted just stands) and for a seeker frozen in the hide phase; H_CHK (`CheckEnemy`) answers for
+tracked mode-7 bots (`hns_chk`); H_DMG calls `hns_pre_dmg` first. Group sentinels pin every called method and field:
+set_team and its `ldrb [x20,#0xc8]`, HiderBecomeBlock/Player, CanHide, get_NewMapEngineOffsetX0Z, GetHideNSeekBlockId,
+the SpawnPositionManager .got load in GetSpawnPosition (0x322DFC0 `F9455D08`), the hitbox's NetworkCharacter field
+(0x320D910 `F9402295`), AILogic.mNavMeshAgent (0x3230DD8 `F9401E60`), GetTeam, PhotonNetwork.get_player, and the clear
+Behaviour.set_enabled 0x6CD758C, Transform.set_position 0x6CE6AE0, il2cpp_array_new / gchandle_new / get_corlib /
+class_from_name (0x2BF4474 / 0x2BF4C2C / 0x2BF4454 / 0x2BF44C4).
+
+### The controller (`hns_ctl_tick`, from hns.c's `set_CurPhase` handler)
+
+`HideNSeekMode::Update` calls `set_CurPhase` every frame on the master client (offline: the local game), so the W0
+handler drives W1 once per frame. It idles (one table-count test) in every match without a draw. Managed calls happen
+only on transitions (a hide, an unhide, a death, a seeker placed), at most one hide or seeker placement per frame.
+
+- **Staged transitions** (`hns_pure.h`, design C.2): the team is set at the role; the block id is visible one frame
+  later; a hide places the voxel (`HiderBecomeBlock(id, cell)`, x1 = x | y<<32, x2 = z) after writing the cell into the
+  bot's byte[3] (allocated at the role with `il2cpp_array_new(System.Byte, 3)` and a strong GC handle), and the state
+  turns 1 the next frame. An unhide or a death sets the state 0 at once and removes the voxel (`HiderBecomePlayer`,
+  which removes only cells registered by a hider); a death stages team 4 for the next frame.
+- **Hiding (W1 rule):** hiders hide where they stand 10 s into the hide phase (35 s left), retrying every second until
+  the seek phase. The cell is the human's rule from `HideNSeekModeHidingCtrl::HideNSeekCheckCanHide` (0x355A6F0..0x355A980,
+  read with dg6): each axis `Math.Round(pos - NewMapEngineOffsetX0Z)` in double, ties to even, then `CanHide(ref cell)`;
+  if that refuses, the four neighbours and the cell above are tried; cells outside 0..255 are skipped (the byte[3]).
+  A hidden bot's NavMeshAgent is disabled (K3.5): `AILogic::SetDestination` tests `agent.enabled` first (0x32302B8), so
+  the stock state machine's moves become no-ops.
+- **Seekers at the draw (K3.2):** in the hide phase each bot seeker is placed once and frozen: agent off, transform moved
+  (as `AILogic::Respawn` does: transform, then agent on). Where: a seeker birth (`SpawnPositionManager.mInstance` via
+  .got 0x7304AB8, `seeker_Spawn` +0x78) when the map has them (map 32), else the nav point farthest from the hiders
+  (map 33). At the seek phase the agents go back on.
+- **Targeting (H_CHK):** hiders never acquire. Seekers, in the seek phase only, acquire the nearest hider that is not
+  hidden (bot hiders by our state, the human by the stock getter and `GetTeam` = 5) within 25 m, inside the view cone
+  (CheckEnemy's angle, full cone) and with a clear eye line (`Physics.Linecast`, ~enemyLayer as the stock code), then
+  `SetTarget` and true, so the stock state machine enters AttackState. The stock enemy list stays empty in mode 7
+  (`AILogic::RandomPlayer` uses the cop list for teams 4/5).
+- **Detection (minimal, ahead of W2):** every 0.5 s per seeker, a hidden bot hider within 5 m with a clear line to a
+  point 0.6 m in front of its cell is found with chance 0.15 + 0.35 (1 - d/5); at most 4 Linecasts per frame (targeting
+  and detection together). A found hider is flushed out (unhidden, agent back on) and becomes a normal target; it may
+  re-hide 8 s later when no seeker is within 6 m.
+- **Death rule** (mirrors `ProcessRespawnModeEvent` 0x327EC40): a hider whose status is dead (+0x98 == 3) or whose HP is
+  0 is unhidden at once, its hide time frozen, and the next frame it gets team 4; the stock respawn brings it back as a
+  seeker (`AILogic::GetSpawnPosition` sends teams other than 2/3 to all_Spawn). HIDERLEFTNUM drops, so seekers can win.
+  `hns_pre_dmg` turns a hidden hider's agent back on before a lethal hit, so the stock death path's
+  `NavMeshAgent.ResetPath` (0x3230DE4) runs on an active agent.
+- **Hide time** (prop "u", the score's hide bonus and the result panel): seconds as a hider in the seek phase, frozen at
+  the death.
+- **Cleanup:** at the edge into phase 4 every voxel of ours is removed (each exactly once, `hns_cleanup_list`), hide
+  times stop and frozen agents go back on; teams stay as they are for the result screen. With the kill switch or
+  `cnr_no_hns` appearing at run time, the next tick removes every voxel. A character that disappears takes its voxel
+  with it. At the next battle start the table is reset (the old scene's voxels went with the scene) and the GC handles
+  are freed.
+
+### Risk T4 (does a shot at a bot's disguise damage it?), made safe either way
+
+Read with dg6: `NetPlayerController::CreateHiderBlock` adds a hitbox component to the HiderItem (non-trigger collider);
+`HitBox_Player::TakeDamage` calls only `NetworkCharacter::OnDamaged` (hit effects and a damage RPC to the owner, which a
+bot does not have), while a bot's own `HitBox_AIPlayer::TakeDamage` (0x320D508) calls `NetworkCharacter::OnDamaged` and
+then `AILogic::OnDamaged`. So without help a shot at a bot's disguise would most likely not damage it (T4a). H_HBX runs
+the stock method and then the missing `AILogic::OnDamaged` (through its hooked entry, so H_DMG and the death rule see
+it) on a copy of the 0x60-byte DamageEventArgs. `HitBox_AIPlayer` overrides TakeDamage, so if the disguise already
+carries the AI hitbox this hook never sees the hit and nothing is doubled. Log lines that answer T4 on the device:
+- `hns: T4a disguise hit: bot pid=.. hidden|disguised, moving dmg=.. hp a->b (HitBox_Player -> forwarded ...)` (first 8
+  per match): the disguise carries the remote-player hitbox and the forward made the damage count;
+- `hns: T4 hidden bot pid=.. hit through its own hitbox (the body is still exposed)` (first 4): the bot's body hitbox
+  is still hit while hidden;
+- the round-end summary `hns: W1 round end: ... T4a forwarded=N T4 body hits while hidden=M ...`.
+T4b (does a bot seeker's shot damage the hidden human?) does not arise in W1: bots never target a hidden human (they
+only acquire hiders that are not hidden); it comes with W2's detection of the human.
+
+### Corrections to the design found against the binary
+
+- `HitBox_AIPlayer::TakeDamage` calls `NetworkCharacter::OnDamaged` and `AILogic::OnDamaged` (the design's H_HBX
+  "forward to AILogic.OnDamaged" is right, but the stock HitBox_Player path should still run first for the hit effects);
+  H_HBX is installed in W1 already, not only after a failed device test, because the safe version is cheap.
+- A bot's NavMeshAgent can be frozen without `Warp`: the stock code itself disables it on death (0x3230DF8) and moves the
+  transform with the agent off on respawn (0x322CAC4 .. 0x322CB34); W1 does the same.
+- `set_CurPhase(2)` and the draw can come in either order; the controller starts the hide clock at the first tick that
+  sees phase 2 with roles handed out.
+- `NetworkCharacter.isLocked` (+0xE8) is set by the bot view while a bot is hidden (SwitchToHideState); W1 does not use it.
+
+### Open points for the device (W1)
+
+- A bot hider that died and respawned as a seeker may still carry its HiderItem block: `set__hiderItemId` never
+  destroys it and nothing on the bot view's team change was found that does. Cosmetic; look for it on the device.
+- `HiderBecomeBlock` goes through `GameRPCManager::NetworkAddBlock` (RPC "MsgAddBlock", target All): offline it is
+  expected to run locally, as for the human.
+
+### What the next device log should show (W1; expected, to be confirmed on a device)
+
+1. At start: `t3: group hns installed (6 hooks, 18 sentinels)` and six `t3: hooked ...` lines for the hns sites.
+2. Hide and Seek: at the draw 12 `hns: role rpc` lines and 11 `hns: role nc=.. pid=.. ai=1 seeker|hider block=..`
+   lines (expected 3 seekers in all, the human included), the HUD head icons show 3 seekers / 9 hiders;
+   `hns: N disguise block id(s) on this map`.
+3. Hide phase: bot hiders look like blocks; `hns: seeker bot=.. placed at .. (seeker birth | nav point far from the
+   hiders) and frozen for the hide phase` for each bot seeker, which then stand still; about 10 s in, `hns: hide bot=..
+   id=.. cell=x,y,z ok=1` for each bot hider and a block appears where it stood.
+4. Seek phase: bot seekers move and shoot visible hiders; `hns: detect seeker=.. hider=.. d=..` and `hns: unhide bot=..
+   why=found`; as a seeker, shooting a hidden or moving bot block damages it (`hns: T4a ...`) and kills it; `hns: unhide
+   bot=.. why=death`, `hns: bot=.. is a seeker now`; HIDERLEFTNUM drops; seekers win when every hider is out, hiders on
+   time.
+5. Round end: `hns: unhide cell=.. why=cleanup (round end)` for each remaining block, `hns: W1 round end: ...`, no block
+   left in the map; after quitting mid-round, `hns: W1 table reset at the battle start ...` at the next match.
+
+## W3: the real hide-and-seek map 32 (loader: `mapsel_pure.h`)
+
+User decision of 2026-12-10: real HnS maps now (overriding the checker's "dev only until the nav mesh of 32 is better",
+K6/K7.8), map 32 first, with the accepted caveat that a team match later in the same run needs an app restart.
+
+- **Pool:** `{ 7, MS_POOL, MS_POOL_HNS = {32}, "hns", 0 }`. Of the maps whose description offers mode 7 (17, 32, 35, 60)
+  only 32 meets the HnS pool rule: every hider and seeker birth on the mesh and on one island (the wait room excluded,
+  since all_Spawn never uses it), kept area >= 350 m2. `NavGenRealGameTests.Loader_pools_match_the_game` checks it on the
+  player's copy and that exactly the pool passes the rule (17 splits its hiders over 2 islands, 35 over 3, 60 over 10).
+  The mode tag (+0x10) is now written for mode 7 too (it already is 7).
+- **Session rule:** mode 7 may start a session on an HnS map although it is not session-safe (`ms_session_own`: its own
+  session class). Once the session map is 32, HnS keeps it and every other mode is bot-less (`botless=hns-session ...
+  restart the game for a match with bots` in the mapsel line): 32 has no cop / robber / solo births, and the old nav
+  mesh is never removed. The room list then shows only the HnS row. A session that started on a team map plays HnS
+  on that map (with the W0 spawn fallbacks). Without the nav bundle (32 not nav-ready) HnS keeps map 33, as before.
+- **Room list:** the HnS row is on 32 before the first match; after a session that started on 33 it stays listed on 33
+  (`ms_stock_row`); after an HnS session it is the only row.
+- **Status page:** the caveat is on `/cnr/status` ("Hide and Seek ... Restart the game before a team match").
+- **Nav coverage of 32 (checker K4):** the mesh keeps 644 of 4108 m2 (16 %), 17 nav points, 3 with cover. Every hider
+  and seeker birth is on the kept island, so bot hiders and seekers start and stay there; a human who hides on the
+  other 84 % can only be found from line-of-sight positions on the mesh. Cheap mitigations in W1: bot targeting and
+  detection need only a line of sight, not a path; a bot seeker whose agent is back on but not on the mesh (a seeker
+  birth or respawn point off the kept part) is moved to the nearest nav point (`hns: seeker bot=.. off the nav mesh ->
+  moved .. m to the nearest nav point (K4)`, checked every 2 s per seeker). Not done (research): regenerating 32 with
+  the dropped components explained (step, slope, radius, jump gaps) and off-mesh links; adding 0x800A (wait) to the
+  generator's anchors.
+- **Research: unloading the old nav mesh** (would remove the one-map-per-session rule for every mode, the room list
+  included). In this build's managed API `NavMesh::AddNavMeshData` 0x6C68CEC is present but `RemoveNavMeshData` is
+  stripped. Candidate (expected only, not built): resolve the engine icall
+  `UnityEngine.AI.NavMesh::RemoveNavMeshDataInternal(System.Int32)` with `il2cpp_resolve_icall`, record the instance id
+  the hooked AddNavMeshData returns, and remove the previous mesh at the next LoadNavMeshScenes. Needs a device test of
+  the icall name and of what the old scene's NavMeshDataInstance holds.
+- **Respawns:** bots that die as hiders respawn at all_Spawn (the embMATCH5 GetSpawnPosition words send teams other than
+  2/3 there), which on 32 is the seeker and hider births on the one island; the design's "team 4 -> list 4" respawn
+  trampoline is not built (not needed for 32).
+
+### What the next device log should show (W3; expected, to be confirmed on a device)
+
+Fresh run, Hide and Seek tab (or the HnS room-list row on 32): `mapsel: mode=7 pool=hns{32} pick=32 src=pool|pending
+... session=0`, `LoadNavMeshScenes map=32`, no NavMesh errors, bot seekers placed at seeker births (`(seeker birth)`),
+the round as in W1. Then a Team match in the same run: `mapsel: mode=2 ... src=session ... botless=hns-session ...`
+and a match without moving bots, as the status page says; after a restart Team plays with bots again.
+
 ## Entry points from the room list (embROOM1)
 
 The room list lists a Hide and Seek row (user decision: rows also for modes whose bots do not play yet) on map 33 (or
@@ -125,5 +288,5 @@ through `MatchingJoinRoom` as well (0x3FAB58C `b.ne` -> `b`, the bot path), inst
 `MatchingRandomRoom`. Neither that path nor `MatchingJoinRoom` writes the room mode (`mSearchGameModeTag`, 2 while the
 room list is open), so with the room list on mapsel's `PressMathingButton` hook writes the create-room mode (7) there,
 with `IsMatch` = `IsClickQuickStart` = 1 (review fix S3-R1; before it the create-room HnS Match built a Team room).
-When W3 adds the mode-7 pool (map 32), the row follows the pool and the picker's session rule
-without a room-list change. Expected; to be confirmed on a device.
+Since W3 the row is on map 32 (the mode-7 pool) and follows the picker's session rule (see W3 above).
+Expected; to be confirmed on a device.

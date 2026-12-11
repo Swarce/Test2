@@ -37,8 +37,8 @@ lock, `cnr_mapsel_multi`, `cnr_mapsel_force`) and the recent rooms. Rules:
    bot-less path. So Join plays exactly the row (the selftest checks this invariant for every row and several random
    values).
 3. **Pool rule** (checker K2.4): a pool mode is listed only on a map of its own pool (∩ nav-ready); a mode without a
-   pool map (FFA, ArmRace, the KEEP modes 7/4/10) only on the stock map 33, the map whose description offers them all.
-   Expected picker sources: `pending` for pool rows, `fallback` for FFA/ArmRace on 33, `keep` for 7/4/10, `session`
+   pool map (FFA, ArmRace, the KEEP modes 4/10) only on the stock map 33 (HnS: see 5), the map whose description offers them all.
+   Expected picker sources: `pending` for pool rows, `fallback` for FFA/ArmRace on 33, `keep` for 4/10, `session`
    after the first match.
 4. **Session lock.** Before the first match of an app session every rule-1..3 row is listed (14 rows with every map
    nav-ready: Team on 1, 3, 5, 28, 33, 55; FFA, ArmRace, Ghost on 33; PartyWars on 1 and 59 (15 is not session-safe);
@@ -46,8 +46,12 @@ lock, `cnr_mapsel_multi`, `cnr_mapsel_force`) and the recent rooms. Rules:
    session 33: Team, FFA, ArmRace, Ghost, HnS, Peace, Parkour; session 1: Team and PartyWars). With
    `cnr_mapsel_multi` the whole pools (15 rows, PartyWars on 15 included). Without the nav marker (stock): 8 rows,
    all on 33.
-5. **Hide and seek W3** (map 32 via a mode-7 pool, user decision) needs no change here: the rows follow the pool and the
-   picker's session rule automatically.
+5. **Hide and seek W3** (map 32 via a mode-7 pool, user decision; in the loader since embROOM1 S4): mode 7 is now a
+   pool mode, so its row is HnS on 32 before the first match (src `pending`; the fresh count stays 14). HnS also keeps a
+   stock-map row (`ms_stock_row`) for a session that started on 33 (src `session`). After a session that started on 32
+   only the HnS row is listed: every other mode would be bot-less there (the accepted "restart the game for a team
+   match" caveat, also on the status page). Without the nav bundle HnS stays on 33 (src `fallback`). Details in
+   [hide-and-seek.md](hide-and-seek.md#w3-the-real-hide-and-seek-map-32-loader-mapsel_pureh).
 
 **Recent rooms** (user default: now, max 8). Persisted **by the loader**, in `files/cnr_recent_rooms` (text, one
 `<mode> <map>` per line, newest first; written atomically through a temp file and rename). Why the loader and not the

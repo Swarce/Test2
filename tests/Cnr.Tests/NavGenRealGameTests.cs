@@ -405,7 +405,8 @@ public class NavGenRealGameTests
                 var rep = reports[id];
                 if ((g.Inputs.GameModes[id] >> mode.Id & 1) == 0) problems.Add($"mode {mode.Id}: map {id} does not offer it");
                 if (rep.KeptM2 < 350) problems.Add($"mode {mode.Id}: map {id} kept {rep.KeptM2:0} m²");
-                var lists = teamModes.Contains(mode.Id) ? new[] { "cop", "robber" } : AllLists;
+                // hide and seek: the hider and seeker births (the wait room is excluded: all_Spawn never uses it)
+                var lists = teamModes.Contains(mode.Id) ? new[] { "cop", "robber" } : mode.Id == 7 ? HnsLists : AllLists;
                 problems.AddRange(SpawnProblems(rep, lists).Select(p => $"mode {mode.Id}: map {id} {p}"));
                 if (teamModes.Contains(mode.Id) && rep.CopRobberConnected != true) problems.Add($"mode {mode.Id}: map {id} cop/robber not on one island");
                 if (teamModes.Contains(mode.Id) && !rep.Births.Any(b => b.List == "cop" && b.Births > 0)) problems.Add($"mode {mode.Id}: map {id} has no cop spawns");
@@ -417,6 +418,10 @@ public class NavGenRealGameTests
             if (rep.KeptM2 < 350) problems.Add($"session-safe: map {id} kept {rep.KeptM2:0} m²");
             if (rep.CopRobberConnected != true) problems.Add($"session-safe: map {id} cop/robber not on one island");
         }
+        // hide and seek W3: of the maps offering mode 7, exactly the HnS pool passes the HnS rule (17/35/60 split over islands)
+        var hnsOk = Enumerable.Range(1, 64).Where(id => (g.Inputs.GameModes[id] >> 7 & 1) != 0 && reports[id].KeptM2 >= 350 &&
+            SpawnProblems(reports[id], HnsLists).Count == 0).ToList();
+        Assert.Equal(LoaderPools.Modes().Single(m => m.Id == 7).Maps, hnsOk);
         // FFA/ArmRace: the maps offering them must still all fail the rule; if one passes, it belongs in MS_POOL_FFA
         var ffaOk = Enumerable.Range(1, 64).Where(id => (g.Inputs.GameModes[id] >> 3 & 1) != 0 && reports[id].KeptM2 >= 350 &&
             SpawnProblems(reports[id], AllLists).Count == 0).ToList();
@@ -425,6 +430,7 @@ public class NavGenRealGameTests
     }
 
     private static readonly string[] AllLists = ["cop", "robber", "solo", "hider", "seeker"];
+    private static readonly string[] HnsLists = ["hider", "seeker"];
 
     /// <summary>Births of <paramref name="lists"/> off the mesh, or on more than one island.</summary>
     private static List<string> SpawnProblems(MapReport rep, IReadOnlyCollection<string> lists)

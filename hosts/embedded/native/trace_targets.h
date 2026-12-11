@@ -12,9 +12,10 @@
 //   cnr_wh_forcehook  present = re-install the embINV WarehouseWindow pair (forcehook on OnEnable + whunlisten on
 //                     OnDisable). Off by default since polish tier 1 (A5): the stock lifecycle registers the listeners
 //                     itself, and the pair made every inventory handler run twice. Dev fallback only (no page switch).
-//   cnr_no_hns        present = hide-and-seek W0 off (hns_pure.h): the two TF_HNS entries below, the wait-label word and
-//                     the spawn fallbacks for lists 4/5/6 are not installed. Absent (the default) = all of it on. Dev
-//                     switch only (no page switch); W0 changes nothing outside mode 7.
+//   cnr_no_hns        present = hide and seek off (hns_pure.h): W0 (the TF_HNS entry below, the wait-label word, the
+//                     spawn fallbacks for lists 4/5/6) and W1 (the Tier 3 group "hns": bot roles, disguise, death rule;
+//                     also at run time, when the next phase tick removes every voxel of ours) are not installed. Absent
+//                     (the default) = all of it on. Dev switch only (no page switch); nothing changes outside mode 7.
 //   cnr_no_rooms      present = the room list (embROOM1, browser.c) off: the two TF_ROOM entries below and the room-list
 //                     words of mapsel_pure.h (Create/Join shown, refresh, the create-room redirects) are not installed;
 //                     the list is empty and Create hidden, as before. Absent (the default) = on. Dev switch only.
@@ -61,7 +62,7 @@
 // instead (cnr_ret_stub: return to the caller without running the method; x30 is intact at the entry).
 typedef uintptr_t (*cnr_trace_handler_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4);
 typedef struct { const char *name; uint64_t rva; uint32_t expect; uint32_t flags; cnr_trace_handler_t handler; } cnr_trace_target_t;
-// Defined in mapsel.c (ms_h_*), boot.c (gs_h_*) and hns.c (hns_h_*); dummies in diag_selftest.c.
+// Defined in mapsel.c (ms_h_*), boot.c (gs_h_*), hns.c (hns_h_phase) and browser.c (br_h_*); dummies in diag_selftest.c.
 static uintptr_t ms_h_join(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static uintptr_t ms_h_press(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static uintptr_t ms_h_navload(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
@@ -70,7 +71,6 @@ static uintptr_t ms_h_createroom(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uin
 static uintptr_t gs_h_state(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static uintptr_t gs_h_pause(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static uintptr_t hns_h_phase(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);   // hns.c
-static uintptr_t hns_h_role(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);    // hns.c
 static uintptr_t br_h_fill(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);     // browser.c
 static uintptr_t br_h_join(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);     // browser.c
 
@@ -135,21 +135,17 @@ static const cnr_trace_target_t TRACE_TARGETS[] = {
     { "il2cpp vm::Exception::Raise",                  0x2C3E0A0ULL, 0xA9BF4FFEu, TF_DIAG | TF_ARM | TF_EXC, 0 },
     { "Debug::LogError(Object)",                      0x6C983B8ULL, 0xA9BE57FEu, TF_DIAG | TF_ARM | TF_STR0, 0 },
     { "ObsoleteResources::LoadAsset",                 0x48DB7F4ULL, 0xF81D0FFEu, TF_DIAG | TF_ARM | TF_STR0, 0 },
-    // Hide-and-seek W0 (hns.c; design C.3 step 3, checker K3.4/K3.6): log-only handlers that answer the W1 questions.
-    // Both sites are HTProtect-encrypted at rest; the expect words are the decoded ones (dg6 + chk/w.py) and both first
-    // words are position-independent frame pushes. Neither handler changes what the method does (they return 0).
+    // Hide-and-seek W0 (hns.c; design C.3 step 3, checker K3.4/K3.6). HTProtect-encrypted at rest; the expect word is the
+    // decoded one (dg6 + chk/w.py) and a position-independent frame push.
     //  - HideNSeekMode::set_CurPhase(HideNSeekGamePhase) (static, w0 = new phase; called every frame by Update with an
     //    unchanged value, so the handler's no-change path is one atomic exchange): one line per real phase change with the
     //    character list (N, seekers, hiders, the human's team, bots whose id equals the local actor id), the draw summary
-    //    at the edge into phase 2 and the round end at the edge into phase 4.
-    //  - NetworkLogic::SendHideNSeekModeAllocRoleRPC(PhotonPlayer target, bool roleIsHider) (static): one line per role
-    //    sent by the draw (target or none, seeker or hider). The seeker count already follows from N (the `hns: draw:`
-    //    line); these lines confirm that the draw actually ran and which roles reached a PhotonPlayer. W1 replaces this
-    //    entry with the H_ROLE stub at the same first word (it needs lr and sp: K3.1) and must delete this row in the same
-    //    change: the row turns D10103FF into `b stub`, so H_ROLE's expect word would never match (diag_selftest checks
-    //    duplicate RVAs only within this table).
+    //    at the edge into phase 2 and the round end at the edge into phase 4. Since W1 it also drives the bots' hide and
+    //    seek controller (hns_bots.c) every frame.
+    // W0 also had a log-only row on NetworkLogic::SendHideNSeekModeAllocRoleRPC 0x331FB3C. W1 replaced it with H_ROLE, a
+    // Tier 3 hook of group "hns" (ai_hooks.c) on the same first word (it needs lr and sp: checker K3.1). A row here would
+    // turn D10103FF into `b stub`, so H_ROLE's expect word would never match: diag_selftest refuses that RVA in this table.
     { "HideNSeekMode::set_CurPhase",                  0x33528CCULL, 0xA9BE57FEu, TF_FUNC | TF_HNS | TF_NOHITLOG, hns_h_phase },
-    { "NetworkLogic::SendHideNSeekModeAllocRoleRPC",  0x331FB3CULL, 0xD10103FFu, TF_FUNC | TF_HNS, hns_h_role },
     // Room list (embROOM1, browser.c; design Part B with the checker's K2 corrections). Both sites are clear at rest (disk
     // word = memory word, dg6 + chk/w.py) and both first words are position-independent frame pushes.
     //  - LobbyRoomWindow::OnEnable (x0 = the window): sets the window's m_Test_A, clears mRoomList and fills it with one
@@ -172,8 +168,9 @@ static const cnr_trace_target_t TRACE_TARGETS[] = {
 // to confirm that the draw ran and which roles reached a PhotonPlayer; the seeker count itself follows from N).
 // embROOM1: +2 functional, both TF_ROOM (LobbyRoomWindow::OnEnable, LobbyRoomCtrl::JoinRoomAndStart), +2 diagnostic
 // (GetAllSortedRoomList, LobbyCreateRoomCtrl::Enter): 12 + 43 = 55.
-#define CNR_TRACE_FUNC_EXPECTED 12
-#define CNR_TRACE_HNS_EXPECTED  2
+// HnS W1: -1 functional (the SendHideNSeekModeAllocRoleRPC row became the Tier 3 hook H_ROLE): 11 + 43 = 54.
+#define CNR_TRACE_FUNC_EXPECTED 11
+#define CNR_TRACE_HNS_EXPECTED  1
 #define CNR_TRACE_ROOM_EXPECTED 2
 #define CNR_TRACE_DIAG_EXPECTED 43
 
@@ -196,6 +193,10 @@ static const cnr_word_patch_t DIAG_WORD_PATCHES[] = {
 };
 #define N_DIAG_WORD_PATCHES ((int)(sizeof(DIAG_WORD_PATCHES) / sizeof(DIAG_WORD_PATCHES[0])))
 
+// First words owned by a Tier 3 hook (ai_hooks.c): a trace row on one of them would replace the word the Tier 3 group
+// expects. W1's H_ROLE (hns_pure.h HNS_ROLE_RVA) and H_HBX, and the four getters.
+static const uint64_t CNR_TRACE_FORBIDDEN_RVAS[] = { 0x331FB3CULL, 0x320D840ULL, 0x32AABECULL, 0x32AACC0ULL, 0x32AADACULL, 0x32AAE80ULL };
+#define N_CNR_TRACE_FORBIDDEN ((int)(sizeof(CNR_TRACE_FORBIDDEN_RVAS) / sizeof(CNR_TRACE_FORBIDDEN_RVAS[0])))
 // 1 when the entry carries exactly one of TF_FUNC / TF_DIAG and TF_FUNC matches what it does (a handler or TF_ARMER).
 // TF_HNS goes only with a handler-carrying TF_FUNC entry (a hide-and-seek hook is never a diagnostic trace).
 static inline int cnr_trace_tag_ok(const cnr_trace_target_t *t) {

@@ -3,6 +3,8 @@
 // list fields, the phase-change rule, the character-list summary (human present / missing, the id collision of K3.6),
 // the draw's seeker count, the round-end reading, the role-RPC counters and the character-list line.
 #include <stdint.h>
+#include <stdlib.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "hns_pure.h"
@@ -131,6 +133,171 @@ static void w0_switch(void) {
     printf("ok   switch: files/cnr_no_hns drops the label word and the spawn fallbacks\n");
 }
 
+// ---- W1 ---------------------------------------------------------------------------------------------------------------
+// H_ROLE: the four draw call sites and their role, the slot (mov x4,sp first; checker K3.1), the role decision.
+static void w1_role(void) {
+    CHECK(N_HNS_ROLE_CALLERS == 4, "%d draw callers", N_HNS_ROLE_CALLERS);
+    CHECK(hns_role_caller(0x335366CULL) == 1 && hns_role_caller(0x3353C40ULL) == 1 && hns_role_caller(0x3353CC4ULL) == 0 &&
+          hns_role_caller(0x3353DDCULL) == 0 && hns_role_caller(0x3353668ULL) == -1 && hns_role_caller(0) == -1, "draw callers");
+    // every caller is the BL+4 of a bl to the hooked method (dg6: bl at ra-4 targets 0x331FB3C)
+    for (int i = 0; i < N_HNS_ROLE_CALLERS; i++) {
+        uint64_t bl_at = HNS_ROLE_CALLERS[i].ra - 4;
+        CHECK((cnr_encode_branch(bl_at, HNS_ROLE_RVA) | 0x80000000u) != 0 && HNS_ROLE_CALLERS[i].ra > HNS_ROLE_RVA, "caller %d", i);
+    }
+    CHECK(HNS_ROLE_RVA >= 0x2CC6000ULL && HNS_ROLE_RVA < 0x36C6000ULL && HNS_ROLE_W0 == 0xD10103FFu, "role site: decoded word of an encrypted site");
+    CHECK(HNS_ROLE_NC_SP == 0x30, "nc at the caller's sp+0x30");
+    // the decision
+    CHECK(hns_role_action(1, 1, 1, 1, 0) == HNS_RA_BOT, "a bot hider -> ours");
+    CHECK(hns_role_action(0, 0, 1, 1, 0) == HNS_RA_BOT, "a bot seeker -> ours");
+    CHECK(hns_role_action(1, 1, 1, 0, 1) == HNS_RA_FORWARD, "the human -> stock");
+    CHECK(hns_role_action(-1, 1, 1, 1, 0) == HNS_RA_FORWARD, "an unknown caller -> stock");
+    CHECK(hns_role_action(1, 0, 1, 1, 0) == HNS_RA_FORWARD, "a caller whose role disagrees with w1 -> stock");
+    CHECK(hns_role_action(0, 0, 0, 1, 0) == HNS_RA_FORWARD, "an unreadable nc -> stock");
+    CHECK(hns_role_action(0, 0, 1, 1, 1) == HNS_RA_BOT_AND_FORWARD, "K3.6 id collision: the bot and the human both get the role");
+    // the slot
+    uint32_t sl[HNS_ROLE_SLOT_WORDS];
+    uint64_t fn = 0x00007f1234567890ULL, back = 0x6e2d400000ULL + HNS_ROLE_RVA + 4;
+    hns_encode_role_slot(sl, fn, HNS_ROLE_W0, back);
+    CHECK(sl[0] == 0x910003E4u, "slot +00 is not mov x4,sp");
+    CHECK(sl[1] == 0x58000070u && 4 + ((sl[1] >> 5) & 0x7FFFF) * 4 == 0x10, "slot +04 ldr x16 does not load +0x10");
+    CHECK(sl[2] == 0xD61F0200u && sl[3] == 0xD503201Fu, "slot br x16 ; nop");
+    CHECK(((uint64_t)sl[5] << 32 | sl[4]) == fn, "slot fn literal");
+    CHECK(HNS_ROLE_ORIG_WORD == 6 && sl[6] == HNS_ROLE_W0, "displaced word at the original's entry");
+    CHECK(sl[7] == 0x58000070u && 0x1C + ((sl[7] >> 5) & 0x7FFFF) * 4 == 0x28 && sl[8] == 0xD61F0200u, "trampoline ldr/br site+4");
+    CHECK(((uint64_t)sl[11] << 32 | sl[10]) == back, "slot back literal");
+    CHECK((HNS_ROLE_SLOT_WORDS * 4) % 16 == 0 && (4 * 4) % 8 == 0 && (10 * 4) % 8 == 0, "slot alignment (literals 8-aligned)");
+    // getters, hitbox: decoded words of encrypted sites
+    for (int i = 0; i < HNS_GETTERS; i++)
+        CHECK(HNS_GETTER_SITES[i].expect == 0xF81E0FFEu && HNS_GETTER_SITES[i].rva >= 0x2CC6000ULL && HNS_GETTER_SITES[i].rva < 0x36C6000ULL,
+              "getter %s", HNS_GETTER_SITES[i].name);
+    CHECK(HNS_GETTER_SITES[0].rva == 0x32AABECULL && HNS_GETTER_SITES[3].rva == 0x32AAE80ULL, "getter rvas");
+    CHECK(HNS_HBX_RVA == 0x320D840ULL && HNS_HBX_W0 == 0xD106C3FFu && HNS_HBX_NC == 0x40, "HitBox_Player::TakeDamage");
+    printf("ok   W1 role: 4 draw callers, mov x4,sp slot, bot/human/collision decisions; getter and hitbox sites\n");
+}
+
+static uintptr_t NC(int i) { return 0x7000000000ULL + (uintptr_t)i * 0x100; }
+
+// Staged transitions across frames (design C.2): hide = team 5 -> block id (>= 1 frame earlier) -> state 1;
+// unhide / death = state 0 at once -> next frame team 4.
+static void w1_stages(void) {
+    hns_tab_t t; memset(&t, 0, sizeof t);
+    int h = hns_tab_role(&t, NC(1), 11, 1001, HNS_TEAM_HIDER, 77, 100);
+    int s = hns_tab_role(&t, NC(2), 12, 1002, HNS_TEAM_SEEKER, 77, 100);
+    CHECK(h >= 0 && s >= 0 && t.n == 2 && hns_tab_find(&t, NC(1)) == h && hns_tab_find(&t, NC(3)) < 0 && hns_tab_find(&t, 0) < 0, "table");
+    hns_bot_t *b = &t.b[h], *k = &t.b[s];
+    CHECK(hns_team(b) == 5 && hns_team(k) == 4 && k->block == 0, "teams at the role (team first)");
+    CHECK(hns_get_block(b, 100) == 0 && hns_get_block(b, 101) == 77, "block id visible one frame after the team");
+    CHECK(!hns_can_hide(b, 101) && hns_can_hide(b, 102), "hide only once the id was visible for a frame");
+    int32_t cell[3] = { 10, 4, 20 };
+    hns_did_hide(b, cell, 102);
+    CHECK(hns_get_state(b, 102) == 0 && hns_get_state(b, 103) == 1 && b->placed, "state 1 the frame after the voxel");
+    CHECK(hns_get_state(k, 200) == 0 && hns_get_block(k, 200) == 0, "a seeker has no disguise");
+    // death: state 0 at once, team 4 next frame, the cell must be removed, block id gone
+    CHECK(hns_unhide(b, HNS_UNHIDE_DEATH, 150, 60.f) == 1, "death: the cell must be removed");
+    CHECK(hns_get_state(b, 150) == 0 && hns_get_block(b, 150) == 0 && hns_team(b) == 4 && b->dead, "death: state 0, no disguise");
+    CHECK(!hns_team4_due(b, 150) && hns_team4_due(b, 151) && !hns_team4_due(b, 152), "team 4 exactly once, the next frame");
+    CHECK(hns_unhide(b, HNS_UNHIDE_DEATH, 160, 61.f) == 0 && b->team4_frame == 0, "a second death does nothing");
+    CHECK(!hns_can_hide(b, 200), "a dead hider never hides again");
+    // a re-role of the same nc (never in one draw, but the table is keyed by nc) resets the staging
+    int h2 = hns_tab_role(&t, NC(1), 11, 1001, HNS_TEAM_HIDER, 5, 300);
+    CHECK(h2 == h && t.n == 2 && !b->dead && hns_get_block(b, 300) == 0 && hns_get_block(b, 301) == 5, "re-role");
+    // a full table
+    hns_tab_t f; memset(&f, 0, sizeof f);
+    for (int i = 0; i < HNS_MAX_BOTS; i++) CHECK(hns_tab_role(&f, NC(10 + i), 1, i, 4, 0, 1) == i, "slot %d", i);
+    CHECK(hns_tab_role(&f, NC(99), 1, 99, 4, 0, 1) == -1, "a full table refuses");
+    printf("ok   W1 stages: team -> id (+1 frame) -> state 1 (+1 frame); death: state 0 now, team 4 next frame, once\n");
+}
+
+// The cleanup list holds every placed cell exactly once, also after a flush-out and a re-hide.
+static void w1_cleanup(void) {
+    hns_tab_t t; memset(&t, 0, sizeof t);
+    for (int i = 0; i < 4; i++) hns_tab_role(&t, NC(i), 1, 100 + i, HNS_TEAM_HIDER, 3, 10);
+    int32_t c0[3] = { 1, 2, 3 }, c1[3] = { 4, 5, 6 }, c2[3] = { 7, 8, 9 }, c1b[3] = { 4, 5, 7 };
+    hns_did_hide(&t.b[0], c0, 20); hns_did_hide(&t.b[1], c1, 20); hns_did_hide(&t.b[2], c2, 20);
+    CHECK(hns_unhide(&t.b[1], HNS_UNHIDE_FLUSH, 30, 40.f) == 1 && t.b[1].flushed && t.b[1].unhide_t == 40.f, "flush-out");
+    CHECK(!t.b[1].dead && hns_team(&t.b[1]) == 5 && hns_can_hide(&t.b[1], 31), "a flushed hider stays a hider and may re-hide");
+    hns_did_hide(&t.b[1], c1b, 40);
+    CHECK(!t.b[1].flushed, "re-hidden");
+    hns_unhide(&t.b[2], HNS_UNHIDE_DEATH, 41, 50.f);     // its cell was removed at the death
+    CHECK(hns_placed_count(&t) == 2, "%d placed", hns_placed_count(&t));
+    int32_t cells[8][3];
+    int n = hns_cleanup_list(&t, cells, 8, 50, 60.f);
+    CHECK(n == 2 && !memcmp(cells[0], c0, sizeof c0) && !memcmp(cells[1], c1b, sizeof c1b), "cleanup list: n=%d", n);
+    CHECK(hns_placed_count(&t) == 0 && hns_get_state(&t.b[0], 51) == 0 && hns_cleanup_list(&t, cells, 8, 52, 61.f) == 0,
+          "cleanup twice removes nothing twice");
+    printf("ok   W1 cleanup: every placed cell exactly once (after a flush-out, a re-hide and a death)\n");
+}
+
+// Mode != 7, or a character the draw never handed to H_ROLE: every getter answers stock (no entry).
+static void w1_stock(void) {
+    hns_tab_t t; memset(&t, 0, sizeof t);
+    CHECK(hns_tab_find(&t, NC(1)) < 0, "an empty table (every non-HnS match) has no entry: all getters stock");
+    hns_tab_role(&t, NC(1), 1, 5, HNS_TEAM_HIDER, 9, 1);
+    CHECK(hns_tab_find(&t, NC(2)) < 0, "another character: stock");
+    CHECK(!hns_exec_skip(0) && hns_exec_skip(&t.b[0]), "AttackState skipped for a hider, stock without an entry");
+    hns_tab_role(&t, NC(2), 1, 6, HNS_TEAM_SEEKER, 0, 1);
+    CHECK(!hns_exec_skip(&t.b[1]), "a seeker that is not frozen runs AttackState");
+    t.b[1].frozen = 1;
+    CHECK(hns_exec_skip(&t.b[1]), "a frozen seeker does not");
+    CHECK(hns_w1_wanted(0, 1, 1, 1) && !hns_w1_wanted(1, 1, 1, 1) && !hns_w1_wanted(0, 0, 1, 1) && !hns_w1_wanted(0, 1, 0, 1) &&
+          !hns_w1_wanted(0, 1, 1, 0), "W1 needs core, b2, b3 and no cnr_no_hns");
+    printf("ok   W1 stock: no entry -> stock getters and AttackState; the W1 switch\n");
+}
+
+// Hide time ("u", the score's hide bonus and the result panel): runs in the seek phase, frozen at the death.
+static void w1_hidetime(void) {
+    hns_tab_t t; memset(&t, 0, sizeof t);
+    hns_bot_t *b = &t.b[hns_tab_role(&t, NC(1), 1, 5, HNS_TEAM_HIDER, 9, 1)];
+    CHECK(hns_get_hidetime(b, 100.f) == 0, "before the seek phase");
+    hns_hidetime_start(b, 100.f); hns_hidetime_start(b, 101.f);
+    CHECK(hns_get_hidetime(b, 130.5f) == 30, "30 s into the seek phase");
+    hns_unhide(b, HNS_UNHIDE_DEATH, 5, 145.f);
+    CHECK(hns_get_hidetime(b, 200.f) == 45, "frozen at the death: %d", hns_get_hidetime(b, 200.f));
+    hns_bot_t *k = &t.b[hns_tab_role(&t, NC(2), 1, 6, HNS_TEAM_SEEKER, 0, 1)];
+    hns_hidetime_start(k, 100.f);
+    CHECK(hns_get_hidetime(k, 200.f) == 0, "a seeker has no hide time");
+    printf("ok   W1 hide time: seek phase only, frozen at the death\n");
+}
+
+// Hiding cells (HideNSeekCheckCanHide: Math.Round ties to even of pos - offset), the tries, the byte range; timing.
+static void w1_hiding(void) {
+    CHECK(hns_round_even(2.5) == 2 && hns_round_even(3.5) == 4 && hns_round_even(-2.5) == -2 && hns_round_even(-0.5) == 0 &&
+          hns_round_even(2.4999) == 2 && hns_round_even(2.5001) == 3 && hns_round_even(-1.6) == -2, "Math.Round ties to even");
+    float pos[3] = { 130.5f, 12.2f, 64.49f }, off[3] = { 64.f, 0.f, 0.f };
+    int32_t c[3]; hns_cell(pos, off, c);
+    CHECK(c[0] == 66 && c[1] == 12 && c[2] == 64, "cell %d,%d,%d", c[0], c[1], c[2]);
+    int32_t o[3], seen[HNS_HIDE_TRIES][3];
+    for (int k = 0; k < HNS_HIDE_TRIES; k++) {
+        hns_hide_try_cell(c, k, o);
+        memcpy(seen[k], o, sizeof o);
+        int dist = abs(o[0] - c[0]) + abs(o[1] - c[1]) + abs(o[2] - c[2]);
+        CHECK(k == 0 ? dist == 0 : dist == 1, "try %d is not the cell or a neighbour", k);
+        for (int j = 0; j < k; j++) CHECK(memcmp(seen[j], o, sizeof o), "try %d repeats try %d", k, j);
+    }
+    int32_t lo[3] = { -1, 0, 0 }, hi[3] = { 0, 256, 0 }, okc[3] = { 0, 255, 17 };
+    CHECK(!hns_cell_fits_bytes(lo) && !hns_cell_fits_bytes(hi) && hns_cell_fits_bytes(okc), "byte[3] range");
+    CHECK(!hns_hide_due(2, 109.9f, 100.f, 0.f) && hns_hide_due(2, 110.f, 100.f, 0.f) && !hns_hide_due(3, 120.f, 100.f, 0.f) &&
+          !hns_hide_due(2, 120.f, 0.f, 0.f) && !hns_hide_due(2, 120.f, 100.f, 121.f), "hide 10 s into the hide phase, retries");
+    CHECK(!hns_rehide_due(3, 107.f, 100.f, 10.f, 0.f) && hns_rehide_due(3, 108.f, 100.f, 6.f, 0.f) &&
+          !hns_rehide_due(3, 120.f, 100.f, 5.9f, 0.f) && !hns_rehide_due(2, 120.f, 100.f, 10.f, 0.f), "re-hide rule");
+    printf("ok   W1 hiding: ties-to-even cell, 6 distinct tries, byte range, hide at 35 s left, re-hide rule\n");
+}
+
+// Seekers: the far point, the view cone, the detection chance.
+static void w1_seekers(void) {
+    const float pts[4][3] = { { 0, 0, 0 }, { 10, 0, 0 }, { 30, 0, 30 }, { 5, 9, 5 } }, avoid[2][3] = { { 1, 0, 1 }, { 9, 0, 0 } };
+    CHECK(hns_pick_far(pts, 4, avoid, 2) == 2, "far point %d", hns_pick_far(pts, 4, avoid, 2));
+    CHECK(hns_pick_far(pts, 0, avoid, 2) == -1 && hns_pick_far(pts, 4, avoid, 0) == 0, "far point edge cases");
+    CHECK(hns_in_cone(0, 1, 0, 10, 70) && hns_in_cone(0, 1, 6, 10, 70) && !hns_in_cone(0, 1, 10, 10, 70) && !hns_in_cone(0, 1, 0, -10, 70),
+          "70 deg cone (35 each side)");
+    CHECK(hns_in_cone(0, 1, 0.1f, -0.1f, 70) && !hns_in_cone(0, 0, 0, 10, 70) && hns_in_cone(1, 0, -1, 0.5f, 360), "cone edge cases");
+    float c0 = hns_detect_chance(0.f), c25 = hns_detect_chance(2.5f), c5 = hns_detect_chance(5.f);
+    CHECK(c0 > 0.499f && c0 < 0.501f && c25 > 0.324f && c25 < 0.326f && c5 == 0.f && hns_detect_chance(-1.f) == 0.f &&
+          hns_detect_chance(NAN) == 0.f, "detection chance %.3f %.3f %.3f", c0, c25, c5);
+    CHECK(HNS_DETECT_LC == 4 && HNS_DETECT_EVERY == 0.5f && HNS_SEE_M == 25.f, "budget and ranges");
+    printf("ok   W1 seekers: far point from the hiders, view cone, detection 0.50 / 0.325 / 0 at 0 / 2.5 / 5 m, 4 Linecasts per frame\n");
+}
+
 int main(void) {
     w0_switch();
     label_word();
@@ -140,6 +307,13 @@ int main(void) {
     end_reading();
     rpcs();
     chars_line();
+    w1_role();
+    w1_stages();
+    w1_cleanup();
+    w1_stock();
+    w1_hidetime();
+    w1_hiding();
+    w1_seekers();
     if (g_bad) { printf("hns self-test FAILED\n"); return 1; }
     printf("hns self-test passed\n");
     return 0;

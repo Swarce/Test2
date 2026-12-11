@@ -17,7 +17,6 @@ static uintptr_t ms_h_createroom(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_
 static uintptr_t gs_h_state(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 5; }
 static uintptr_t gs_h_pause(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 6; }
 static uintptr_t hns_h_phase(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 7; }
-static uintptr_t hns_h_role(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 8; }
 static uintptr_t br_h_fill(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 9; }
 static uintptr_t br_h_join(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e) { return a + b + c + d + e + 10; }
 
@@ -50,7 +49,14 @@ static void table_tags(void) {
             CHECK(DIAG_WORD_PATCHES[k].rva != t->rva, "%s shares its rva with a logger word", t->name);
         for (int k = 0; k < MS_N_ROOM_WORD_PATCHES; k++)
             CHECK(MS_ROOM_WORD_PATCHES[k].rva != t->rva, "%s shares its rva with a room-list word", t->name);
+        for (int k = 0; k < N_CNR_TRACE_FORBIDDEN; k++)
+            CHECK(CNR_TRACE_FORBIDDEN_RVAS[k] != t->rva, "%s hooks a first word a Tier 3 group owns (hns W1)", t->name);
     }
+    // the forbidden list is exactly W1's hook sites (hns_pure.h)
+    CHECK(N_CNR_TRACE_FORBIDDEN == 2 + HNS_GETTERS && CNR_TRACE_FORBIDDEN_RVAS[0] == HNS_ROLE_RVA &&
+          CNR_TRACE_FORBIDDEN_RVAS[1] == HNS_HBX_RVA, "forbidden rvas are not H_ROLE / H_HBX first");
+    for (int k = 0; k < HNS_GETTERS; k++)
+        CHECK(CNR_TRACE_FORBIDDEN_RVAS[2 + k] == HNS_GETTER_SITES[k].rva, "forbidden rva %d is not getter %s", 2 + k, HNS_GETTER_SITES[k].name);
     CHECK(nf == CNR_TRACE_FUNC_EXPECTED, "%d functional entries, the build expects %d", nf, CNR_TRACE_FUNC_EXPECTED);
     CHECK(nd == CNR_TRACE_DIAG_EXPECTED, "%d diagnostic entries, the build expects %d", nd, CNR_TRACE_DIAG_EXPECTED);
     CHECK(nf + nd == N_TRACE_TARGETS, "%d tagged of %d", nf + nd, N_TRACE_TARGETS);
@@ -64,11 +70,10 @@ static void table_tags(void) {
           TRACE_TARGETS[jr].flags == (TF_FUNC | TF_ROOM) && TRACE_TARGETS[jr].handler == br_h_join, "JoinRoomAndStart row");
     // hide-and-seek W0 (checked with dg6 + chk/w.py: decoded first words, both position-independent frame pushes)
     int p = find("HideNSeekMode::set_CurPhase"), r = find("NetworkLogic::SendHideNSeekModeAllocRoleRPC");
+    CHECK(r < 0, "W0's role trace row is still in the table (W1's H_ROLE owns that first word)");
     CHECK(p >= 0 && TRACE_TARGETS[p].rva == 0x33528CCULL && TRACE_TARGETS[p].expect == 0xA9BE57FEu &&
           TRACE_TARGETS[p].flags == (TF_FUNC | TF_HNS | TF_NOHITLOG) && TRACE_TARGETS[p].handler == hns_h_phase,
           "set_CurPhase row");
-    CHECK(r >= 0 && TRACE_TARGETS[r].rva == 0x331FB3CULL && TRACE_TARGETS[r].expect == 0xD10103FFu &&
-          TRACE_TARGETS[r].flags == (TF_FUNC | TF_HNS) && TRACE_TARGETS[r].handler == hns_h_role, "SendHideNSeekModeAllocRoleRPC row");
     // NetworkLogic::Start must stay functional: its TF_ARMER path calls mapsel_battle_start() (clears the bot-less flag)
     int s = find("NetworkLogic::Start");
     CHECK(s >= 0 && (TRACE_TARGETS[s].flags & (TF_FUNC | TF_ARMER)) == (TF_FUNC | TF_ARMER), "NetworkLogic::Start is not a functional armer");

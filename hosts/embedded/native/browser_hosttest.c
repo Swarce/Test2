@@ -251,10 +251,15 @@ int main(int argc, char **argv) {
           "Team@3: aimap {%d,%d} src %d", g32(aimap + 0x20), g32(aimap + 0x24), g_ms_last_src);
     CHECK(g32(lmc_inst + 0x10) == 2 && lmc_inst[BR_LMC_QUICK] == 1 && lmc_statics[0] == 1, "tag / quick start / IsMatch");
 
-    printf("join a KEEP-mode row (hide and seek): the room mode is written although ms_writes_tag(7) is false\n");
+    printf("join a KEEP-mode row (Peace): the room mode is written although ms_writes_tag(4) is false\n");
     world(); fill();
-    select_row(ms_rows_find(g_br_rows, g_br_n, 7, 33));
-    CHECK(join() == (uintptr_t)cnr_ret_stub && g32(lmc_inst + 0x10) == 7 && g32(aimap + 0x20) == 33 && g_ms_last_src == MS_SRC_KEEP,
+    select_row(ms_rows_find(g_br_rows, g_br_n, 4, 33));
+    CHECK(join() == (uintptr_t)cnr_ret_stub && g32(lmc_inst + 0x10) == 4 && g32(aimap + 0x20) == 33 && g_ms_last_src == MS_SRC_KEEP,
+          "Peace row: tag %d aimap %d src %d", g32(lmc_inst + 0x10), g32(aimap + 0x20), g_ms_last_src);
+    printf("join the hide-and-seek row: its real map 32 (W3 pool), mode 7\n");
+    world(); fill();
+    select_row(ms_rows_find(g_br_rows, g_br_n, 7, 32));
+    CHECK(join() == (uintptr_t)cnr_ret_stub && g32(lmc_inst + 0x10) == 7 && g32(aimap + 0x20) == 32 && g_ms_last_src == MS_SRC_PENDING,
           "HnS row: tag %d aimap %d src %d", g32(lmc_inst + 0x10), g32(aimap + 0x20), g_ms_last_src);
     world(); fill();
     select_row(ms_rows_find(g_br_rows, g_br_n, 3, 33));

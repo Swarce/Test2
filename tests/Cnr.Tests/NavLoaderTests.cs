@@ -130,7 +130,7 @@ public class NavLoaderTests
     public void Loader_pool_table_is_the_designed_v1_policy()
     {
         var modes = LoaderPools.Modes().ToDictionary(m => m.Id);
-        Assert.Equal([1, 2, 3, 5, 14, 20], modes.Keys.Order());
+        Assert.Equal([1, 2, 3, 5, 7, 14, 20], modes.Keys.Order());
         Assert.All(modes.Values, m => Assert.True(m.Pool));
         Assert.Equal([1, 3, 5, 28, 33, 55], modes[2].Maps);
         Assert.Equal([33], modes[5].Maps);
@@ -139,6 +139,8 @@ public class NavLoaderTests
         Assert.Equal([1, 15, 59], modes[20].Maps);
         Assert.Empty(modes[1].Maps);
         Assert.True(modes[1].WarnNoObjective);
+        Assert.Equal([32], modes[7].Maps);   // hide and seek W3: the real HnS map 32 (user decision 2026-12-10)
+        Assert.Equal([32], LoaderPools.Define("MS_POOL_HNS"));
         Assert.All(modes.Values.SelectMany(m => m.Maps), id => Assert.InRange(id, 1, NavInputs.SystemMapMaxIndex));
         Assert.Equal([1, 3, 5, 28, 33, 55, 59], LoaderPools.Define("MS_POOL_SESSION_SAFE"));
     }

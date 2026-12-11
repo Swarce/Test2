@@ -30,6 +30,11 @@ static int32_t fake_getteam(void *nc, const void *mi) { (void)mi; calls++; retur
 static void *fake_getplayer(const void *mi) { (void)mi; calls++; return player; }
 static uintptr_t fake_fn(uint64_t rva);
 #define HNS_FN_ADDR(rva) fake_fn(rva)
+// W1's controller and reset live in hns_bots.c (device only): the host counts the calls hns.c makes to them.
+#define HNS_W1_EXTERNAL
+static int ctl_ticks, ctl_last_phase = -1, w1_resets;
+static void hns_ctl_tick(int phase) { ctl_ticks++; ctl_last_phase = phase; }
+static void hns_w1_reset(void) { w1_resets++; }
 #include "hns_pure.h"
 #include "hns.c"
 static uintptr_t fake_fn(uint64_t rva) {
@@ -77,7 +82,8 @@ static void set_phase(int p) {
     hns_h_phase((uintptr_t)(uint32_t)p, 0, 0, 0, 0);
     i32(statics, p);
 }
-static void role(void *target, int hider) { hns_h_role((uintptr_t)target, (uintptr_t)hider, 0, 0, 0); }
+// What W1's H_ROLE does first for every draw call (the role line and counters); the bot's team itself is W1's job.
+static void role(void *target, int hider) { hns_note_role((uintptr_t)target, hider, hns_local_id()); }
 
 int main(void) {
     void *img = mmap(0, 0x7400000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -88,11 +94,15 @@ int main(void) {
     world(1);
     for (int i = 0; i < 11; i++) add_char(1, 1001 + i, 1);
     add_char(0, 1, 1);
+    int r0 = w1_resets;
     hns_battle_start();
+    CHECK(w1_resets == r0 + 1, "the battle start does not reset W1's table");
     int e0 = g_hns_edges;
     calls = 0;
+    int t0 = ctl_ticks;
     for (int f = 0; f < 5; f++) set_phase(0);   // Update at phase 0: the static already holds 0 -> nothing
     CHECK(g_hns_edges == e0 && calls == 0, "phase 0 repeated: %d edges, %d managed calls", g_hns_edges - e0, calls);
+    CHECK(ctl_ticks == t0 + 5 && ctl_last_phase == 0, "W1's controller is not ticked on every set_CurPhase (%d)", ctl_ticks - t0);
     for (int f = 0; f < 3; f++) set_phase(1);
     CHECK(g_hns_edges == e0 + 1 && g_hns_last.n == 12 && g_hns_last.bots == 11 && g_hns_last.human_present &&
           g_hns_last.human_team == 1, "0->1: edges %d n %d", g_hns_edges - e0, g_hns_last.n);
@@ -163,6 +173,6 @@ int main(void) {
     CHECK(g_hns_last.n == 1 && g_hns_last.hide == 1, "class not initialised");
 
     if (g_bad) { printf("hns host test FAILED\n"); return 1; }
-    printf("hns host test passed (phase edges, no-change fast path, draw counters, battle reset, id collision, undecoded calls)\n");
+    printf("hns host test passed (phase edges, no-change fast path, W1 tick and reset, draw counters, battle reset, id collision, undecoded calls)\n");
     return 0;
 }

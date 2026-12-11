@@ -284,7 +284,8 @@ static uintptr_t ms_h_join(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a
     LOGI("mapsel: mode=%d pool=%s pick=%d src=%s tag_was=%d cand=%d aimap_was={%d,%d} session=%d pending=%d force=%d%s%s%s",
          mode, md ? ps : "-", o.map, MS_SRC_NAME[o.src], tag_was, o.candidates, was0, was1, in.session_map, pending, in.force,
          in.session_lock ? "" : " lock=off", o.warn_noobj ? " warn=no-objective-ai" : "",
-         o.botless ? " botless=session-map-unsafe-for-mode" : "");
+         !o.botless ? "" : ms_has(MS_POOL_HNS, in.session_map) ? " botless=hns-session (an HnS map is the session map: restart the game "
+         "for a match with bots)" : " botless=session-map-unsafe-for-mode");
     return 0;
 }
 

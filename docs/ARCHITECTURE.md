@@ -65,7 +65,8 @@ bridge, until the official servers close (nothing is sent after 1 February 2027)
 - Marker files in `files/` (create an empty file, restart the app) switch loader features off: `cnr_no_mapsel` (map
   selection), `cnr_no_t3` (all player-like bot hooks), `cnr_no_b2` / `cnr_no_b3` / `cnr_no_b5` (single bot groups),
   `cnr_no_live_workshop` (the live workshop; also read from the app's external files folder), `cnr_no_hns`
-  (hide-and-seek W0: countdown wait label, spawn fallbacks 4/5/6, the `hns:` log hooks; read once at start), `cnr_no_rooms`
+  (hide and seek W0 and W1: countdown wait label, spawn fallbacks 4/5/6, the `hns:` log hook, the bot roles / disguise
+  group `hns`; read once at start, W1 also at run time), `cnr_no_rooms`
   (the room list: local bot rooms, Create/Join, the create-room redirects; read once at start). The loader also keeps
   `cnr_recent_rooms` there (the room list's recent rooms, written by the loader). Two markers switch
   loader features ON: `cnr_diag` (full diagnostics: the diagnostic entry traces, per-hit trace lines and the Unity

@@ -2,8 +2,8 @@
 // boot.c after mapsel.c; compiled unchanged by the host test hns_hosttest.c against fake il2cpp objects. The rules are in
 // hns_pure.h (host-tested by hns_selftest.c); the label word and the spawn fallbacks are installed by boot.c's gate thread.
 //
-// Two handlers on TF_FUNC | TF_HNS entry-trace stubs (trace_targets.h). Both are log-only: they return 0, so the hooked
-// method always runs unchanged. Not behind cnr_diag (functional lines, a few per match); off with files/cnr_no_hns.
+// One handler on a TF_FUNC | TF_HNS entry-trace stub (trace_targets.h). It returns 0, so the hooked method always runs
+// unchanged. Not behind cnr_diag (functional lines, a few per match); off with files/cnr_no_hns.
 //   hns_h_phase  HideNSeekMode::set_CurPhase(HideNSeekGamePhase) 0x33528CC (static, w0 = new phase). Update calls it every
 //                frame with the current phase: the no-change path is one atomic exchange. On a real change (the static
 //                _curPhase differs) it reads the character list with three managed calls on the game's main thread
@@ -13,8 +13,11 @@
 //                  hns: chars pid:team<a|H> ...            (edges into 2 and 4: every bot's playerId vs the local id)
 //                  hns: draw: ...                          (edge into 2: role RPCs, the human's team, the missing-human case)
 //                  hns: round end: ...                     (edge into 4: our reading of the counts, time in the seek phase)
-//   hns_h_role   NetworkLogic::SendHideNSeekModeAllocRoleRPC(PhotonPlayer target, bool roleIsHider) 0x331FB3C (static):
+//   hns_note_role the role line of each draw call, called by W1's H_ROLE (hns_bots.c) on
+//                NetworkLogic::SendHideNSeekModeAllocRoleRPC(PhotonPlayer target, bool roleIsHider) 0x331FB3C (static):
 //                  hns: role rpc #k -> none|player id=.. as seeker|hider    (at most HNS_ROLE_LINES per match)
+//                (W0 had an entry trace on that first word; W1's H_ROLE replaced it: K3.1, it needs lr and sp.)
+// hns_h_phase also drives W1's per-frame controller (hns_ctl_tick in hns_bots.c) before its own no-change check.
 // Managed exceptions (S2 review BIN-1): GetAllCharacters is called only once the static dictionary reads non-null (its
 // only throw path); get_player has none; GetTeam is a plain byte read for a bot (NetworkCharacter::get_team, +0xC8) and
 // can throw only on the human's path (PhotonNetwork.player or its PlayerLogic null, which Check at the same frame would
@@ -56,6 +59,14 @@ static int64_t g_hns_seek_ms;            // when phase 3 started (0 = not this m
 static int g_hns_edges;                  // real phase changes logged since the loader started (host test reads it)
 static hns_sum_t g_hns_last;             // the summary of the last edge (host test reads it)
 static hns_rpc_t g_hns_rpc;              // role RPCs of this match
+
+// W1 (hns_bots.c, #included by ai_hooks.c later in boot.c; the host test defines its own): the per-frame controller, driven
+// from set_CurPhase (Update calls it every frame with the current phase, on the master client = the local game), and the
+// table reset at the battle start.
+#ifndef HNS_W1_EXTERNAL
+static void hns_ctl_tick(int phase);
+static void hns_w1_reset(void);
+#endif
 
 static int64_t hns_now_ms(void) {
     struct timespec ts;
@@ -119,6 +130,7 @@ static int hns_gather(hns_char_t *out, int cap, int *filled) {
 static uintptr_t hns_h_phase(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
     (void)a1; (void)a2; (void)a3; (void)a4;
     int np = (int)(uint32_t)a0;
+    hns_ctl_tick(np);                                // W1: bot roles, hiding, death rule, cleanup (cheap when idle)
     int prev = __atomic_exchange_n(&g_hns_seen, np, __ATOMIC_RELAXED);
     if (prev == np) return 0;                        // every frame: the same phase again
     int cur = hns_read_phase();
@@ -161,16 +173,15 @@ static uintptr_t hns_h_phase(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t
     return 0;
 }
 
-static uintptr_t hns_h_role(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
-    (void)a2; (void)a3; (void)a4;
-    int32_t id = -1, local = hns_local_id();
-    if (a0 && safe_read(a0 + HNS_PP_ID, &id, 4)) id = -1;
-    int hider = (a1 & 1) != 0;
-    hns_rpc_add(&g_hns_rpc, a0 != 0, id, local, hider);
+// The role line of one draw call (W1: called by H_ROLE in hns_bots.c, which replaced W0's entry trace on the same first
+// word; checker K3.1). Logs and counts what the stock RPC would deliver: target none (a bot) or a player.
+static void hns_note_role(uintptr_t target, int hider, int32_t local) {
+    int32_t id = -1;
+    if (target && safe_read(target + HNS_PP_ID, &id, 4)) id = -1;
+    hns_rpc_add(&g_hns_rpc, target != 0, id, local, hider);
     if (g_hns_rpc.n <= HNS_ROLE_LINES)
-        LOGI("hns: role rpc #%d -> %s id=%d as %s%s", g_hns_rpc.n, a0 ? "player" : "none", (int)id, hider ? "hider" : "seeker",
-             a0 && local >= 0 && id == local ? " (the local player)" : "");
-    return 0;
+        LOGI("hns: role rpc #%d -> %s id=%d as %s%s", g_hns_rpc.n, target ? "player" : "none", (int)id, hider ? "hider" : "seeker",
+             target && local >= 0 && id == local ? " (the local player)" : "");
 }
 
 // A new battle (NetworkLogic::Start): phase and role bookkeeping belong to the previous one.
@@ -178,4 +189,5 @@ static void hns_battle_start(void) {
     __atomic_store_n(&g_hns_seen, -1, __ATOMIC_RELAXED);
     g_hns_edge_ms = 0; g_hns_seek_ms = 0;
     memset(&g_hns_rpc, 0, sizeof g_hns_rpc);
+    hns_w1_reset();
 }

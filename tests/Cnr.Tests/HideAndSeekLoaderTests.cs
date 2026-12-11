@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 
 namespace Cnr.Tests;
 
-/// <summary>Hide and seek W0 in the loader (docs/design/hide-and-seek.md): the tables of
+/// <summary>Hide and seek W0 and W1 in the loader (docs/design/hide-and-seek.md): the tables of
 /// hosts/embedded/native/hns_pure.h and the two TF_HNS rows of trace_targets.h, read as text so the C side and these
 /// checks cannot drift; plus one real-game test that checks the clear-at-rest words against the player's own
 /// libil2cpp.so (CNR_XAPK; reads four words in memory, writes nothing, skips without it).</summary>
@@ -67,10 +67,10 @@ public sealed partial class HideAndSeekLoaderTests
         var phase = Row(table, "HideNSeekMode::set_CurPhase");
         Assert.Equal((0x33528CCUL, 0xA9BE57FEu, "hns_h_phase"), (phase.Rva, phase.Expect, phase.Handler));
         Assert.Equal(["TF_FUNC", "TF_HNS", "TF_NOHITLOG"], phase.Flags);   // per-frame site: no per-hit trace lines
-        var role = Row(table, "NetworkLogic::SendHideNSeekModeAllocRoleRPC");
-        Assert.Equal((0x331FB3CUL, 0xD10103FFu, "hns_h_role"), (role.Rva, role.Expect, role.Handler));
-        Assert.Equal(["TF_FUNC", "TF_HNS"], role.Flags);
-        Assert.Matches(new Regex(@"#define\s+CNR_TRACE_HNS_EXPECTED\s+2\b"), t);
+        // W1 replaced W0's role trace row with the Tier 3 hook H_ROLE on the same first word: no trace row may remain
+        Assert.DoesNotContain("0x331FB3CULL, 0xD10103FFu", table, StringComparison.Ordinal);
+        Assert.DoesNotContain("hns_h_role", t, StringComparison.Ordinal);
+        Assert.Matches(new Regex(@"#define\s+CNR_TRACE_HNS_EXPECTED\s+1\b"), t);
         Assert.Matches(new Regex(@"#define\s+CNR_MARKER_NO_HNS\s+""cnr_no_hns"""), t);
         // never behind cnr_diag: no TF_DIAG row carries TF_HNS
         Assert.DoesNotMatch(new Regex(@"TF_DIAG[^}\n]*TF_HNS|TF_HNS[^}\n]*TF_DIAG"), table);
@@ -104,6 +104,70 @@ public sealed partial class HideAndSeekLoaderTests
         // the encrypted sites must NOT read their decoded words on disk (else the range note above is wrong)
         foreach (var (_, srva, sexpect) in SpawnRows()) Assert.NotEqual(sexpect, Word(lib, srva));
     }
+
+    // ---- W1: the Tier 3 group "hns" (ai_hooks.c + hns_bots.c) ---------------------------------------------------------
+
+    private static List<(string Name, ulong Rva, uint Expect, string Fn, int Shape)> HnsHooks()
+    {
+        var a = Native("ai_hooks.c");
+        var block = a[a.IndexOf("static t3_hook_t g_t3_hooks_hns[] = {", StringComparison.Ordinal)..];
+        block = block[..block.IndexOf("};", StringComparison.Ordinal)];
+        var p = Native("hns_pure.h");
+        ulong Val(string tok)
+        {
+            if (tok.StartsWith("0x", StringComparison.Ordinal)) return Hex64(tok.TrimEnd('u', 'U', 'L'));
+            var m = new Regex(@"#define\s+" + Regex.Escape(tok) + @"\s+(0x[0-9A-F]+)").Match(p);
+            Assert.True(m.Success, $"{tok} not defined in hns_pure.h");
+            return Hex64(m.Groups[1].Value);
+        }
+        return HookRx().Matches(block).Select(m => (m.Groups[1].Value, Val(m.Groups[2].Value.Replace("(uint32_t)", "", StringComparison.Ordinal).Trim()),
+            (uint)Val(m.Groups[3].Value), m.Groups[4].Value, int.Parse(m.Groups[5].Value, CultureInfo.InvariantCulture))).ToList();
+    }
+
+    [Fact]
+    public void The_w1_group_hooks_the_role_rpc_the_four_getters_and_the_disguise_hitbox()
+    {
+        var hooks = HnsHooks();
+        Assert.Equal(
+        [
+            ("NetworkLogic::SendHideNSeekModeAllocRoleRPC", 0x331FB3CUL, 0xD10103FFu, "h_role", 1),   // mov x4,sp slot (K3.1)
+            ("NetworkCharacter::GetHideNSeekState", 0x32AABECUL, 0xF81E0FFEu, "h_gst", 0),
+            ("NetworkCharacter::GetHideNSeekBlockPosition", 0x32AACC0UL, 0xF81E0FFEu, "h_gpos", 0),
+            ("NetworkCharacter::GetHideNSeekBlockID", 0x32AADACUL, 0xF81E0FFEu, "h_gid", 0),
+            ("NetworkCharacter::GetHideNSeekHideTime", 0x32AAE80UL, 0xF81E0FFEu, "h_ght", 0),
+            ("HitBox_Player::TakeDamage", 0x320D840UL, 0xD106C3FFu, "h_hbx", 0),
+        ], hooks);
+        Assert.All(hooks, h => Assert.InRange(h.Rva, EncLo, EncHi - 1));      // decoded words: the install waits for them
+        var a = Native("ai_hooks.c");
+        // the group needs core, b2 (targeting) and b3 (damage), and cnr_no_hns turns it off with W0
+        Assert.Matches(new Regex(@"\{\s*""hns"",\s*T3_MARKER_HNS,\s*g_t3_hooks_hns,.*&g_hns_w1,\s*0,\s*T3G_B3,\s*T3G_B2\s*\}"), a);
+        Assert.Matches(new Regex(@"#define\s+T3_MARKER_HNS\s+""/data/data/com\.joydo\.minestrikenew/files/""\s+CNR_MARKER_NO_HNS"), a);
+        Assert.Matches(new Regex(@"#include\s+""hns_bots\.c"""), a);
+        Assert.Matches(new Regex(@"hns_encode_role_slot\(\s*s\s*,"), a);
+        // the hooks inside Tier 3: AttackState skipped for hiders, mode-7 targeting, the pre-damage step
+        Assert.Matches(new Regex(@"if\s*\(\s*hns_exec_skip_ai\(\s*ai\s*\)\s*\)\s*return;"), a);
+        Assert.Matches(new Regex(@"int\s+r\s*=\s*hns_chk\(\s*ai\s*,\s*angle\s*\)"), a);
+        Assert.Matches(new Regex(@"hns_pre_dmg\(\s*ai\s*,\s*a\s*\)"), a);
+        // the controller runs from the per-frame set_CurPhase handler
+        Assert.Matches(new Regex(@"hns_ctl_tick\(\s*np\s*\)"), Native("hns.c"));
+    }
+
+    [Fact]
+    public void The_w1_sites_are_encrypted_on_disk_and_the_clear_helpers_match_the_players_libil2cpp()
+    {
+        var lib = ReadLibIl2cpp();
+        foreach (var h in HnsHooks()) Assert.NotEqual(h.Expect, Word(lib, h.Rva));   // encrypted at rest: decoded words differ
+        // the clear helpers W1 calls (sentinels of the group): Behaviour.set_enabled, Transform.set_position, il2cpp exports
+        Assert.Equal(0xA9BE57FEu, Word(lib, 0x6CD758CUL));
+        Assert.Equal(0xD100C3FFu, Word(lib, 0x6CE6AE0UL));
+        Assert.Equal(0x1400C5CDu, Word(lib, 0x2BF4474UL));   // il2cpp_array_new
+        Assert.Equal(0x12000021u, Word(lib, 0x2BF4C2CUL));   // il2cpp_gchandle_new
+        Assert.Equal(0x14002F44u, Word(lib, 0x2BF4454UL));   // il2cpp_get_corlib
+        Assert.Equal(0x14007DABu, Word(lib, 0x2BF44C4UL));   // il2cpp_class_from_name
+    }
+
+    [GeneratedRegex(@"\{\s*""([^""]+)"",\s*([^,]+),\s*([^,]+),\s*1,\s*\(void \*\)(\w+),\s*\(void \*\)&o_\w+,\s*0,\s*0,\s*([01])\s*\}")]
+    private static partial Regex HookRx();
 
     // ---- the player's own copy ---------------------------------------------------------------------------------------
     private static byte[] ReadLibIl2cpp()
