@@ -5,13 +5,12 @@
 
 A short summary; the full record is below (Build 01, then the M2 history, oldest first).
 
-**Current delivered build: embROOM1** ([delivery entry](#embroom1-delivered), [device result](#embroom1-device)): the
-embPOL1 config split ([embPOL1](#embpol1), itself the embLIVE3 split with the [polish pass](#polish-pass) libraries)
-with libcnrsrv.so `a6eb2396…` and libcnrboot.so `72b967dd…`, installed with the unchanged no-PAD base
+**Current delivered build: embNAV2** ([delivery entry](#embnav2-delivered), [build content and device checklist](#embnav2-build)):
+the embROOM1 config split ([embROOM1](#embroom1-delivered), [device result](#embroom1-device)) with libcnrsrv.so
+`b70684a5…` and libcnrboot.so `42a15676…`, installed with the unchanged no-PAD base
 `cnr-b01embONL1b-base.apk` (embNAV1 base with the Play-Asset-Delivery runtime off); signer `bfa12fc0…c43928`
 (v1/v2/v3). The server runs inside the app: `libcnrsrv.so` (NativeAOT) loaded by `libcnrboot.so`, which `libmain.so`
-loads through `DT_NEEDED`; no PC is needed. Later commits on the branch ([embNAV2](#embnav2-build)) are not
-in a delivered build yet. `build-srv13.sh` / `build-srv.sh`, named in the history, are local scripts for the steps in
+loads through `DT_NEEDED`; no PC is needed. `build-srv13.sh` / `build-srv.sh`, named in the history, are local scripts for the steps in
 [DEV-LOOP.md](DEV-LOOP.md#embedded-build); packaging into a config split is manual and outside the repo.
 
 **Device-confirmed** (each with its device-result entry):
@@ -47,7 +46,7 @@ Expected; to be confirmed on a device.
   still to be confirmed on a device. The device run showed the accepted caveat four times: after a Hide and Seek match on
   map 32 every other mode in the same run played on map 33 without bots (`botless=hns-session`), and a bot seeker shot
   the disguised player. Peace and Parkour rooms start, but their bots may be idle or missing.
-- **embNAV2** is complete on the branch, not delivered yet ([build content and device checklist](#embnav2-build);
+- **embNAV2** is delivered ([delivery entry](#embnav2-delivered), [build content and device checklist](#embnav2-build);
   libcnrboot.so `42a15676…`, libcnrsrv.so `b70684a5…`): the per-battle nav-mesh swap removes the previous match's bot
   map before the next loads, so any map order keeps its bots when the swap works (the embROOM1 caveat above goes away
   while the status page says "Bot map swap: active"), with a status-page switch to turn it off and an automatic switch-off
@@ -2474,3 +2473,8 @@ and the critic-fix commit that records this entry); not delivered yet; expected;
     `13a4f02016e7c1702f933f078e3e70f4fcc7ccf184d5f15d27adb2e428aebe2a`; no server change. Expected; to be confirmed on a
     device: the raw-value line shows a block id while the player is disguised, and bot hits on the disguised player log
     `T4b:` lines counted in `T4b hit=`.
+
+<a id="embnav2-delivered"></a>**embNAV2 delivered (2026-12-11)** — config split `cnr-b01embNAV2-config.arm64_v8a.apk` = the embROOM1
+split with libcnrsrv.so b70684a5… and libcnrboot.so 42a15676… replaced (both checked inside the signed APK); the base
+stays `cnr-b01embONL1b-base.apk`. Signed v1/v2/v3 with the project key (cert bfa12fc0…4928), zip-aligned. Content and
+device checklist: [embNAV2 build content](#embnav2-build). Expected; to be confirmed on a device.
