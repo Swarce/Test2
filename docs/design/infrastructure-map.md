@@ -198,7 +198,7 @@ expected; to be confirmed on a device:
   116, 121, 122. Row 45 (LuckGift `reqNewSlots`): the spinner closes, but `CommonCtrl::OnSlotsResult` then dereferences
   the null RewardList the Avatar layer passes on any non-200, so a device log is expected to show one
   `Event::processOutEvents: event=onSlotsResult ... NullReferenceException` ERROR line per tap (caught; no crash).
-  67's echo is bounded (a WeaponProperty over 4 KB fails closed), and no frame over 65535 bytes is ever sent.
+  67's echo is bounded (a WeaponProperty over 4 KB fails closed), and no frame payload over 65534 bytes is ever sent (0xFFFF is the extended-length marker).
 - *createGuild* (10) → `onCreateGuildResult(-103)` ("Guild_NameExist"); the only guild call reachable without a guild.
 
 Since embONL1 several rows changed. The online registry answers before this table: 70 (custom armor activation with an

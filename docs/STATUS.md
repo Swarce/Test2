@@ -9,7 +9,7 @@ A short summary; the full record is below (Build 01, then the M2 history, oldest
 `cnr-b01embLIVE3-config.arm64_v8a.apk` (libcnrsrv.so `b25098b8…`, libcnrboot.so `d658989f…`) installed with the
 unchanged no-PAD base `cnr-b01embONL1b-base.apk` (embNAV1 base with the Play-Asset-Delivery runtime off); signer
 `bfa12fc0…c43928` (v1/v2/v3). The server runs inside the app: `libcnrsrv.so` (NativeAOT) loaded by `libcnrboot.so`,
-which `libmain.so` loads through `DT_NEEDED`; no PC is needed. Later commits on the branch (the polish passes) are not
+which `libmain.so` loads through `DT_NEEDED`; no PC is needed. Later commits on the branch (the [polish pass](#polish-pass)) are not
 in a delivered build yet. `build-srv13.sh` / `build-srv.sh`, named in the history, are local scripts for the steps in
 [DEV-LOOP.md](DEV-LOOP.md#embedded-build); packaging into a config split is manual and outside the repo.
 
@@ -1678,3 +1678,31 @@ data copied here):
 - No client NullReferenceExceptions: the 266 seen in embLIVE2 (209 in tiles, preview, download and follow, 57 in the
   list callbacks) are gone.
 - Small leftovers: one official suit preview took 8 s to come back 404, and the own creator icon 10000001 was requested three times and got 404 each time.
+
+<a id="polish-pass"></a>**Polish pass (2026-12-11)** — over everything on the branch up to the embLIVE3 device result (0b0b6d5).
+Fixes for real bugs and robustness problems, removed leftovers and duplication, accurate comments and docs; no new
+features and no intended change to the device-confirmed behaviour. Not in a delivered build yet; expected; to be
+confirmed on a device.
+- Server core: AtomicFile never leaves a temp file behind, AccountStore sweeps stale ones at start; every game-path
+  write uses SaveOrWarn, now including the /api login (a full disk answered 500 after the token had already rotated);
+  a closed KBE connection always leaves the live registry; the KBE frame payload limit is 65534 bytes (0xFFFF is the
+  client's extended-length marker); dead base-method cases and the global Ports class removed.
+- Online: the event / battle-pass window only rolls forward once it has ended; a window in the future (date set
+  back) is left alone again, so setting the date back and restoring it no longer wipes the battle pass (a regression
+  from earlier in this pass); online.json nulls and malformed files fall back safely; shadowed refusal rows removed;
+  one migrate-and-mutate, one refusal helper (Grants.Refuse) everywhere; unused state members removed (old saves load).
+- UGC and live workshop: stale router status fixed, follow cap answered honestly, cancelled shares drop their rating;
+  UgcStore sweeps temp blobs a killed write left behind; a repeat or capped vote no longer rewrites accounts.json;
+  the embLIVE2 diagnostics and write-only fields removed. Read-only policy unchanged.
+- Official client: handshake reader race, close-reason order, socket leak on connect failure and budget locking
+  fixed; the dead stored-token path removed.
+- Native loader: hooks share a slab of RWX pages instead of one page each (the 39 refused hooks of one launch);
+  dead CNR_MINIMAL and anti-kill code removed; one branch encoder.
+- Tooling: same publish safety flags for every program; generators keep an existing snapshot when they read
+  nothing; random map pools on by default in the patcher, as delivered; obsolete tools/frida removed.
+- Docs: a current-state block at the top of this file, the embedded build recipe in DEV-LOOP, player setup for the
+  in-app server, the htstub row in MODULES, and many stale lines.
+- Tests: 1074 in total; with the real-game variables 1073 pass and 1 is skipped, without them 1051 pass and 23 are
+  skipped. libcnrsrv.so rebuilt with build-srv13.sh (generators OK), sha256 584d2531…; libcnrboot.so rebuilt with
+  build-boot.sh (all host self-tests pass), sha256 fce97f85…. Exports: cnr_start, cnr_stop, cnr_set_native_transport,
+  cnr_game_state; cnrboot_https_init / _request / _free / _state / _transport.

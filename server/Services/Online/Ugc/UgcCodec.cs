@@ -233,8 +233,8 @@ public static class UgcCodec
     }
 
     /// <summary>Most bytes of UGC properties one login's AvatarData 8 carries (<see cref="UgcItemValue(uint, uint, UgcIndexRef?, ref int)"/>).
-    /// The whole login goes out as one KBE frame (65535-byte payload limit; a bigger one is dropped and the client stalls
-    /// on loading), so the properties get a fixed share of it.</summary>
+    /// The whole login goes out as one KBE frame (65534-byte payload limit, KbeListener.MaxPayload; a bigger one is
+    /// dropped and the client stalls on loading), so the properties get a fixed share of it.</summary>
     public const int LoginPropertyBudget = 16 * 1024;
 
     /// <summary>

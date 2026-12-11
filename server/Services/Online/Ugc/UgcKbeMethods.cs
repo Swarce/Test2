@@ -1,5 +1,6 @@
 using Cnr.Services.Account;
 using Cnr.Services.Kbe;
+using Cnr.Services.Online.Benefit;
 using Cnr.Services.Online.Common;
 
 namespace Cnr.Services.Online.Ugc;
@@ -100,6 +101,6 @@ public sealed class UgcCommonHandlers : ICommonHandler
                 return true;
             });
         return ok ? new CommonReply(CommonCodec.ResponseFor(kind), CommonCodec.OkBytes(), $"custom skin {skin} active (level 1)")
-                  : new CommonReply(CommonCodec.ResponseFor(kind), [], $"refused (custom skin {skin} unknown)");
+                  : Grants.Refuse(kind, $"custom skin {skin} unknown");
     }
 }

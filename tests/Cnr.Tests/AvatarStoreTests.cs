@@ -453,11 +453,18 @@ public sealed class AvatarStoreTests
         for (int i = 0; i < 4; i++) await KbeHandshakeTests.ReadVar(s);
         ulong aid = store.ForWorld("tester").AccountId;
 
+        // 0xFFFF in the length field is KBEngine's extended-length marker: 65535 bytes are refused, 65534 go out.
+        Assert.Equal(65534, KbeListener.MaxPayload);
+        Assert.False(await kbe.TrySend(aid, KbeMsg.Client_onRemoteMethodCall, new byte[ushort.MaxValue]));
         Assert.False(await kbe.TrySend(aid, KbeMsg.Client_onRemoteMethodCall, new byte[KbeListener.MaxPayload + 1]));
         Assert.True(await kbe.TrySend(aid, KbeMsg.Client_onRemoteMethodCall, [1, 0, 0, 0, 0x2a]));
         var (id, r) = await KbeHandshakeTests.ReadVar(s);          // the next frame is the small one, not a wrapped length
         Assert.Equal(KbeMsg.Client_onRemoteMethodCall, id);
         Assert.Equal(5, r.End - r.Pos);
+        Assert.True(await kbe.TrySend(aid, KbeMsg.Client_onRemoteMethodCall, new byte[KbeListener.MaxPayload]));
+        (id, r) = await KbeHandshakeTests.ReadVar(s);
+        Assert.Equal(KbeMsg.Client_onRemoteMethodCall, id);
+        Assert.Equal(KbeListener.MaxPayload, r.End - r.Pos);
     }
 
     [Fact]

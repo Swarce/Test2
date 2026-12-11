@@ -48,7 +48,7 @@ public sealed class BadgeHandlers : ICommonHandler
         if (f == null)
             return kind is "ConsumeBadgeDurabilityRequest" or "SetBadgeSlotPriorityRequest"
                 ? new CommonReply(CommonCodec.ResponseFor(kind), [], "malformed body (nothing changed)")
-                : new CommonReply(CommonCodec.ResponseFor(kind), [], "refused (malformed body)");
+                : Grants.Refuse(kind, "malformed body");
         return kind switch
         {
             "BadgeSlotRequest" => Slot(ctx, kind, f.Bool(1), f.U32(2), f.U32(3)),

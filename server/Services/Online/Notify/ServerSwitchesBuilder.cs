@@ -10,9 +10,9 @@ namespace Cnr.Services.Online.Notify;
 /// REPLACES the client's whole object, so every switch the offline server wants is set here and nowhere else. Field
 /// numbers from the client's descriptor (online-full.md §1.5, onl_kbe_misc §4.2); the exact field set is pinned by a unit test.
 /// <para>Windows: S = the account's FeatureEpoch (Monday 00:00 UTC of the first login after this wave), E = S + 364 days;
-/// when E has passed, or when S lies in the future (the device clock was wrong at first launch, or the date was set
-/// back), the window moves to S = WeekStart(now) (<see cref="RollEpoch"/>, persisted at login). Moving it resets the
-/// battle-pass progress, as a season roll does (the progress counter is keyed by the window start).</para>
+/// when E has passed the window rolls forward to S = WeekStart(now) (<see cref="RollEpoch"/>, persisted at login), which
+/// starts a new battle-pass season. A window that lies in the future (the date was set back) is left alone on purpose:
+/// moving it would wipe the battle-pass progress for good, and it is reached again once the date is restored.</para>
 /// <para>Never set: 7 battle season, 16 survival, 61 time-limited modes, 64/65 unless theme chests are on, 71 puzzle
 /// (must stay != 2), 73/74 check-ins (retired), 85-88 special boss and 94-97 light event (the Halloween "Pumpkin Party"
 /// DailyBattle tab and "Lantern Wishing" COCGacha tab: removed, no menu assets in this build; both tabs and the home
@@ -37,18 +37,16 @@ public static class ServerSwitchesBuilder
         FGameBattleCounterStart = 83, FGameBattleCounterEnd = 84, FColeeShopName = 89, FColeeShopSupportVersion = 90,
         FColeeShopStart = 91, FColeeShopEnd = 92, FHandbookStart = 99, FHandbookEnd = 100;
 
-    /// <summary>The (start, end) window for an epoch at <paramref name="now"/>: moved to this week when it has passed or
-    /// has not started yet (a window in the future could never be reached; moving it resets battle-pass progress like a
-    /// season roll).</summary>
+    /// <summary>The (start, end) window for an epoch at <paramref name="now"/>: rolled to this week when it has passed. A
+    /// window that has not started yet stays where it is (see the class summary).</summary>
     public static (ulong Start, ulong End) Window(ulong epoch, ulong now)
     {
         ulong s = epoch != 0 ? epoch : Periods.WeekStart(now);
-        if (s > now || s + WindowLength <= now) s = Periods.WeekStart(now);
+        if (s + WindowLength <= now) s = Periods.WeekStart(now);
         return (s, s + WindowLength);
     }
 
-    /// <summary>Persist the moved window start (FeatureEpoch) when the stored one has passed or lies in the future; true
-    /// when changed.</summary>
+    /// <summary>Persist the rolled window start (FeatureEpoch) when the stored one has passed; true when changed.</summary>
     public static bool RollEpoch(OnlineState s, ulong now)
     {
         var (start, _) = Window(s.FeatureEpoch, now);

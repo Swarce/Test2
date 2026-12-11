@@ -122,6 +122,28 @@ public sealed class OnlineFoundationTests
         Assert.Equal(Periods.WeekStart((ulong)now.AddDays(400).ToUnixTimeSeconds()), a.Online.FeatureEpoch);
     }
 
+    [Fact]
+    public void Setting_the_date_back_before_the_epoch_and_restoring_it_keeps_the_battle_pass()
+    {
+        var a = new LocalAccount { AvatarId = 10_000_001, CreateTime = 1_790_000_000 };
+        var settings = new OnlineSettings { RebuildModifierTopUp = 0, EventsAlwaysOn = false };
+        var now = DateTimeOffset.FromUnixTimeSeconds(T0);
+        Assert.True(OnlineMigration.Run(a, now, settings));
+        a.Online.BattlePass.Exp = 12_345;
+        a.Online.BattlePass.Received[2] = [1, 2];
+        ulong epoch = a.Online.FeatureEpoch, season = a.Online.BattlePass.SeasonStart;
+        Assert.Equal(Monday0, epoch);
+
+        foreach (var t in new[] { now.AddDays(-30), now })   // the date set back past the epoch, then restored
+        {
+            OnlineMigration.Run(a, t, settings);
+            OnlineMigration.Login(a, t, settings);
+            Assert.Equal((epoch, season), (a.Online.FeatureEpoch, a.Online.BattlePass.SeasonStart));
+            Assert.Equal(12_345u, a.Online.BattlePass.Exp);
+            Assert.Equal([1u, 2u], a.Online.BattlePass.Received[2]);
+        }
+    }
+
     private sealed class FlagSeeder : IOnlineSeeder
     {
         public int Calls;
@@ -465,16 +487,13 @@ public sealed class OnlineFoundationTests
         ulong later = Monday0 + ServerSwitchesBuilder.WindowLength + 3 * Periods.Day;
         Assert.Equal(Periods.WeekStart(later), ServerSwitchesBuilder.Window(Monday0, later).Start);
 
-        // A window that starts in the future (the date was set back, or the clock was wrong at the first login) could
-        // never be reached: it moves to the current week too, and RollEpoch persists that.
+        // A window that starts in the future (the date was set back) stays where it is: moving it would start a new
+        // battle-pass season and wipe the progress for good.
         ulong early = Monday0 - 30 * Periods.Day;
-        var w = ServerSwitchesBuilder.Window(Monday0, early);
-        Assert.True(w.Start <= early && early < w.End);
-        Assert.Equal(Periods.WeekStart(early), w.Start);
+        Assert.Equal((Monday0, Monday0 + ServerSwitchesBuilder.WindowLength), ServerSwitchesBuilder.Window(Monday0, early));
         var st = new OnlineState { FeatureEpoch = Monday0 };
-        Assert.True(ServerSwitchesBuilder.RollEpoch(st, early));
-        Assert.Equal(Periods.WeekStart(early), st.FeatureEpoch);
         Assert.False(ServerSwitchesBuilder.RollEpoch(st, early));
+        Assert.Equal(Monday0, st.FeatureEpoch);
     }
 
     [Fact]

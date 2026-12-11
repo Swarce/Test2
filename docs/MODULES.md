@@ -9,6 +9,7 @@
 | `hosts/standalone` | `cnr-server` | the server as a computer process (dev loop) |
 | `hosts/embedded` | `Cnr.Embedded` (`libcnrsrv.so`) | the server as a NativeAOT native library inside the APK (`NativeEntry`: `cnr_start`, `cnr_stop`, `cnr_set_native_transport`, `cnr_game_state`); `Live/` binds libcnrboot's HTTPS bridge (`NativeHttpsSender`, only ever inside a `GatedTransport` of `Cnr.Official`) |
 | `hosts/embedded/native` | C, `libcnrboot.so` | the loader (DT_NEEDED from `libmain.so`): starts the server, applies the in-memory client patches (`boot.c` tables, `ai_hooks.c` bots, `mapsel.c` map selection), the HTTPS bridge (`https_bridge.c`); pure headers with host self-tests; built and tested by `build-boot.sh` |
+| `hosts/embedded/native/htstub` | C + Python | inert stand-ins for `libNetHTProtect.so`, `libhtpcrash.so` and `libnms.so` (`*_stub.c`) and the split repack script (`mkapk_multi.py`); built by `build-stubs.sh` with `CNR_NDK`; outputs never committed |
 | `patcher` | `cnr-patch` | APK patcher: zip I/O, metadata rewrite, asset pack merge, signing |
 | `tests/Cnr.Tests` | xunit v3 | unit tests on synthetic data, plus real-game tests behind `CNR_*` |
 | `tools/research` | Python + `rvamap` | facts derived from the player's copy; output in `build/research` |

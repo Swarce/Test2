@@ -20,12 +20,37 @@ namespace Cnr.Services.Online.Ugc;
 /// </summary>
 public sealed partial class UgcStore
 {
-    /// <summary>The embedded HTTP server's body cap (HttpServer.MaxBodyBytes): a larger blob cannot arrive anyway.</summary>
-    public const int MaxBlobBytes = 64 * 1024 * 1024;
+    /// <summary>The embedded HTTP server's body cap: a larger blob cannot arrive anyway.</summary>
+    public const int MaxBlobBytes = Cnr.Core.Http.HttpServer.MaxBodyBytes;
 
     private readonly string _root;
 
-    public UgcStore(string saveDir) { _root = Path.GetFullPath(saveDir); }
+    public UgcStore(string saveDir)
+    {
+        _root = Path.GetFullPath(saveDir);
+        DeleteStaleTempFiles();
+    }
+
+    /// <summary>Remove the temp files a process killed mid-write left behind (<see cref="Write"/> names them
+    /// &lt;blob&gt;.&lt;pid&gt;-&lt;guid&gt;.tmp; each can be up to <see cref="MaxBlobBytes"/>). One store owns the tree and
+    /// it is built before any request, so none of them is in use.</summary>
+    private void DeleteStaleTempFiles()
+    {
+        foreach (var top in new[] { "ugc", "storage" })
+        {
+            var dir = Path.Combine(_root, top);
+            try
+            {
+                if (!Directory.Exists(dir)) continue;
+                foreach (var tmp in Directory.EnumerateFiles(dir, "*.tmp", SearchOption.AllDirectories))
+                {
+                    try { File.Delete(tmp); }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Warn("ugc", $"cannot delete stale {Path.GetFileName(tmp)}: {e.Message}"); }
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Warn("ugc", $"cannot sweep {top}/ for stale temp files: {e.Message}"); }
+        }
+    }
 
     public string Root => _root;
 

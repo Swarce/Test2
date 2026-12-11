@@ -57,8 +57,9 @@ tail -n 1 "$out/https_jni_hosttest.log"
 cc_arm="$bin/aarch64-linux-android24-clang"
 echo "== cross-compile libcnrboot.so (arm64) =="
 # https_bridge.c is its own translation unit (boot.c only calls its two internal entry points). Still only -llog:
-# libnativehelper is reached with dlopen at the first bridge request. The soname matches the DT_NEEDED string the
-# patcher puts into libmain.so (checker C1 hardening: the linker recognises the loaded copy by name).
+# libnativehelper is reached with dlopen at the first bridge request. The soname matches the DT_NEEDED string that is
+# added to libmain.so when the embedded split is packaged, outside the patcher (docs/DEV-LOOP.md, Embedded build;
+# checker C1 hardening: the linker recognises the loaded copy by name).
 "$cc_arm" -shared -fPIC -O2 -Wall -Wextra -Werror -Wl,-soname,libcnrboot.so \
   -o "$out/libcnrboot.so" "$here/boot.c" "$here/https_bridge.c" -llog
 "$bin/llvm-objdump" -T "$out/libcnrboot.so" >"$out/libcnrboot.dynsym.txt"

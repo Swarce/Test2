@@ -65,7 +65,7 @@ public sealed record LiveOptions
     /// <summary>The folder layout and markers of the embedded server: <paramref name="dataDir"/> is
     /// <c>&lt;files&gt;/cnr-data</c>; the internal marker is <c>&lt;files&gt;/cnr_no_live_workshop</c> (the
     /// cnr_no_t3 / cnr_no_b2 pattern) and the external one sits in the app's external files folder.</summary>
-    public static (string Dir, IReadOnlyList<string> Markers) Layout(string dataDir, string package = "com.joydo.minestrikenew")
+    public static (string Dir, IReadOnlyList<string> Markers) Layout(string dataDir, string package = Cnr.Services.Online.Config.ApkLocator.Package)
     {
         string files = Path.GetDirectoryName(Path.GetFullPath(dataDir)) ?? dataDir;
         return (Path.Combine(dataDir, "workshop-live"),

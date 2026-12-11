@@ -136,7 +136,7 @@ public static class NativeEntry
     // a file manager hides Android/data. Returns the first writable candidate, or null if none.
     private static string? PickExternalLogDir(string? internalDataDir)
     {
-        string pkg = "com.joydo.minestrikenew";
+        string pkg = Cnr.Services.Online.Config.ApkLocator.Package;
         try
         {
             // internalDataDir is like /data/data/<pkg>/files or /data/user/0/<pkg>/files

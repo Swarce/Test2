@@ -205,8 +205,9 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
         finally { conn.SendLock.Release(); }
     }
 
-    /// <summary>The largest payload a variable-length KBE frame can carry (its length field is a uint16).</summary>
-    internal const int MaxPayload = ushort.MaxValue;
+    /// <summary>The largest payload a variable-length KBE frame can carry with its uint16 length field: 0xFFFF itself is
+    /// KBEngine's extended-length marker (a uint32 length follows, client MessageReader::process), so it is never used.</summary>
+    internal const int MaxPayload = ushort.MaxValue - 1;
 
     /// <summary>The onConnectInitSuccessNew(avatarId, now, datas, extra) remote-call payload (alias 23).</summary>
     internal static byte[] InitSuccessPayload(int eid, ulong avatarId, ulong now, byte[] datas, byte[] extra)
@@ -624,8 +625,9 @@ public sealed class KbeListener : IAsyncDisposable, IKbeSessions
                 // logged and skipped, so onConnectInitSuccessNew always goes out with at least the base inventory bytes.
                 var loginCtx = FeatureGuard.Run("login context", () => _online.LoginContext(now), LoginContext.Default(now));
                 var extra = LoginExtraDataBuilder.Build(player, loginCtx); // user flags + online features -> LoginExtraData
-                // The whole reply is one KBE frame (65535-byte payload; a bigger one is dropped and the login hangs), so the
-                // AvatarData gets the room the frame has left and drops optional contributions to fit (review LOGIN-2).
+                // The whole reply is one KBE frame (at most MaxPayload = 65534 payload bytes; a bigger one is dropped and the
+                // login hangs), so the AvatarData gets the room the frame has left and drops optional contributions to fit
+                // (review LOGIN-2).
                 int maxDatas = MaxPayload - InitSuccessPayload(eid, avatarId, now, [], extra).Length;
                 var datas = AvatarDataBuilder.Build(player, loginCtx, maxDatas); // owned inventory + online features -> AvatarData
                 if (datas.Length > maxDatas)

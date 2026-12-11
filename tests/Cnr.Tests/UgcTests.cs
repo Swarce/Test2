@@ -129,6 +129,28 @@ public sealed class UgcTests
         Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(store.Resolve(UgcStore.KeyedPath(1, "palette", 1)))!, "*.tmp"));
     }
 
+    [Fact]
+    public void Stale_temp_files_from_a_killed_write_are_removed_at_startup()
+    {
+        var dir = TestData.TempDir();
+        var first = new UgcStore(dir);
+        Assert.True(first.Write(UgcStore.FilePath(5, 2, 1), [1, 2, 3]));
+        var blob = first.Resolve(UgcStore.FilePath(5, 2, 1))!;
+        var ugcTmp = $"{blob}.123-abc.tmp";                                 // left behind by a process killed mid-write
+        var storageDir = Path.Combine(dir, "storage", "5", "keys", "palette");
+        Directory.CreateDirectory(storageDir);
+        var storageTmp = Path.Combine(storageDir, "1.bin.123-def.tmp");
+        var outside = Path.Combine(dir, "other.tmp");                       // not the store's tree: left alone
+        foreach (var f in new[] { ugcTmp, storageTmp, outside }) File.WriteAllText(f, "partial");
+
+        var store = new UgcStore(dir);
+        Assert.False(File.Exists(ugcTmp));
+        Assert.False(File.Exists(storageTmp));
+        Assert.True(File.Exists(outside));
+        Assert.Equal(new byte[] { 1, 2, 3 }, store.Read(UgcStore.FilePath(5, 2, 1)));
+        Assert.Equal(Cnr.Core.Http.HttpServer.MaxBodyBytes, UgcStore.MaxBlobBytes);
+    }
+
     // ---- own files ---------------------------------------------------------------------------------------------------
 
     [Fact]
@@ -504,6 +526,11 @@ public sealed class UgcTests
         var status = Ok(e.Ugc.GetBattleSeasonMapStatus(Call("GetBattleSeasonMapStatus")), "GetBattleSeasonMapStatusResponse");
         Assert.Equal(UgcRules.WeekFlag((ulong)OnlineKit.T0), (uint)new ProtoReaderFields(status).V(1));
         Ok(e.Ugc.VoteBattleSeasonMap(Call("VoteBattleSeasonMap", w => w.VarintField(2, 555))), "VoteBattleSeasonMapResponse");
+        // A repeat vote answers the same and does not rewrite accounts.json (a save would rotate the backups).
+        var bak1 = Path.Combine(e.K.Dir, "accounts.json.bak1");
+        var before = File.ReadAllBytes(bak1);
+        Ok(e.Ugc.VoteBattleSeasonMap(Call("VoteBattleSeasonMap", w => w.VarintField(2, 555))), "VoteBattleSeasonMapResponse");
+        Assert.Equal(before, File.ReadAllBytes(bak1));
         status = Ok(e.Ugc.GetBattleSeasonMapStatus(Call("GetBattleSeasonMapStatus")), "GetBattleSeasonMapStatusResponse");
         Assert.Equal(555ul, new ProtoReaderFields(status).V(2));
         var score = Ok(e.Ugc.GetRewardScore(Call("GetRewardScore", w => w.VarintField(1, 1))), "GetRewardScoreResponse");

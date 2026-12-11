@@ -15,7 +15,7 @@ namespace Cnr.Services.Online.Notify;
 /// </summary>
 public sealed class ServerNotifyBuilder
 {
-    /// <summary>Largest ServerNotifyList per push: well under the 65535-byte KBE frame payload limit.</summary>
+    /// <summary>Largest ServerNotifyList per push: well under the 65534-byte KBE frame payload limit (KbeListener.MaxPayload).</summary>
     public const int MaxListBytes = 60_000;
 
     // ServerNotify oneof cases.

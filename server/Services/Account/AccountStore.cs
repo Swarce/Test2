@@ -369,7 +369,7 @@ public sealed class AccountStore
             acc.LastLoginTime = now;
             if (deviceId.Length > 0) acc.DeviceId = deviceId;
             acc.Token = NewToken();
-            Save();
+            SaveOrWarn();   // a full disk must not turn the /api login into a 500 (the token is already rotated in memory)
             return acc.Snapshot(); // callers read it outside the lock
         }
     }
@@ -584,7 +584,7 @@ public sealed class AccountStore
     private void Save() => AtomicFile.Write(_path, JsonSerializer.SerializeToUtf8Bytes(_file, AccountJson.Default.AccountFile));
 
     /// <summary>
-    /// Save from a game request (KBE loop): a failed write (disk full, permissions) is logged and the in-memory change is
+    /// Save from a game request (KBE loop or /api): a failed write (disk full, permissions) is logged and the in-memory change is
     /// kept, so the caller still sends its reply instead of the exception dropping the connection ("never block the
     /// game"). The next successful save writes the change; the previous file and its backups are untouched.
     /// </summary>

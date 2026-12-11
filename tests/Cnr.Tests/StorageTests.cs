@@ -81,4 +81,28 @@ public sealed class StorageTests
         Assert.Empty(store.Get(acc.AccountId)!.EquippedWeapons);
         Assert.Empty(Directory.GetFiles(dir, "*.tmp"));
     }
+
+    /// <summary>The /api login also survives a failed save: it answers with the account and its new token instead of a 500
+    /// (which would lock the player out for as long as the disk stays full), and the next good save writes it.</summary>
+    [Fact]
+    public void Api_login_survives_a_failed_save_and_the_next_save_persists_it()
+    {
+        var dir = TestData.TempDir();
+        var store = new AccountStore(dir, new SystemClock());
+        var blocker = Path.Combine(dir, "accounts.json");
+        Directory.CreateDirectory(blocker);                                 // every rename onto it fails (per store, no global hook)
+
+        var acc = store.LoginOrCreate("api-user", "dev-1", 0, 0);
+        Assert.NotEqual(0UL, acc.AccountId);
+        Assert.False(string.IsNullOrEmpty(acc.Token));
+        var again = store.LoginOrCreate("api-user", "dev-1", 0, 0);        // still answers, same account
+        Assert.Equal(acc.AccountId, again.AccountId);
+        Assert.Empty(Directory.GetFiles(dir, "*.tmp"));
+
+        Directory.Delete(blocker);
+        Assert.True(store.AddOwned(again.AccountId, OwnedKind.SystemSkin, 7));   // the next successful save
+        var reloaded = new AccountStore(dir, new SystemClock()).Get(again.AccountId);
+        Assert.NotNull(reloaded);
+        Assert.Equal(again.Token, reloaded!.Token);
+    }
 }

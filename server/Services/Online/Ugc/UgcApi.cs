@@ -1392,8 +1392,9 @@ public sealed class UgcApi
             Ctx(acc.AccountId).Mutate(a =>
             {
                 var u = a.Online.Ugc;
-                if (u.VoteWeek != week) { u.VoteWeek = week; u.Votes.Clear(); u.VoteScored = false; }
-                if (u.Votes.Contains(id) || u.Votes.Count >= UgcRules.MaxVotes) return true;
+                bool changed = false;
+                if (u.VoteWeek != week) { u.VoteWeek = week; u.Votes.Clear(); u.VoteScored = false; changed = true; }
+                if (u.Votes.Contains(id) || u.Votes.Count >= UgcRules.MaxVotes) return changed;   // a repeat or over the cap: no save
                 u.Votes.Add(id);
                 return true;
             });

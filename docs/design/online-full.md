@@ -36,8 +36,8 @@ where that makes a screen useful (a local guild, three NPC guilds, bot friends, 
 
 `LocalAccount.Online` holds one `OnlineState`: schema version, the per-account RNG (seed and counter, so no roll can be
 replayed), the feature epoch (the Monday 00:00 UTC start of the current one-year window, which anchors every event
-window and the battle-pass season: set at migration, moved to the current week once the window has ended or when it
-lies in the future after the date was set back), the daily period counters, and one sub-state per feature, each in
+window and the battle-pass season: set at migration, moved to the current week once the window has ended; a window
+that lies in the future after the date was set back is left alone, so the battle-pass progress survives), the daily period counters, and one sub-state per feature, each in
 its own folder (`Online/<Feature>/...State.cs`): props counters not stored before, cosmetics, equip, weapons, badges,
 single mode, battle pass, tasks, benefit, events, homeland, guild (null outside a guild), social, mail and the UGC
 index.
@@ -107,8 +107,8 @@ and reach the client through `onDailyContent` at login and after a rollover.
   arrival, so the stored value stays false as before). Never set: survival season, time-limited modes, theme-chest
   fields (unless `ThemeChests`), puzzle, check-ins, special boss 85-88 and light event 94-97 (removed Halloween events,
   §3.6), gift packs. Behind `PushServerSwitches` and `EventsAlwaysOn`.
-* The login goes out as ONE KBE frame (65535-byte payload limit; a bigger one is dropped and the client stalls on
-  loading), so the unbounded part, the UGC properties in AvatarData 8, is bounded twice: each stored property is capped
+* The login goes out as ONE KBE frame (65534-byte payload limit, as 0xFFFF marks an extended length; a bigger one is
+  dropped and the client stalls on loading), so the unbounded part, the UGC properties in AvatarData 8, is bounded twice: each stored property is capped
   at 4 KB (`UgcRules.MaxPropertyBytes`: AddUserFile and the copies refuse a bigger one, the KBE write-through keeps the
   old one), and the properties of one login share a 16 KB budget (`UgcCodec.LoginPropertyBudget`); a type whose map no
   longer fits goes out as {limit, nextId} only and its properties are left to the client's GetUserFile path (logged).
