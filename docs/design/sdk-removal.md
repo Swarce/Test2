@@ -79,23 +79,27 @@ Expected on a device, to be confirmed: eleven new `gate:` lines; no `LevelPlaySD
 login, home and single mode unchanged. The Unity Ads `AdsSdkInitializer` and the ironSource providers still run at
 process start until Phase B removes them from the manifest.
 
-## Phase A2: rewards without ads, and optional features (next)
+## Phase A2: rewards without ads, and optional features
 
-- **Grant rewards through the game's own skip path.** `FreeADSCtrl::RealWatchAds` broadcasts
+Status (2026-12-10): the first item is superseded; the other three are not built.
+
+- **Superseded, not built: grant rewards through the game's own skip path.** The shipped design uses the stock
+  coupon skip path instead, answered by the server: every ad ends in `SkipAdsRequest{Coupon}`
+  ([online-full.md](online-full.md) §3.5), with no client patch. The original plan: `FreeADSCtrl::RealWatchAds` broadcasts
   `eGameEvent_FreeADSEnter` with `mov w1,wzr` @0x3F7110C (`2A1F03E1`). Changing it to `mov w1,#1` (`52800021`) and
   stubbing `get_isRewardVideoReadyForPlay` to return 1 makes every watch-ad button go `ShowWindow(true)` →
   `AdsIsSuccess(true)` → `OnGetReward`, with no SDK. It must ship together with server handlers for the reward
   requests (`WatchAdsOfGiftpackEvent`, `SpecialBossWatchAds`, `SkipAdsRequest`/`ReceiveAdsRewards` via
   `ReqCommonRequest`, newbie reward, per-`AdsPosEnum` watch rewards). Otherwise the loading overlay from
   `RequestServerResultCtrl` stays up.
-- **Server-side switches.** Set `HasIapPurchased=true` and the `CloseAdFreePurchase` back-switch, which also
+- **Not built: server-side switches.** Set `HasIapPurchased=true` and the `CloseAdFreePurchase` back-switch, which also
   suppresses interstitials and the remove-ads upsell. Put `{"IsClosePGSLogin":true,...}` into
   `GetServerAddrResponse.PlatformConfig` (field 3). The review and Bugly key names still need verifying in
   `BackSwitchManager`.
-- **IAP.** Stub `UnityPurchasing::Initialize` @0x6D4D304 (`D10183FF`) or `CRPaymentDirector::InitProduct`
+- **Not built: IAP.** Stub `UnityPurchasing::Initialize` @0x6D4D304 (`D10183FF`) or `CRPaymentDirector::InitProduct`
   @0x343DA58 (`D104C3FF`). First check that the store UI does not read product tables built there, then tap a
   purchase on a device to confirm the null-controller path fails cleanly.
-- **Play Games.** Stub `PgsSdkInitializer::IsGooglePlayServicesAvailable` @0x30997B4 → 0 and `InitPgsSDK`
+- **Not built: Play Games.** Stub `PgsSdkInitializer::IsGooglePlayServicesAvailable` @0x30997B4 → 0 and `InitPgsSDK`
   @0x3098940 → 0.
 
 ## Phase B: physical removal (needs tooling)

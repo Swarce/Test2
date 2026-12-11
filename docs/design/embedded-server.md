@@ -3,15 +3,21 @@
 Goal: the server runs **inside the app**, so a patched phone needs no PC and no `adb reverse`. The player
 patches once, installs, and plays offline.
 
-Status: groundwork. The server library code shape exists (`hosts/embedded`) and builds; the native `.so`
-build and the on-device loader are not done, and both depend on the integrity question (research/06).
+Status: **built and device-confirmed** since emb7/emb8 (the server starts in the game process, the store patches
+apply, the game reaches the lobby; docs/STATUS.md has every device result, the current build at its top).
+`libcnrsrv.so` exports four functions: `cnr_start`, `cnr_stop`, `cnr_set_native_transport` (the HTTPS bridge table)
+and `cnr_game_state` (the scene-change and app-pause signal). `libcnrboot.so` starts three threads (server, gate,
+patch); its patch tables are in `boot.c`, the bot hooks in `ai_hooks.c` and the map selection in `mapsel.c`
+("Loader + client-patch engine in the repo" below). The build steps are in [DEV-LOOP.md](../DEV-LOOP.md#embedded-build).
+The integrity question is resolved: the HTProtect detector libraries are hollow stubs (research/06, STATUS emb-htA /
+emb-htB). The "Pieces" and "integrity" sections below are the original plan, kept as history.
 
-## Pieces
+## Pieces (original plan, history)
 
 1. **The server as a native library — `libcnrsrv.so` (arm64).**
    `hosts/embedded` compiles the existing server Core/Services into a shared library with NativeAOT. It
-   exports `cnr_start(const char* dataDir, int httpPort, int kbePort)` and `cnr_stop()`
-   (`hosts/embedded/NativeEntry.cs`). `cnr_start` binds loopback exactly like the standalone host and
+   exports `cnr_start(const char* dataDir, int httpPort, int kbePort)` and `cnr_stop()` (today also
+   `cnr_set_native_transport` and `cnr_game_state`; `hosts/embedded/NativeEntry.cs`). `cnr_start` binds loopback exactly like the standalone host and
    returns once the listeners are up; the server runs on background threads. It is idempotent.
    - Build (once the toolchain is present):
      `dotnet publish hosts/embedded -c Release -r linux-bionic-arm64 -p:PublishAot=true`.
@@ -35,7 +41,8 @@ build and the on-device loader are not done, and both depend on the integrity qu
      `__attribute__((constructor))` into the library, keeping it to one file.
    - The patcher gains an ELF step to (a) add the library to the split and (b) inject the `DT_NEEDED`
      string + entry. This is pure byte editing (no NDK) and will be built with unit tests against a copy of
-     the real `libmain.so`. **Not started**, because the target library depends on the integrity answer.
+     the real `libmain.so`. (Outcome: the libraries are added and the `DT_NEEDED` entry made by hand, outside the
+     patcher; the loader is `libcnrboot.so`, a separate C library, not a shim inside `libcnrsrv.so`.)
 
 3. **The ff_late hook (task #11), carried by the same library.**
    The game's custom Play-Asset-Delivery runtime gates `ff_late` on Play Core `GetAssetPackPath`, which is
@@ -47,7 +54,7 @@ build and the on-device loader are not done, and both depend on the integrity qu
      to override the PAD check — this works *with* the game rather than against its protection.
    Both need the methods' runtime behaviour, which is only observable once HTProtect has decoded them.
 
-## The dependency that gates M2: integrity (research/06, task #3)
+## The dependency that gated M2: integrity (history; resolved in research/06 and STATUS emb-htA / emb-htB)
 
 HTProtect watches `/proc/self/maps`, monitors `dlopen`/`dlsym`, uses `ptrace` anti-debug, and runs CRC
 integrity checks. An injected library and a `DT_NEEDED` edit are exactly the kind of change those checks can
@@ -117,7 +124,7 @@ BIONIC=~/.nuget/packages/microsoft.netcore.app.runtime.nativeaot.linux-bionic-ar
 HOSTILC=~/.nuget/packages/runtime.linux-x64.microsoft.dotnet.ilcompiler/10.0.15
 # restore with PublishAot=true + a props that adds the host ilc PackageReference
 dotnet restore hosts/embedded/Cnr.Embedded.csproj -r linux-bionic-arm64 -p:PublishAot=true \
-  -p:CustomBeforeMicrosoftCommonProps=<ilchost.props> --configfile <nuget.aot.config>
+  -p:CustomBeforeMicrosoftCommonProps=<ilchost.props> --configfile <nuget.aot.config>   # contents: DEV-LOOP.md
 dotnet publish hosts/embedded/Cnr.Embedded.csproj -c Release -r linux-bionic-arm64 -p:PublishAot=true \
   --no-restore -p:CustomBeforeMicrosoftCommonProps=<ilchost.props> --configfile <nuget.aot.config> \
   -p:IlcHostPackagePath=$HOSTILC -p:IlcFrameworkPath=$BIONIC/lib/ -p:IlcFrameworkNativePath=$BIONIC/native/ \
@@ -125,7 +132,11 @@ dotnet publish hosts/embedded/Cnr.Embedded.csproj -c Release -r linux-bionic-arm
   -p:ObjCopyName=$BIN/llvm-objcopy -p:LinkerFlavor=lld
 ```
 
-Output is `.../publish/Cnr.Embedded.so` (a stripped aarch64 ELF exporting `cnr_start@@V1.0` / `cnr_stop@@V1.0`,
+The two files `<ilchost.props>` and `<nuget.aot.config>` are given in full in
+[DEV-LOOP.md](../DEV-LOOP.md#embedded-build), with the complete commands.
+
+Output is `.../publish/Cnr.Embedded.so` (a stripped aarch64 ELF exporting `cnr_start`, `cnr_stop`,
+`cnr_set_native_transport` and `cnr_game_state`,
 NEEDED `libdl/libm/libc`; `liblog.so` is resolved lazily by the logcat `DllImport`). Package: `patchelf
 --set-soname libcnrsrv.so`, swap it into the arm64 config split (stored DEFLATE, next to `libmain.so`/
 `libcnrboot.so`), `zipalign -f -p 4`, then `apksigner` v1/v2/v3 with the dev key. The signer cert must stay
@@ -241,7 +252,7 @@ Before the callback id was known, emb10 added one patch-table entry: stub `KBEng
 client sent no ticks and never reached the self-close. Correct but heavy-handed; superseded by emb11 once the
 id was read.
 
-### emb11 (current, 2026-12-05): the server answers the heartbeat (id 47)
+### emb11 (2026-12-05): the server answers the heartbeat (id 47)
 
 A one-shot Frida read of the live baked message map (`scratchpad/frida/entitydef/dump-messages.ts`) gave
 `Client_onAppActiveTickCB = id 47, msglen 0` — a bare 2-byte message (id only, no length, no body). The
@@ -269,7 +280,7 @@ server pushes server→client entity calls after enter-world that ours did not �
 `OnConfigChangeNotified`. Offline, the lobby registers a `GuildInitStateChanged` callback and waits forever
 for `set_CurGuildInitState`. Full analysis and the recovered wire facts are in `docs/research/04-kbengine.md`.
 
-### emb12 (current, 2026-12-06): push the guild-init release
+### emb12 (2026-12-06): push the guild-init release
 
 ~1.5 s after the login-complete burst — after the client has registered its callback
 (`RegisterGuildInitStateChangedCallback` only hooks future changes; it does not read the current state, so an

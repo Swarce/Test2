@@ -57,9 +57,9 @@ request/response type prefix. A few C# names are remapped on the wire — `SendF
 | **destroy** | 1 | account deletion | fallback-empty |
 
 Server reality (`server/Services/Frontend/FrontendService.cs`): typed handler → else response type from
-`content/endpoints.json` (97 entries, 11 services) → else name convention → all-defaults empty proto + one-time WARN;
-unresolvable → MethodNotFound. Because every request type ends in `Request`/`Req`, the convention covers the 120
-endpoints missing from the table, so almost nothing 404s and the client reaches the lobby on empties. **Effective
+the endpoint table (129 entries since embINF1, embedded in the server; `content/endpoints.json` files add or override,
+see #7) → else name convention → all-defaults empty proto + one WARN per endpoint; unresolvable → MethodNotFound.
+Because every request type ends in `Request`/`Req`, the convention covers any endpoint missing from the table, so almost nothing 404s and the client reaches the lobby on empties. **Effective
 blocks-if-absent for the whole `/api` surface is "silent_ok" except `account/ReqLogin`.** The gaps are *dead
 features*, not crashes.
 
@@ -235,7 +235,8 @@ far.
 
 Ordered by "blocks or breaks the core offline loop" first, then feature value. ✱ = also unblocks offline matches.
 
-1. **✱ Mode-select → match path attempts a LIVE Photon connect.** The matchmaking entries (`LobbyManager.CreateRoom`
+1. **✱ DONE (embMATCH1-5; bots spawn, play and the result screen shows: docs/STATUS.md, embMATCH4 and embMATCH5 device
+   results).** Was: **Mode-select → match path attempts a LIVE Photon connect.** The matchmaking entries (`LobbyManager.CreateRoom`
    @0x315E608, `HugePlayerLobbyManager.StartMatch`, Custom/Mutation/Survival lobby managers) do not force
    `offlineMode` first, so against the dead backend they hang on `OnConnectedToMaster` (connect-timeout) — exactly the
    "nothing happens" seen on device. Fix = make those entry points go `offlineMode=true` + the AI-battle intent before
@@ -258,7 +259,9 @@ Ordered by "blocks or breaks the core offline loop" first, then feature value. �
    on device, so it works today; confirm `ForceUpdateConfigManager` cannot flip to a hard update wall. Also confirm:
    GMS/Play-Games login stays optional (visitor path), AntiAddiction/real-name gate is channel-gated off, `dun-163`
    `GetConfig` empty is tolerated, rewarded-video reward is skipped not hung.
-6. **`ff_late` (Play Asset Delivery)** — only asset not resolved offline; native, not servable. Real fix is build-time:
+6. **DONE another way: the patcher turns PAD off in every base (`PadOff`) and libcnrboot keeps the
+   `QueryAndroidPackState -> 0` mode-availability word (research/05; docs/STATUS.md, embONL1b device result: no PAD
+   misses, the workshop opens).** Was: **`ff_late` (Play Asset Delivery)** — only asset not resolved offline; native, not servable. Real fix is build-time:
    repoint the 53 `ff_late` bundle ids in the Addressables catalog to in-APK, or a PAD local-testing pack. Gates the
    ff_late-locked content/modes.
 7. **Endpoint table — DONE (embINF1).** Root cause of the 97-entry table: the `svcmap.txt` feeding the generator was
@@ -272,14 +275,15 @@ Ordered by "blocks or breaks the core offline loop" first, then feature value. �
    this table — and `svcmap()` does not yet capture `V2.Call` sites, a documentation follow-up). Crucially the in-APK
    server had NO table at all on device (it loads `{DataDir}|{BaseDirectory}/content/endpoints.json`, neither exists
    there) and ran on pure convention: the table now ships as an `EmbeddedResource` in `Cnr.Services` (conditional on
-   the generated file; `-p:CnrEndpointsJson=…`, wired into `build-srv.sh`), loaded first by `GameServer` (files still
+   the generated file; `-p:CnrEndpointsJson=…`, a step of the embedded build in DEV-LOOP.md), loaded first by `GameServer` (files still
    add/override). Verified present in the NativeAOT image; device breadcrumb `endpoint table: 129 entries from
    embedded resource`. Tests: file-load + embedded-load (skips when not embedded).
 8. **DONE in embONL1 (expected; to be confirmed on a device): Upload→readback round-trips** (`bytes-storage CreateContent/ModifyContent`, `ugc AddUserFile/AddOrUpdateShareFile/
    MakeSuit/CopyShareFile/UpdateSuitScreenShot`): need a real local content store (persist ids, echo on Get/Check/
    Download) or the map/skin editors cannot save-and-reload.
-9. **Partly done in embONL1: the player's own creations are served offline (local gallery); community content stays
-   absent. Before: UGC workshop (80 + 82 endpoints) blank** — decide: a local UGC store (serve the player's own creations offline)
+9. **Done as far as possible: the player's own creations are served offline (local gallery, embONL1); until the official
+   servers close, the live read-only official workshop shows community content and copies used items locally
+   (embLIVE1-3; docs/STATUS.md, embLIVE2 and embLIVE3 device results; design workshop-live.md). Before: UGC workshop (80 + 82 endpoints) blank** — decide: a local UGC store (serve the player's own creations offline)
    vs accept blank. Browsing community content needs real data we do not have (see UGC feasibility discussion:
    archive-while-up is the only project-aligned route to community content).
 10. **DONE in embONL1 (expected; to be confirmed on a device): reward grants go through one reward engine and persist.
@@ -310,14 +314,18 @@ embedded in the server — the on-device server previously had none); **#2 imple
 reply; to be confirmed on a device). **#1 built (embMATCH1, lever L2)**: `LobbyMatchCtrl::MatchingJoinRoom` is redirected to
 the AI/offline branch for every lobby tab plus two `set_offlineMode` re-entry fixes; twice reviewed, to be confirmed on a
 device (see offline-matches.md). The full Avatar alias table is in hand
-(`kbe-extract/cnr-entitydef.json`), so #3 (match callbacks) and any other KBE handler need no new device run. Next:
-finish #1, then the verify set (#5), then content/feature work (#8–#12).
+(`kbe-extract/cnr-entitydef.json`), so #3 (match callbacks) and any other KBE handler need no new device run. #1 was
+finished in embMATCH1-5 (device-confirmed).
 
-Progress (2026-12-10, embONL1, reviews pending): the online/avatar wave
+Progress (2026-12-10, embONL1; two review rounds done, device-run in embONL1 / embONL1b): the online/avatar wave
 ([online-full.md](online-full.md)). Every CommonRequest kind with a constructor site (165) now has an owner: 111
 feature handlers, 41 refusal-table entries, 13 explicit listener cases; a handler that fails still answers (empty
 fallback) and never drops the connection. `/api` benefit, recall, battle-pass, social, message, push, ugc and
 bytes-storage are typed; the KBE guild range, single mode, skin/texture equip, inlay/component exchanges and the
 custom-mode result are answered. Login carries the new AvatarData / LoginExtraData fields and the alias 79 state
-(ServerSwitches, feature notifies). Gap items #8 and #10 are done, #4 and #9 partly; all of it expected, to be
-confirmed on a device.
+(ServerSwitches, feature notifies). Gap items #8 and #10 are done, #4 partly. The paths the embONL1 / embONL1b device
+logs exercised are recorded in docs/STATUS.md; the rest is expected, to be confirmed on a device.
+
+Open (2026-12-10): the verify set (#5, #11), the per-screen content pass (#12), the match callbacks (#3, only if a
+screen turns out to wait on them), the lobby pushes that need a capture (#4) and the avatar follow-ups (#13); current
+device state and open items: [STATUS.md](../STATUS.md#current-state).

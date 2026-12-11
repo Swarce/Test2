@@ -1,7 +1,8 @@
 // libcnrboot.so — the in-APK loader + client-patch engine.
 //
-// The patcher adds this library to the arm64 split and injects a DT_NEEDED for it into an early-loaded
-// library (libmain.so), so the dynamic linker brings it in at process start. Its ELF constructor installs a
+// This library (with libcnrsrv.so) is added to the arm64 split and made a DT_NEEDED of an early-loaded library
+// (libmain.so), so the dynamic linker brings it in at process start. That packaging step is done by hand, outside
+// the repo's patcher (docs/DEV-LOOP.md, "Embedded build"). Its ELF constructor installs a
 // crash reporter (logs fatal signals, then chains to the previous handler) and spawns three background threads:
 //
 //   1. the server thread: dlopen("libcnrsrv.so"), hand it the HTTPS bridge (https_bridge.h) and the scene-change

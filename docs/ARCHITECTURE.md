@@ -17,7 +17,8 @@
 
 1. **Patcher** (`cnr-patch`) rewrites the three front-service URLs compiled into the game's IL2CPP metadata
    to `http://127.0.0.1:15030`, moves the `ff_late` asset pack into the APK, and re-signs base and split with
-   the player's key. The arm64 split carries two added libraries.
+   the player's key. The two server libraries are then added to the arm64 split by hand, outside the patcher
+   ([DEV-LOOP.md](DEV-LOOP.md#embedded-build)).
 2. **`libcnrboot.so`** (C, `hosts/embedded/native`) is brought in by a `DT_NEEDED` entry in `libmain.so`. Its ELF
    constructor starts a thread that `dlopen`s `libcnrsrv.so`, hands over the HTTPS bridge table
    (`cnr_set_native_transport`, used only by the live official workshop) and calls `cnr_start` with the app's files
@@ -44,7 +45,26 @@
 The standalone host (`hosts/standalone`, `cnr-server`) runs the same `GameServer` on a computer for the dev loop
 (the phone reaches it through `adb reverse`).
 
+The only traffic that leaves the phone is the live, read-only official workshop: `Cnr.WorkshopLive` reads through
+`Cnr.Official`'s send gates (`SendGate` for HTTPS, `KbeGate` for the guest's game session) and libcnrboot's Java HTTPS
+bridge, until the official servers close (nothing is sent after 1 February 2027); it can be switched off. See
+[design/workshop-live.md](design/workshop-live.md).
+
 ## Data on the device
+
+- `files/cnr-data/` – the server's data folder (`cnr_start` gets the app's files dir):
+  - `logs/` – one log per start, ten kept (also mirrored to the app's external files folder when it is writable, and
+    to logcat tag `CNR`);
+  - `saves/accounts.json` (with rotated backups) – the player's account and avatar state; `saves/ugc/<avatarId>/…` and
+    `saves/storage/…` – workshop files and bytes-storage blobs;
+  - `online.json` – the online feature switches and starting balances (optional; defaults when absent);
+  - `workshop-live/` – the live workshop's guest (`guest.json`), `seen.bin`, `cache/` and `ended.json` (internal
+    storage only; never share it: it holds the guest's login);
+  - `content/endpoints.json`, `patches/` – optional local additions (endpoint table entries, IFix files; neither is
+    needed).
+- Marker files in `files/` (create an empty file, restart the app) switch loader features off: `cnr_no_mapsel` (map
+  selection), `cnr_no_t3` (all player-like bot hooks), `cnr_no_b2` / `cnr_no_b3` / `cnr_no_b5` (single bot groups),
+  `cnr_no_live_workshop` (the live workshop; also read from the app's external files folder).
 
 - `files/il2cpp/` – Unity's extracted copy of the metadata, reused while `unity.ver` equals
   `assets/bin/Data/unity_app_guid`. The patcher writes a new guid derived from the patched metadata, so an

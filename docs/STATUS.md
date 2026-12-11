@@ -1,5 +1,47 @@
 # Status
 
+<a id="current-state"></a>
+## Current state (2026-12-10)
+
+A short summary; the full record is below (Build 01, then the M2 history, oldest first).
+
+**Current delivered build: embLIVE3** ([build entry](#emblive3-build)). The config split
+`cnr-b01embLIVE3-config.arm64_v8a.apk` (libcnrsrv.so `b25098b8…`, libcnrboot.so `d658989f…`) installed with the
+unchanged no-PAD base `cnr-b01embONL1b-base.apk` (embNAV1 base with the Play-Asset-Delivery runtime off); signer
+`bfa12fc0…c43928` (v1/v2/v3). The server runs inside the app: `libcnrsrv.so` (NativeAOT) loaded by `libcnrboot.so`,
+which `libmain.so` loads through `DT_NEEDED`; no PC is needed. Later commits on the branch (the polish passes) are not
+in a delivered build yet. `build-srv13.sh` / `build-srv.sh`, named in the history, are local scripts for the steps in
+[DEV-LOOP.md](DEV-LOOP.md#embedded-build); packaging into a config split is manual and outside the repo.
+
+**Device-confirmed** (each with its device-result entry):
+
+- Offline sign-in into the hall with the server inside the app, connection held:
+  [emb13b](#emb13b-device), [emb14](#emb14-device); stable process with the anti-tamper libraries hollowed:
+  [emb22](#emb22-device), [emb-htB](#emb-htb-device).
+- Inventory shows the owned weapons: [embEQ](#embeq-device). Story (single) mode: [story mode](#story-device).
+- Store: everything buyable with the offline currency, nothing charged: [embMATCH8](#embmatch8-device).
+- Matches against bots: bots spawn and play [embMATCH4](#embmatch4-device), result screen
+  [embMATCH5](#embmatch5-device), player-like bots (Tier 3) [embMATCH6](#embmatch6-device).
+- The online/avatar wave: [embONL1](#embonl1-device); workshop opens and saves, homeland, chests, cosmetics, newbie
+  rewards: [embONL1b](#embonl1b-device).
+- The live read-only official workshop with the held guest session: [embLIVE2](#emblive2-device),
+  [embLIVE3](#emblive3-device).
+
+**Built and delivered, without a device-result entry of their own yet** (record one at the next device run): the
+generated nav meshes with map and mode selection ([embNAV1](#embnav1), in the base since embNAV1), the run-time game
+config reader (embONL1), and the embONL1c fixes (coupon prices, armor reforge, fish weight, RandomJump guard).
+Expected; to be confirmed on a device.
+
+**Open:**
+
+- Live workshop: device checklist items 24-30 in [design/workshop-live.md](design/workshop-live.md) (the 30 min scene
+  cap and the 60 s settle window are estimates); embLIVE3 leftovers: one official suit preview took 8 s to come back
+  404, and the own creator icon 10000001 was requested three times (404 each). The official servers close on
+  16 January 2027; the live workshop sends nothing after 1 February 2027.
+- The embMATCH8b follow-up: drop the redundant WarehouseWindow forcehook once a device log shows OnEnable completing.
+- PLAYER-SETUP step 3 (copying `ff_late` from the phone) still has no tested method; adding the embedded split to a
+  patched build is manual.
+
 ## Build 01 (b01, milestone M0)
 
 ### What is in it
@@ -91,7 +133,10 @@ device.
 
 Logs to send: `cnr-data/logs/cnr-*.log` and the `adb logcat` capture (see DEV-LOOP).
 
-## Milestone M2 (embedded server + offline features) — in progress
+## History: milestone M2 (embedded server + offline features), emb2 to embLIVE3
+
+The per-iteration record, oldest first. "current" in an older entry meant current at the time; the state today is
+in [Current state](#current-state) at the top.
 
 The server now runs **inside the app** (`libcnrsrv.so`, NativeAOT arm64) loaded by `libcnrboot.so`
 (DT_NEEDED into `libmain.so`), so a patched phone needs no PC. Device-confirmed: the loader injects,
@@ -124,7 +169,7 @@ dumps); reading it needs a runtime tool (Frida) on a PC, which the player does n
 `KBEngineApp::sendTick()` (RVA `0x2DD69BC`, `void`) to return immediately, so the client sent no ticks and
 never reached the self-close. Superseded by emb11 once the real callback id was known.
 
-**emb11 (current, 2026-12-05):** the proper heartbeat fix. A one-shot Frida read of the live baked message map
+**emb11 (2026-12-05):** the proper heartbeat fix. A one-shot Frida read of the live baked message map
 on-device gave `Client_onAppActiveTickCB = id 47, msglen 0` (a bare 2-byte message: id only, no length, no
 body). The embedded server now answers each client tick (`Loginapp_onClientActiveTick` 10 /
 `Baseapp_onClientActiveTick` 206) with `SendBare(47)`, so `_lastTickCBTime` stays fresh and the client never
@@ -143,7 +188,7 @@ server→client entity calls after enter-world that ours did not — guild-init 
 Offline, the lobby registers a `GuildInitStateChanged` callback and waits; `set_CurGuildInitState` never fires,
 and ~30 s later the watchdog raises the popup.
 
-**emb12 (current, 2026-12-06):** pushes the **guild-init release**. ~1.5 s after the login-complete burst (after
+**emb12 (2026-12-06):** pushes the **guild-init release**. ~1.5 s after the login-complete burst (after
 the client has registered its callback — `RegisterGuildInitStateChangedCallback` only hooks future changes, it
 does not read current state), the embedded server sends `Avatar.onEnterGuildResult(-105, {}, 0)` through
 `onRemoteMethodCall(506)`, alias 29. The client's handler (disassembled from the decrypted `libil2cpp.so`:
@@ -177,7 +222,7 @@ the hall with no tap-through loop; to be confirmed on a device.** Details in `do
 Expected: the patch applies (`gate: … b=14000451` in logcat) and sign-in reaches the hall; to be confirmed on a
 device.
 
-**emb13b device result (2026-12-06):** the sign-in gate **worked** (`gate: … b=14000451 … after 0 ms`) and
+<a id="emb13b-device"></a>**emb13b device result (2026-12-06):** the sign-in gate **worked** (`gate: … b=14000451 … after 0 ms`) and
 the client reached the hall (Lv.100, both currencies at 2,000,000,000, store patches applied). But in the hall
 the client periodically calls a base method over KBE message id **302** (an "optimized" onRemoteMethodCall; it
 reports its version, `CNRFPS_v18.6.0`). The server didn't know 302, so it **closed the socket**; the client
@@ -186,7 +231,7 @@ with the same framing as 301 and routes it through the same handler, so the vers
 ignored and the connection stays up. Rebuilt `libcnrsrv.so` + emb13b `libcnrboot.so`; same cert. Expected: the
 hall stays connected; to be confirmed on a device.
 
-**emb14 device result (2026-12-06):** reconnect loop **fixed** — zero `302`/`data_server_reconnect`, KBE
+<a id="emb14-device"></a>**emb14 device result (2026-12-06):** reconnect loop **fixed** — zero `302`/`data_server_reconnect`, KBE
 stable, ~29 s in the hall. But the app still terminates (no crash/ANR in the app-scoped log). Root cause found:
 Play Asset Delivery. In the hall the game calls `PadDownloadService` → `startDownload([ff_late])`; because the
 copy is sideloaded, Play returns `onError(-15)` (`APP_NOT_OWNED`) in a loop, and opening a force-shown item
@@ -286,7 +331,7 @@ changed. Logs `antikill: arming seccomp now (delayed...)`. Expected: file-check 
 to be confirmed. If it dies shortly after the arm (~15 s), HTProtect re-detects seccomp by another path and
 the next step is defeating the ff_late give-up at its source (make ff_late resolve from the APK) instead.
 
-**emb22 device result (2026-12-06): STABLE.** The process lived **367 s** and ended only on `onPause`
+<a id="emb22-device"></a>**emb22 device result (2026-12-06): STABLE.** The process lived **367 s** and ended only on `onPause`
 (user backgrounded it) — no kill. seccomp armed at 5.5 s (delayed past HTProtect init, so no file-check
 wedge), the prctl-hide held, and the ~20 s raw-syscall kill that trails the ff_late give-up was silently
 neutralised (`RET_ERRNO`, no handler log). Store visibility patches applied 4/4. ff_late kept retrying
@@ -579,7 +624,7 @@ mangling) and the HTProtect self-update loader (loads an updated lib from intern
 install has none, so the APK's stub loads). Acceptance: clean install + ff_late pack, boots to home + firing
 range works, no UnsatisfiedLinkError. Delivered; awaiting device + logcat.
 
-**emb-htB RESULT (2026-12-06): physical removal CONFIRMED.** Device log (21127d1e): all three hollow stub
+<a id="emb-htb-device"></a>**emb-htB RESULT (2026-12-06): physical removal CONFIRMED.** Device log (21127d1e): all three hollow stub
 libs loaded "ok" (libNetHTProtect/libhtpcrash/libnms), NO UnsatisfiedLinkError, no HTProtect/netease errors,
 reached enter_home + firing range. The JNI by-name hollow-stub approach works; the NetEase detector native
 code is physically gone and the game boots clean. (A first-launch IME binder "Bad file descriptor" crash
@@ -612,7 +657,7 @@ real values. Fix: AvatarDataBuilder stamps each owned weapon with (defaultGrade,
 system_weapon config. That config is extracted from the player's own copy by tools/gen_weapon_grades.py (reads
 the configs Unity bundle via UnityPy, hand-parses SystemWeaponProps id=1/lvInfos=4/defaultGrade=15) into the
 git-ignored server/Services/Kbe/WeaponGrades.g.cs (615 weapons); WeaponGrades.cs provides a Grade_D/level-1
-fallback so a plain checkout builds and an unknown id is never hidden. Generation wired into build-srv.sh.
+fallback so a plain checkout builds and an unknown id is never hidden. Generation is a step of the embedded build (DEV-LOOP.md, "Embedded build").
 Distribution of real grades: mostly Grade_S (410/615) — so the earlier Grade_D guess would have been wrong;
 minLv is 7 for 385 weapons. Encoder tests updated for the {grade,level} map value (83 pass, 2 skipped). Only
 libcnrsrv.so changed vs embINV; apksigner PASS, cert bfa12fc0…c43928. Delivered; awaiting device. Skins/armor/
@@ -813,7 +858,7 @@ wh-subscribe should read "OnAddListener RAN" and wh-handler "INVOKED", and the g
 weapons. Loader-only; libcnrsrv.so unchanged; apksigner PASS, cert bfa12fc0…c43928. First FIX build (not a probe);
 awaiting device confirmation.
 
-**embEQ (2026-12-07): inventory fix confirmed + diagnostics stripped + weapon EQUIP implemented.** Inventory shows
+<a id="embeq-device"></a>**embEQ (2026-12-07): inventory fix confirmed + diagnostics stripped + weapon EQUIP implemented.** Inventory shows
 all 18 owned weapons on device (embINV14 force-OnAddListener fix confirmed). This build: (1) boot.c diagnostics
 removed (the capture hooks / diag thread), keeping only the force-fix — quiet logs. (2) Weapon equip via the
 client's generic CommonRequest channel (base utype=126): KbeListener parses CommonRequest{CallId,Method,Content:Any}
@@ -961,7 +1006,7 @@ table, so every fallback-served endpoint is now explicit. UGC's ~80 methods are 
 FrontendService; not this table; `svcmap()` does not capture `V2.Call` yet). The in-APK server previously had NO table
 on device (it loads `{DataDir}|{BaseDirectory}/content/endpoints.json`; neither exists there) and ran on pure naming
 convention; the table now ships as an `EmbeddedResource` in `Cnr.Services` (conditional on the generated file,
-`-p:CnrEndpointsJson=…`, wired into build-srv.sh) and `GameServer.LoadEmbeddedEndpointTable` loads it first (files
+`-p:CnrEndpointsJson=…`, a step of the embedded build in DEV-LOOP.md) and `GameServer.LoadEmbeddedEndpointTable` loads it first (files
 still add/override; `ResponseNames.Add` is last-wins). Verified in the NativeAOT image (table strings present); device
 breadcrumb `endpoint table: 129 entries from embedded resource` at startup.
 (#1b) The complete Avatar alias table from the 2026-12-05 runtime extraction is in scratchpad
@@ -976,7 +1021,7 @@ Tests: 3 new — single-mode byte-exact reply (alias 39, 200 + echo), endpoint-t
 (skips when not embedded) — 99 total, 97 pass, 2 env-gated. libcnrsrv.so dd8e03ea… (handler + table literals
 confirmed in-image via UTF-16/UTF-8 grep). apksigner PASS, cert bfa12fc0…c43928. Expected: Single mode → pick a
 difficulty → the local match loads; lobby/store/inventory unchanged — to be confirmed on a device.
-**DEVICE-CONFIRMED (2026-12-07, log dada4257): story mode works as intended.** Breadcrumbs: `endpoint table: 129 entries
+<a id="story-device"></a>**DEVICE-CONFIRMED (2026-12-07, log dada4257): story mode works as intended.** Breadcrumbs: `endpoint table: 129 entries
 from embedded resource` at startup; `reqLoadSingleGame(useRecord=0, level=1) -> onLoadSingleGameResult(200)` on the
 difficulty pick; no crash. The first offline-match milestone is landed — via one server reply, zero native change.
 Side-findings: a new unhandled base utype 81 (×5) = `notifySingleModeAction(int32,int32)` (fire-and-forget progress
@@ -1103,7 +1148,7 @@ If the player has no equipped weapons, the client's own empty-loadout auto-fill 
 Follow-ups noted by the audit (not in this build): the server models equip slots by Slot, the client by list
 position; validate equipped weapon ids against owned weapons; skin equipping (base utype 48) is not modelled.
 
-**embMATCH4 DEVICE RESULT (2026-12-07): bots spawn and play.** The player reports the match starts with bots
+<a id="embmatch4-device"></a>**embMATCH4 DEVICE RESULT (2026-12-07): bots spawn and play.** The player reports the match starts with bots
 that move and fight, so the GetEquippedSkin NRE is gone. Two new problems: in some matches everyone spawns outside
 the map, and at the end the result screen spins forever.
 
@@ -1143,7 +1188,7 @@ ecff5db9…; split `cnr-b01embMATCH5-config.arm64_v8a.apk` signed bfa12fc0….
 Breadcrumbs: loader gate lines for the two AILogic words and the spawnfb line; server
 `<- CompetitionResultRequest(win=…, kills=…, assists=…) -> Success coins=… exp=…`.
 
-**embMATCH5 DEVICE RESULT (2026-12-07): spawn fix applied, result screen works.** Loader log: both AILogic words
+<a id="embmatch5-device"></a>**embMATCH5 DEVICE RESULT (2026-12-07): spawn fix applied, result screen works.** Loader log: both AILogic words
 applied at 0 ms and `spawnfb: OnlinePlayerSpawn(2) empty NoTeam_Spawn -> all_Spawn` installed. A mode-3 (free-for-all)
 match on map 33 and a mode-2 match ran with no "Failed to create agent" lines. At the end of the mode-2 match the
 server logged `TryAddWeaponRelationRequest -> Success` and `CompetitionResultRequest(win=True, kills=31, assists=0) ->
@@ -1177,7 +1222,7 @@ Breadcrumbs: `ai: <name> @rva … -> …` per word; `t3: hooked …` ×5 and `t3
 match `t3: main thread tid=…` and `t3: learned klass …`; `t3: stats` about every 1800 frames (sm, ph R/E/D/H/P,
 hide/close/walk, cover); failures `t3: anomaly`, `t3: KILL SWITCH`, `t3: NOT installed`, `ai: NOT applied`.
 
-**embMATCH6 DEVICE RESULT (2026-12-08): Tier 3 runs clean.** All AI words applied and `t3: 5 hooks installed (hop=0)`
+<a id="embmatch6-device"></a>**embMATCH6 DEVICE RESULT (2026-12-08): Tier 3 runs clean.** All AI words applied and `t3: 5 hooks installed (hop=0)`
 at boot; in the match `t3: main thread`, the three klasses learned, then `t3: stats` every ~1800 frames with 11 bots:
 by f=15697, exec 34473 (sm 34417), peek phases R/E/D/H/P = 235/229/65/37/17, cover 130 searches / 120 found
 (lc 362), hide 63/72 and close 39/283 answered by the hooks, walk 111478 leg samples, kill=0, no anomaly, no crash.
@@ -1235,7 +1280,7 @@ monsters + their equip list, survival props, collect toggle) persisted and retur
 armor; buys 36–39 persist before replying. Includes embMATCH7b. Tests 317 / 311 pass / 6 skip.
 libcnrboot.so edfeda87…, libcnrsrv.so 9f4fc0c9…; split `cnr-b01embMATCH8-config.arm64_v8a.apk` signed bfa12fc0….
 
-**embMATCH8 DEVICE RESULT (2026-12-09):** purchases work (log 09_12-10-18: BuyCharacterItem, ActiveFlyEffect,
+<a id="embmatch8-device"></a>**embMATCH8 DEVICE RESULT (2026-12-09):** purchases work (log 09_12-10-18: BuyCharacterItem, ActiveFlyEffect,
 EquipFlyEffect, ModifyEquippedCharacterItem all Success; `showall: applied 22/22`, `showall-group … 14/14 applied`),
 but after buying, the inventory list went empty: NRE in UIWrapContent.CacheScrollView ← WarehouseWindow.OnRefreshList_Weapon.
 
@@ -1247,7 +1292,7 @@ right after the stock removal. Breadcrumb `whunlisten: … removes the forced li
 forcehook once a device log shows OnEnable completing (handlers currently run twice while the inventory is open).
 libcnrboot.so 9370a690…; `cnr-b01embMATCH8b-config.arm64_v8a.apk`.
 
-**embNAV1 (2026-12-09): generated bot navigation for every system map — expected; to be confirmed on a device.**
+<a id="embnav1"></a>**embNAV1 (2026-12-09): generated bot navigation for every system map — expected; to be confirmed on a device.**
 Design docs/design/navmesh.md (research wf_b44b2e7f-01f; implementation + two reviews wf_fd5aea1f-463, 12 findings
 fixed). Generator tools/navgen (DotRecast; VAND v16 tiles; NavPoints; bundle + catalog writers; patcher step
 NavAssets) and loader map selection (hosts/embedded/native/mapsel*.c/h). On the player's copy: 64 maps generated and
@@ -1283,14 +1328,14 @@ one failure only skips that feature; a whole-frame budget trims onConnectInitSuc
 floats can no longer stop saves. Tests 622 / 599 pass / 23 skip without `CNR_XAPK`.
 Build: config split `cnr-b01embONL1-config.arm64_v8a.apk` (libcnrsrv 4992f9a9…, libcnrboot unchanged 2a41f00a…) with
 the unchanged embNAV1 base APK. Device checklist: online-full.md §8.
-**embONL1 device result (log 10_12-07-56): online features answered; firing range, workshop and custom mode hung at
+<a id="embonl1-device"></a>**embONL1 device result (log 10_12-07-56): online features answered; firing range, workshop and custom mode hung at
 loading — a base-APK regression from embNAV1, not the online wave.** The embNAV1 base was built from the base that keeps
 the Play-Asset-Delivery runtime on (`CustomAssetPacksData.json` lists ff_late, `settings.json` has
 `PlayAssetDeliveryInitialization`), so every ff_late bundle (gameplays_weapontest, scene_ugc, homeland assets, lobby
 UI textures) resolved to `files/pad_pack_not_ready/...` and never loaded; logs before embNAV1 have no such line. Fix:
 `cnr-b01embONL1b-base.apk` = the embNAV1 base with both files taken from the no-PAD base (`{"Entries":[]}`, `[]`);
 catalog, nav bundle and nav marker unchanged. Expected; to be confirmed on a device.
-**embONL1b device result (log 10_12-08-12): no PAD misses; the workshop opens and saves** (AddUserFile, two ModUserFile saves,
+<a id="embonl1b-device"></a>**embONL1b device result (log 10_12-08-12): no PAD misses; the workshop opens and saves** (AddUserFile, two ModUserFile saves,
 custom-weapon upgrade/reset mirrored), homeland/fishing/Colee shop, card chest, cosmetic equips and newbie rewards answered. Open:
 fish weight 0 on commit; ArmorReforgeWindow.OnLockBtnClick index error (reforge refused, empty property list); AILogic.RandomJump
 NRE (in progress). Next: read-only official workshop bridge (research running) and removal of Lantern Wishing / Pumpkin Party.
@@ -1478,7 +1523,7 @@ call. Expected; to be confirmed on a device.
 - libcnrsrv 4706251c… adds the live read-only official workshop.
 - libcnrboot 3b25eff0… adds the Java HTTPS bridge.
 - Install it with the unchanged no-PAD base `cnr-b01embONL1b-base.apk`.
-- Signer SHA-256 bfa12fc0…4928 (v1/v2/v3).
+- Signer SHA-256 bfa12fc0…c43928 (v1/v2/v3).
 - Tests: 961 total, 960 pass, 1 skipped, run against the local game copy (CNR_XAPK, CNR_PROTOS, CNR_FF_LATE set). Loader host self-tests pass: https_pure 261 checks, JNI glue 302 checks.
 - Every live-workshop item is expected; to be confirmed on a device. The checklist is in docs/design/workshop-live.md (items 1-18).
 - Risk GB1 is the deciding check: whether the official server accepts the guest token after the game-session socket closes (item 9).
@@ -1536,11 +1581,11 @@ keep-alive, and close it after 2 minutes without workshop use. Built:
 **embLIVE2 build (2026-12-10)** — config split `cnr-b01embLIVE2-config.arm64_v8a.apk`.
 - libcnrsrv 21197c54…; libcnrboot 3b25eff0… (unchanged).
 - Install it with the unchanged no-PAD base `cnr-b01embONL1b-base.apk`.
-- Signer bfa12fc0…4928.
+- Signer bfa12fc0…c43928.
 - Tests: 1010 total, 1009 pass, 1 skipped (real-game env vars set).
 - Expected; to be confirmed on a device: device checklist items 19-23 in docs/design/workshop-live.md.
 
-**embLIVE2 device result (2026-12-10).** One 10-minute live session on the phone, read from the device log (no player
+<a id="emblive2-device"></a>**embLIVE2 device result (2026-12-10).** One 10-minute live session on the phone, read from the device log (no player
 data copied here):
 - (A) The held game session worked: open 602 s, 37 keep-alive ticks and 37 answers, 69 accepted official reads, no 401.
   It was then closed as `Idle ... no workshop use for 120 s` although the player was still in the workshop editing
@@ -1614,20 +1659,22 @@ data copied here):
   no warnings), sha256 b25098b8…; libcnrboot.so rebuilt with build-boot.sh (all host self-tests pass), sha256
   d658989f…. Both are needed for R1; with the previous libcnrboot a paused app still counts by its scene.
 
-**embLIVE3 build (2026-12-10)** — config split `cnr-b01embLIVE3-config.arm64_v8a.apk`.
+<a id="emblive3-build"></a>**embLIVE3 build (2026-12-10)** — config split `cnr-b01embLIVE3-config.arm64_v8a.apk`.
 - libcnrsrv b25098b8…; libcnrboot d658989f…, which adds the scene-change and app-pause signal.
 - Install it with the unchanged no-PAD base `cnr-b01embONL1b-base.apk`.
-- Signer bfa12fc0…4928.
+- Signer bfa12fc0…c43928.
 - Contains the fixes from 3681a95 and 5e782d5:
-  - extraData is always present (this fixes the 209 client NullReferenceExceptions);
+  - extraData is always present (this fixes the 266 client NullReferenceExceptions of embLIVE2: 209 in tiles, preview,
+    download and follow, 57 in the list callbacks);
   - the session stays open while the player is in a workshop scene;
   - a 60 s settle after a close, and a backoff on KBE code 8/10;
   - stale pages are served instead of empty lists.
 - Tests: 1031 total, 1030 pass, 1 skipped (real-game env vars set).
 - Expected; to be confirmed on a device: device checklist items 24-30 in docs/design/workshop-live.md.
 
-**embLIVE3 device result (2026-12-10).** Clean run.
+<a id="emblive3-device"></a>**embLIVE3 device result (2026-12-10).** Clean run.
 - The guest session was held for 825 s, with 51 ticks and 51 acks, and no 401.
 - It closed as Idle 120 s after the player left the workshop (game state 7).
-- No client NullReferenceExceptions: the 209 seen in embLIVE2 are gone.
+- No client NullReferenceExceptions: the 266 seen in embLIVE2 (209 in tiles, preview, download and follow, 57 in the
+  list callbacks) are gone.
 - Small leftovers: one official suit preview took 8 s to come back 404, and the own creator icon 10000001 was requested three times and got 404 each time.

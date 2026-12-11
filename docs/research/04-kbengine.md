@@ -225,7 +225,8 @@ Both sets of artifacts are kept out of the repo (device data); see the local ext
   6 giftBoxes(11), 7 guildCoin(12), 8 icon(4,str), 9 iconFrameId(5), 10 iconId(3), 11 introduction(18,str),
   12 level(2), 13 name(1,str), 14 secret(6,str), 15 subscriptionExpiryTime(15), 16 subscriptionLevel(16).
   The four string props are omitted from our update until STRING-vs-UNICODE is confirmed (this build's
-  `Property` carries no datatype field to read); the ten INT32 stats are sent.
+  `Property` carries no datatype field to read); the ten INT32 stats are sent. (Superseded: the four strings are sent
+  as KBEngine UNICODE in the login 511, `server/Services/Kbe/AvatarProfileCodec.cs`, embMATCH7.)
 - Login-complete method: **`onConnectInitSuccessNew`**, alias **23**, methodUtype 146,
   args **(UINT64 avatarId, UINT64 now, BLOB datas, BLOB extra)**.
 
@@ -255,7 +256,8 @@ On `loginBaseapp` the listener drives: `onCreatedProxies(Avatar, eid=1)` → `on
 INT32 base stats (uint8 alias ids 3..16) → `onEntityEnterWorld(507, moduleId=1)` → `onRemoteMethodCall(506)`
 calling `onConnectInitSuccessNew` (alias 23) with `avatarId`, `now` (unix seconds), and **empty** AvatarData /
 LoginExtraData blobs. `AvatarDef` holds the recovered ids; `KbeMsg.UpdatePropertys`/`RemoteMethodCall` build the
-wire bytes (unit-tested).
+wire bytes (unit-tested). (Superseded: both blobs carry the persisted state, built by `AvatarDataBuilder` and
+`LoginExtraDataBuilder` with the online contributors; docs/STATUS.md from embINV, design/online-full.md §1.5.)
 
 **Expected:** the client parses the two default protobufs, completes login, and reaches the lobby with default
 (zeroed) avatar data. **To be confirmed on a device.** Open points for the next build: populate real AvatarData
@@ -295,13 +297,15 @@ uint16 utype). The server now frames id 301 (variable length) and dispatches by 
 **Why 200 is enough:** every `onBuy*Result` in the decrypted `libil2cpp.so` begins with `cmp wN, #0xc8`
 (200 = KBEngine success); on success the handler **adds the id to the client's own owned-collection**
 (e.g. onBuySystemWeaponResult does a dictionary insert keyed by weaponId). So the grant is client-local — the
-offline server needs no inventory store, just a 200 reply echoing the id(s). `onBuySpecialStoreItemResult` also
+offline server needs no inventory store, just a 200 reply echoing the id(s). (Superseded: the client reloads
+AvatarData at the next login, so the server persists every buy in `AccountStore` before replying; docs/STATUS.md,
+embINV.) `onBuySpecialStoreItemResult` also
 requires the trailing byte `!= 0` (`tst w,#0xff; b.eq skip`), so we send 1. Unmodelled base calls (e.g.
 `reqAddProps` 77) are logged and ignored; the connection stays usable. Unit-tested in
 `KbeHandshakeTests.Store_buys_are_answered_with_success_so_the_client_grants_offline`.
 **Expected to grant items and spend currency offline; to be confirmed on a device.**
 
-### Showing hidden items (client patch — not server; pending)
+### Showing hidden items (client patch — not server; superseded: built in libcnrboot, docs/STATUS.md emb26-emb28 and embMATCH8, design/store-buy-all.md)
 
 Which items the store *displays* is decided client-side from bundled config (`ShopConfig`/`StaticPropsConfig`
 tables, `StoreItemListCtrl`, `GetAllStoreItemList`), filtered by `Game.PL.NewUserDataPrefs::IsHideWeaponInStore(uint32)`

@@ -19,6 +19,7 @@ feature; stay NativeAOT-safe so the same code can run inside the APK.
 - **Accounts**: visitor login finds or creates a local account (by name, then device id), new token per
   login, saved atomically with five backups; a save that cannot be read is never overwritten.
 - **Gateway and other paths**: empty 200 for POST, 404 for GET.
-- **KBE**: record-only listener for b01 (hex of the first 64 KiB per connection).
-- **Ports**: 15030 is what the patched game knows; if it is taken the server tries 15031/15032 but warns
-  loudly that the game will not reach it.
+- **KBE**: record-only listener for b01 (hex of the first 64 KiB per connection); replaced since by the full
+  loginapp/baseapp listener (`KbeListener`, [protocol/kbe.md](../protocol/kbe.md)).
+- **Ports**: 15030 and 20013 are what the patched game knows; a bind clash on either is a hard error (the game
+  cannot be told another port, so the server never moves to one).

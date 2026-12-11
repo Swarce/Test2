@@ -7,10 +7,12 @@
 | `server/Core` | `Cnr.Core` | logging, clock, settings, counters, HTTP/1.1 server, protobuf wire helpers |
 | `server/Services` | `Cnr.Services` | game services: router, frontend API, account, KBE, storage, `GameServer` |
 | `hosts/standalone` | `cnr-server` | the server as a computer process (dev loop) |
-| `hosts/embedded` | `Cnr.Embedded` (`libcnrsrv.so`) | the server as a NativeAOT native library inside the APK (`NativeEntry`: `cnr_start` / `cnr_stop`); `native/` is the C loader `libcnrboot.so` (DT_NEEDED from `libmain.so`, starts the server, in-memory client patches, HTTPS bridge); `Live/` binds libcnrboot's HTTPS bridge (`NativeHttpsSender`, only ever inside a `GatedTransport` of `Cnr.Official`) |
+| `hosts/embedded` | `Cnr.Embedded` (`libcnrsrv.so`) | the server as a NativeAOT native library inside the APK (`NativeEntry`: `cnr_start`, `cnr_stop`, `cnr_set_native_transport`, `cnr_game_state`); `Live/` binds libcnrboot's HTTPS bridge (`NativeHttpsSender`, only ever inside a `GatedTransport` of `Cnr.Official`) |
+| `hosts/embedded/native` | C, `libcnrboot.so` | the loader (DT_NEEDED from `libmain.so`): starts the server, applies the in-memory client patches (`boot.c` tables, `ai_hooks.c` bots, `mapsel.c` map selection), the HTTPS bridge (`https_bridge.c`); pure headers with host self-tests; built and tested by `build-boot.sh` |
 | `patcher` | `cnr-patch` | APK patcher: zip I/O, metadata rewrite, asset pack merge, signing |
 | `tests/Cnr.Tests` | xunit v3 | unit tests on synthetic data, plus real-game tests behind `CNR_*` |
 | `tools/research` | Python + `rvamap` | facts derived from the player's copy; output in `build/research` |
+| `tools/pad` | Python | `axml_inject.py`: adds one `<meta-data>` to a binary AndroidManifest (used for the abandoned Play-Asset-Delivery local-testing experiment, research note 05; not part of the build) |
 | `tools/gen_*.py` | Python | build-time generators of git-ignored `*.g.cs` partials from the player's copy (run by `scripts/build.sh build`): `gen_baked_tables.py` (client-baked online tables, `CNR_BAKED`), `gen_armor_types.py` / `gen_weapon_grades.py` (armor-type and weapon-grade fallback snapshots, `CNR_XAPK`, UnityPy). Never committed; a run without input (or without UnityPy) keeps an existing partial, and the features fall back as documented when none exists |
 | `tools/navgen` | `Cnr.NavGen`, `cnr-navgen` | bot navmesh generator used by the patcher (patch time, from the player's copy; outputs never committed) and its dev CLI |
 | `server/Official` | `Cnr.Official` | read-only official-workshop client code shared by the PC tool and the embedded server's live gallery ([design/workshop-live.md](design/workshop-live.md)): the HTTP send gate and typed builders (A0-A9, G1-G3), the router reply, the one throwaway guest login (account L1 + game-session handshake, gated), a random source and a managed SHA-256. No crypto library, no HttpClient, no P/Invoke; references only the wire primitives of `Cnr.Services` |
@@ -24,8 +26,9 @@
 - **Server code must stay trim- and NativeAOT-safe** (`IsAotCompatible`): it will be compiled for
   `linux-bionic-arm64` and loaded into the game's process. That means:
   - no reflection-based serialization: JSON uses source-generated `JsonSerializerContext`s;
-  - protobuf is written and read with the wire helpers in `Cnr.Core.Wire` (field numbers from the
-    research notes), not with generated classes, so no game schema has to live in the repo;
+  - protobuf is written and read with the wire helpers in `Cnr.Core.Wire` (`WireWriter` / `WireMessage`) and, for the
+    KBE and online payloads, `Cnr.Services.Kbe.ProtoWriter` / `ProtoReader` (field numbers from the research notes),
+    not with generated classes, so no game schema has to live in the repo;
   - no `dynamic`, no runtime code generation, no assembly scanning.
 - **Never block the game.** Unknown calls get a well-formed empty answer and a log line, not an error.
 - **Saves are written atomically** (`AtomicFile`: temp file, flush, rotate five backups, rename) and a file
@@ -47,8 +50,8 @@
   call). Time comes from `IClock`
   so tests (and later the events calendar) can move it.
 - **Logs**: one file per start in `<data>/logs`, ten kept. Every request is logged with sizes, status and
-  duration; unhandled endpoints are easy to find: `FALLBACK` (frontend API, once per endpoint) and `UNHANDLED`
-  (gateway and other HTTP, every call).
+  duration; unhandled endpoints are easy to find: `FALLBACK` (frontend API, once per endpoint), `UNMAPPED` (frontend API
+  request type with no known response type, every call) and `UNHANDLED` (gateway and other HTTP, every call).
 - **Patcher refuses rather than guesses**: exact byte matches, verification of every output entry, and a
   report of every change.
 

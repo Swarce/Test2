@@ -15,7 +15,10 @@ export CNR_PROTOS=build/research/protos/all.fds   # from: scripts/build.sh resea
 scripts/build.sh test
 ```
 
-## Patch, install, run (phone on USB with USB debugging on)
+## PC dev loop: patch, install, run the server on the computer (phone on USB with USB debugging on)
+
+The standalone `cnr-server` runs the same `GameServer` as the phone build; the phone reaches it through `adb reverse`.
+The build the player installs carries the server inside the app instead (next section).
 
 ```bash
 scripts/build.sh patch      # writes deliver/cnr-b01-*.apk and the report
@@ -29,6 +32,71 @@ after that. With several devices attached, set `ANDROID_SERIAL`.
 
 Never uninstall to fix a failed install. `INSTALL_FAILED_UPDATE_INCOMPATIBLE` means the APK was signed with
 another key: restore `~/.config/CNR/` (or point `--key-dir` at it) and patch again.
+
+## Embedded build
+
+What the phone runs: `libcnrsrv.so` (the server, NativeAOT `linux-bionic-arm64`) and `libcnrboot.so` (the C loader),
+both in the arm64 config split. Nothing below puts game data into the repo: the generated files are git-ignored and
+the libraries go to the player privately.
+
+1. **Generated inputs** (git-ignored, from your own copy; each generator keeps an existing output when it cannot read):
+   - `CNR_BAKED=<extractor output> CNR_XAPK=<your copy> scripts/build.sh build` runs `tools/gen_baked_tables.py`
+     (client-baked online tables), `tools/gen_armor_types.py` and `tools/gen_weapon_grades.py` (armor-type and
+     weapon-grade fallback snapshots; UnityPy). Without them the features use their documented fallbacks.
+   - `scripts/build.sh research` (or `tools/research/cnr-research svcmap` then `endpoints`) writes
+     `build/research/endpoints.json`, which `Cnr.Services` embeds when it exists (`-p:CnrEndpointsJson=<path>`
+     overrides the location). Without it the embedded server falls back to the naming rules.
+2. **NativeAOT publish** with the Android NDK (r27c). The .NET 10 SDK does not resolve the bionic ILCompiler packs by
+   itself, so two small files outside the repo supply them (they hold no game data):
+
+   `ilchost.props` (adds the host ILCompiler for the restore):
+
+   ```xml
+   <Project>
+     <ItemGroup Condition="'$(PublishAot)' == 'true'">
+       <PackageReference Include="runtime.linux-x64.Microsoft.DotNet.ILCompiler" Version="10.0.15" />
+     </ItemGroup>
+   </Project>
+   ```
+
+   `nuget.aot.config` (package sources for the bionic runtime pack):
+
+   ```xml
+   <?xml version="1.0" encoding="utf-8"?>
+   <configuration>
+     <packageSources>
+       <add key="nuget" value="https://api.nuget.org/v3/index.json" />
+       <add key="dotnet10" value="https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet10/nuget/v3/index.json" />
+       <add key="dotnet-experimental" value="https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-experimental/nuget/v3/index.json" />
+     </packageSources>
+   </configuration>
+   ```
+
+   ```bash
+   NDK=/path/to/android-ndk-r27c; BIN=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
+   SYSROOT=$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot
+   BIONIC=~/.nuget/packages/microsoft.netcore.app.runtime.nativeaot.linux-bionic-arm64/10.0.15/runtimes/linux-bionic-arm64
+   HOSTILC=~/.nuget/packages/runtime.linux-x64.microsoft.dotnet.ilcompiler/10.0.15
+   P=hosts/embedded/Cnr.Embedded.csproj
+   dotnet restore $P -r linux-bionic-arm64 -p:PublishAot=true \
+     -p:CustomBeforeMicrosoftCommonProps=/path/to/ilchost.props --configfile /path/to/nuget.aot.config
+   dotnet publish $P -c Release -r linux-bionic-arm64 -p:PublishAot=true --no-restore \
+     -p:CustomBeforeMicrosoftCommonProps=/path/to/ilchost.props --configfile /path/to/nuget.aot.config \
+     -p:IlcHostPackagePath=$HOSTILC -p:IlcFrameworkPath=$BIONIC/lib/ -p:IlcFrameworkNativePath=$BIONIC/native/ \
+     -p:SysRoot=$SYSROOT -p:CppCompilerAndLinker=$BIN/aarch64-linux-android24-clang \
+     -p:ObjCopyName=$BIN/llvm-objcopy -p:LinkerFlavor=lld
+   cp hosts/embedded/bin/Release/net10.0/linux-bionic-arm64/publish/Cnr.Embedded.so out/libcnrsrv.so
+   patchelf --set-soname libcnrsrv.so out/libcnrsrv.so
+   ```
+
+   The library exports `cnr_start`, `cnr_stop`, `cnr_set_native_transport` and `cnr_game_state`
+   (`llvm-objdump -T`). Background: [design/embedded-server.md](design/embedded-server.md).
+3. **Loader**: `CNR_NDK=/path/to/android-ndk-r27c hosts/embedded/native/build-boot.sh <outdir>` runs every host
+   self-test, the JNI glue test and builds `<outdir>/libcnrboot.so`. Without `CNR_NDK` it runs the host self-tests
+   only (`scripts/build.sh build` does that).
+4. **Packaging is manual and outside the repo for now**: both libraries go into the arm64 config split next to
+   `libmain.so` (stored), `libmain.so` gets a `DT_NEEDED` entry for `libcnrboot.so`, then `zipalign -f -p 4` and
+   `apksigner` (v1/v2/v3) with the same key as the base (`~/.config/CNR/`). The patcher does not do this step.
 
 ## Logs
 

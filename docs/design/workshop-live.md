@@ -12,9 +12,11 @@ checker); the code is in `server/Official`,
 [embedded-server.md](embedded-server.md), "HTTPS bridge for the live read-only workshop"; module map in
 [MODULES.md](../MODULES.md)). The PC probe tool is described in [workshop-archive.md](../workshop-archive.md).
 
-Everything about the official servers' behaviour on this page is **expected; to be confirmed on a device**. Nothing
-here was ever tested against the official servers from the project's machines: they cannot reach the official FRONTEND
-or the game-session server, and the tests use only synthetic fakes.
+The guest login, the held game session and the live lists ran on the device in embLIVE1-3 (docs/STATUS.md, the
+embLIVE2 and embLIVE3 device results; checklist items 2, 7, 9 and part of 24 below). Every other statement about the
+official servers' behaviour on this page is **expected; to be confirmed on a device**. Nothing here was ever tested
+against the official servers from the project's machines: they cannot reach the official FRONTEND or the game-session
+server, and the tests use only synthetic fakes.
 
 ## Binding decisions (player, 10 December 2026)
 
@@ -56,10 +58,11 @@ or the game-session server, and the tests use only synthetic fakes.
   it in the cache, so the second join works offline.
 - **Every tile, preview and download works for every item** (embLIVE2 fix): the client reads each item's
   `extraData` (tags and coupon price) without checking that it is there. Items without tags used to go out without it,
-  and every tile, preview, download button and follow of such an item threw in the client (209 errors on the device;
-  tiles stopped refreshing while scrolling). Every item the server sends, official or your own, now carries
-  `extraData` (the tags as sent, never a coupon price, so no coupon dialog), and a weapon's property always carries
-  its own `extraData` (the preview reads its level). Expected; to be confirmed on a device.
+  and every tile, preview, download button, follow and list callback of such an item threw in the client (266 errors
+  in embLIVE2: 209 in tiles, preview, download and follow, 57 in the list callbacks; tiles stopped refreshing while
+  scrolling). Every item the server sends, official or your own, now carries `extraData` (the tags as sent, never a
+  coupon price, so no coupon dialog), and a weapon's property always carries its own `extraData` (the preview reads its
+  level). Device-confirmed in embLIVE3: no client NullReferenceException (docs/STATUS.md, embLIVE3 device result).
 - **When anything fails** (no network, a slow answer, the official side refusing): the player simply sees fewer items
   (the local gallery), a default tile instead of a preview, or a "download failed" message for a copy. Nothing hangs
   longer than its budget and no error is turned into a sign-in prompt.
@@ -259,7 +262,7 @@ live feature.
 
 ## Device checklist (Samsung S22)
 
-Every item: **expected; to be confirmed on a device.** Logs to send: `adb logcat` (`CNRBOOT` lines) and
+Every item without a Result: **expected; to be confirmed on a device.** Logs to send: `adb logcat` (`CNRBOOT` lines) and
 `cnr-data/logs/cnr-*.log` (`[live]` lines). Do not send `workshop-live/` (it holds the guest and its token).
 
 | # | Check | How to see it | Result |
@@ -270,9 +273,9 @@ Every item: **expected; to be confirmed on a device.** Logs to send: `adb logcat
 | 4 | First workshop open: router and guest | server log `router OK`, `guest: created`, `[L1] ... first-launch shape`, `guest login OK; token: present (n chars); memory only`, then `game session held open for the workshop: only the stock keep-alive`; the random id and the token appear nowhere in logcat or the external log mirror | |
 | 5 | The first tab shows own shares, then official items, within about 6 s (or on the next tab switch); scrolling pages through several official pages; official-only boards are filled | on screen | |
 | 6 | The Greetings channel is found in the installed game | no `NO_BUSINESS_ID` line in the server log | |
-| 7 | The game-session connection stays open while browsing and closes about 2 minutes after leaving the workshop | `adb shell ss -tn`: one connection to the baseapp while browsing, none 2-3 min after; server log `game session closed: Idle after ...` | |
+| 7 | The game-session connection stays open while browsing and closes about 2 minutes after leaving the workshop | `adb shell ss -tn`: one connection to the baseapp while browsing, none 2-3 min after; server log `game session closed: Idle after ...` | done: held 825 s, closed `Idle` 120 s after leaving the workshop (server log; `ss` not checked) — STATUS.md, embLIVE3 device result |
 | 8 | Selection window (30 per page): scroll; pages of 30 keep coming | on screen | |
-| 9 | Official lists keep working for 10+ minutes of browsing: no `token refused` line; `game session: tick N sent ...; ack N ms` lines every 16 s. Restart the game: a new login on the first workshop open (no stored token) | server log; status page `guest logins: this run 1 of 8` after the restart | |
+| 9 | Official lists keep working for 10+ minutes of browsing: no `token refused` line; `game session: tick N sent ...; ack N ms` lines every 16 s. Restart the game: a new login on the first workshop open (no stored token) | server log; status page `guest logins: this run 1 of 8` after the restart | 10-minute part done: open 602 s, 37 ticks and 37 acks, 69 official reads, no 401 (STATUS.md, embLIVE2 device result); the restart part is open |
 | 10 | A board whose length is a multiple of 12 ends cleanly, with no repeated first page | on screen | |
 | 11 | Previews and creator icons load; a second visit loads from the cache (no new `https:` lines); airplane mode mid-browse: tiles fall back, the gallery stays usable, no hang, no crash | on screen, logcat | |
 | 12 | "Use" an official weapon, skin, map, armor, map prefab and suit: they appear in own files, work in game, and keep working in airplane mode and after deleting `workshop-live/cache/`; only file GETs (and a by-id read when the item was not cached) are logged for the copy, never an official copy call | on screen, server log | |
@@ -287,7 +290,7 @@ Every item: **expected; to be confirmed on a device.** Logs to send: `adb logcat
 | 21 | Send the app to the background for 3 minutes from a workshop scene | server log `game session closed: Idle (no workshop use for 120 s; the app is in the background ...)` about 2 minutes after leaving (or `Stalled` if Android froze the app; then the next list logs in at once, no `SETTLE`); logcat `CNRBOOT trace: hooked clientapp::OnApplicationPause`; coming back within a minute keeps the session open | |
 | 22 | If a `token refused` line appears, send the whole `[live]` block: it carries the class, the token's age and the tick / ack counts, which decide whether the token is tied to the session (H1) or has a fixed lifetime (H2) | server log | |
 | 23 | A 30-minute browse: `guest logins: this run 1 of 8` on the status page; no `SESSION_DROPPED_REPEAT` | status page, server log | |
-| 24 | Scroll the Hot board, the recommendations, a tag list and the selection window for several pages; open previews and press download on untagged official items | no `NullReferenceException` in `UGCItemInfo.InitUGCData`, `UGCPreviewWindow.ShowDetailPanel`, `OnDownloadBtnClicked` or `CallRemoteServiceAsCoroutine` in logcat; tiles keep their pictures; the download goes the normal (free) way, never a coupon dialog | |
+| 24 | Scroll the Hot board, the recommendations, a tag list and the selection window for several pages; open previews and press download on untagged official items | no `NullReferenceException` in `UGCItemInfo.InitUGCData`, `UGCPreviewWindow.ShowDetailPanel`, `OnDownloadBtnClicked` or `CallRemoteServiceAsCoroutine` in logcat; tiles keep their pictures; the download goes the normal (free) way, never a coupon dialog | no-NRE part done: no client NullReferenceException (STATUS.md, embLIVE3 device result); pictures and the free download path are open |
 | 25 | Share one of your own creations (untagged and tagged), then find it in the gallery, open it, follow its author | on screen; no exception in logcat | |
 | 26 | At start: the loader hands over the scene signal | logcat `CNRBOOT game state: libcnrsrv takes scene changes (workshop presence)` | |
 | 27 | Stay in the workshop for 10 minutes editing your own files without opening a list | no `game session closed: Idle` while inside; status page `in the workshop for ...`; after going back to the lobby, `game session closed: Idle ... left the workshop 120 s ago` about 2 minutes later | |

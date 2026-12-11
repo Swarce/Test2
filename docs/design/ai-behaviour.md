@@ -1,4 +1,10 @@
-# Bot behaviour: player-like movement and a fairer aim (design, not built yet)
+# Bot behaviour: player-like movement and a fairer aim (Tier 1-3 and Bots v2 built)
+
+Status: Tier 1-3 shipped in embMATCH6 and ran clean on a device (docs/STATUS.md, embMATCH6 device result: all AI words
+applied, `t3: 5 hooks installed`, frame rate held, no anomaly); Bots v2 (embMATCH7 below) ran in the embMATCH7 preview
+(embMATCH7 preview device result: the player reports everything works except an unrelated store shelf). How hard and
+how fair the bots feel, and each individual tuning, stay expected; to be confirmed on a device by the player. The
+sections up to "Recommendation" are the original design, kept as written.
 
 Research and design workflow wf_b44f1300-d54 (2 researchers, 1 designer, 1 verifier), 2026-12-07. Every expect word
 was read from the decrypted dump and every new word decoded with capstone; the verifier re-checked all of them.
@@ -124,7 +130,8 @@ Risk: Medium. OnDamaged calls PickAndRoll (0x3230D68/0x323109C) and can override
 Loader code in `hosts/embedded/native/ai_hooks.c` (platform-free parts in `ai_pure.h`, host-tested by
 `ai_selftest.c` from `build-boot.sh`). Goal: "hard but fair". Bots should be about a third as lethal as stock (today
 about a tenth), through accuracy and turning, not damage multipliers, and they should not track or acquire through walls.
-Everything below is **expected; to be confirmed on a device**. Nothing here has run on a device yet.
+It ran in the embMATCH7 preview on a device (see Status at the top); the effect of each item below on how the bots
+play is **expected; to be confirmed on a device**.
 
 ### Install groups
 

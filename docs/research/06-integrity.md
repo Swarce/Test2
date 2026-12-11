@@ -254,3 +254,18 @@ still passes. KEEP `libhtp2cppdecode.so` and `libhtpseek.so` byte-for-byte.
 
 Sequencing note: builds are serialized (one at a time). Stage A is cut as the next build only after the emb28
 shop fix is confirmed on-device, so an unverified shop change is not stacked under the anti-tamper work.
+
+## Outcome (2026-12-06; recorded in docs/STATUS.md)
+
+- **Stage A worked** (STATUS, "emb-htA RESULT"): the managed watchdog defang stopped the HTProtect tamper response;
+  the previously fatal PAD byte-patch survived the file check.
+- **Stage B worked** (STATUS, "emb-htB RESULT"): `libNetHTProtect.so`, `libhtpcrash.so` and `libnms.so` are hollow
+  JNI stubs in the patched APK; the game boots clean with no UnsatisfiedLinkError. `libhtp2cppdecode.so` and
+  `libhtpseek.so` stay byte-for-byte (they decode the code).
+- **emb-htC** (STATUS, embINV3) dropped the seccomp anti-kill thread and the GOT guard, which the hollow stubs made
+  unnecessary; the `QueryAndroidPackState -> 0` word it also dropped was restored in embINV4, because it is the ff_late
+  mode-availability lever (research/05), not a canary.
+- **Correction of the library classification above**: `libpglarmor.so`, `libbuffer_pgl.so`, `libfile_lock_pgl.so`
+  and `libapminsighta/b.so` are ByteDance SDK libraries (geckox, APM, xz decompression), not NetEase detectors, and are
+  left alone (STATUS, emb-htA notes). The real detector stack was `libNetHTProtect.so`, `libnms.so` and
+  `libhtpcrash(_dumper).so`. The sections above that list them as part of the protection stack are kept as written.

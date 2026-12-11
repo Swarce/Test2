@@ -11,7 +11,7 @@ descriptors by `RealGameTests.Server_replies_conform_to_the_games_own_schemas` w
 | Account | frontend service `account` | [protocol/account.md](protocol/account.md) |
 | Gateway (NetworkV2) | `POST {gateway}/{path}`, raw protobuf, `authorization` header | [protocol/frontend.md](protocol/frontend.md#gateway-networkv2) |
 | KBEngine | TCP to the `KBE` server from the router | [protocol/kbe.md](protocol/kbe.md) |
-| Resources / patches | HTTP GET to `RESOURCE` / `STORAGE` | 404: the game keeps its cached copy (the IFix fetch on `RESOURCE` uses `https://` and never reaches the server) |
+| Resources / patches | HTTP GET to `RESOURCE` / `STORAGE` | 404 unless a file was placed under `cnr-data/patches/` (`PatchService`; none is): the game keeps its cached copy. The IFix fetch on `RESOURCE` uses `https://` and never reaches the server; workshop files on `STORAGE` / S3 are served by `UgcGetRouter` |
 
 `{front}` is one of three URLs compiled into the game; the patcher makes all three `http://127.0.0.1:15030`.
 The game allows plain HTTP (`insecureHttpOption = 2`, research note 02).

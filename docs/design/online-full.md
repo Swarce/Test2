@@ -272,8 +272,8 @@ The type segment of every S3 path is the client's C# enum name (`UserFileWeapon`
 builders call `Enum.ToString()`, not the proto OriginalName `UserFile_Weapon`, which the router still accepts
 defensively. Expected; to be confirmed on a device.
 MD5 (of the gunzipped content) and SHA-1 are managed code, because the OpenSSL shim is absent in the game process. The
-per-account secret (prop 14) lets the client's download path run. The editors themselves still need the `ff_late`
-pack fix (loader track).
+per-account secret (prop 14) lets the client's download path run. The editors load since the PAD-off base (embONL1b
+device result: the workshop opens and saves).
 
 ### 3.10 KBE misc and single mode
 
@@ -310,7 +310,8 @@ the typed-empty fallback (rank and battle-season boards, account screens, dun-16
 
 Skin and card chest grade weights, duplicate and card debris rates, the card exchange cost 50, component exchange
 rates, badge roll odds and the three-day chance-up window, the custom armor item count 3; the FestivalGacha
-stand-in pool and exchange, the coupon price of special offers and rebuild cards (a flat 100), the GemBoost days
+stand-in pool and exchange, the coupon price of special offers and rebuild cards (a flat 100; the fixed-name products are charged their price
+from the client's coupon price table, which is not inferred), the GemBoost days
 (15) and the VIP days per product; battle-pass task progress mapping, the "Classic" mode set, extra-gift contents,
 growth-fund gems, the upgrade cost 0; homeland starter amounts, fish quality weights, the prayer pool, Colee pity and
 amounts; guild upgrade spending its funds, bot replies, NPC guild contents, the mail expiry of 365 days; the UGC week
@@ -330,7 +331,8 @@ and the cap for types without a slot limit. Each is a named constant in its feat
 * Chest-driven battle-pass tasks and level speed-up key 2 (no hook from the chest handler); season tasks that need a
   ranked or survival season; achievement tasks whose data the server never receives.
 * Guild-battle lobby notifies, bot member activity, the CHAT TCP service.
-* UGC preview downloads (404), BuySuit from other players, election and reviewer tools.
+* Previews and items of other players come only through the live official workshop until the servers close
+  ([workshop-live.md](workshop-live.md)); without it they are 404. Election and reviewer tools stay refused.
 * PurchaseWithCoupon: the novice packs (`Newbie2:1..4`) and the rookie benefits pack (`MARKET_SPECIAL_2`) answer
   InvalidProduct (their contents are not known offline); data-driven storefronts (gem / coin packs of
   RechargeManager, the ad-free card, ice-fishing and Xmas lucky packs, InAppGift) answer InvalidProduct unless their
@@ -362,5 +364,5 @@ All items: expected; to be confirmed on a device.
    relogin), join an NPC guild, a guild chat line shows.
 9. Friends: add a bot, chat and see the bot reply, unread count. Mail: collect the welcome mail (items applied), clear.
 10. Single mode: medkit, bullet and respawn work; continue after a relogin.
-11. UGC (after the `ff_late` fix): create a custom weapon, save it, relogin, a custom user icon, share and copy a map,
+11. UGC: create a custom weapon, save it, relogin, a custom user icon, share and copy a map,
     a custom-mode room on an own map.

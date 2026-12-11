@@ -1,5 +1,12 @@
 # 05 Asset delivery
 
+**Current answer (2026-12-10).** The patcher turns Play Asset Delivery off in every base it makes (`PadOff`, "PAD off
+in every patched base" at the end), so each ff_late bundle loads from its plain catalog location inside the APK; and
+`libcnrboot.so` keeps the `QueryAndroidPackState -> 0` word (`hosts/embedded/native/boot.c`, EARLY_STUBS), the lever
+that makes the extra game modes available. Device result: no PAD misses, the workshop opens and saves (docs/STATUS.md,
+embONL1b device result). The catalog rewrite and the local-testing pack below were abandoned. The sections below are
+the history, in order; statements they make that this supersedes are marked.
+
 ## Findings
 
 - Addressables catalog (`assets/aa/catalog.json`) uses the standard `AssetBundleProvider`; every bundle's
@@ -39,7 +46,7 @@ the device log and the data structures, not from reading those method bodies.
 
 ## Confidence
 
-Medium until seen on a device. The InstallTime relabel is expected to stop the Play download and let the
+(Superseded: see "Current answer" at the top.) Medium until seen on a device. The InstallTime relabel is expected to stop the Play download and let the
 bundles load from the APK; to be confirmed on the next device run.
 
 ## Device finding (2026-12-05): ff_late is gated by explicit game code, not the catalog
@@ -121,9 +128,11 @@ Disassembly of `AddressablesPlayAssetDelivery.PlayAssetDeliveryRuntimeData` (run
 Consequence: forcing `GetAssetPackPath` (or `ArePackBundlesReady`, or the transform) to a "ready" value does
 **not** make the bundles load, because the provider re-resolves every bundle through `File.Exists`, and the 53
 `ff_late` bundles are zip entries inside `base.apk` (`assets/aa/Android/*.bundle`), not loose files. The PAD
-provider cannot load a bundle from inside the APK. So **ff_late is not fixable from `libcnrboot.so`.**
+provider cannot load a bundle from inside the APK. So **ff_late is not fixable from `libcnrboot.so`.** (Superseded:
+with PAD off the bundles take their plain in-APK catalog locations, and libcnrboot's `QueryAndroidPackState -> 0`
+covers the mode gate; see "Current answer" at the top.)
 
-The clean fix is a **build-time catalog rewrite in the patcher** (needs the local APK via `CNR_XAPK`):
+The clean fix (abandoned for PAD off) is a **build-time catalog rewrite in the patcher** (needs the local APK via `CNR_XAPK`):
 repoint the 53 `ff_late` bundle locations in the Addressables catalog from `PlayAssetDeliveryAssetBundleProvider`
 (PAD/loose-file) to the normal `AssetBundleProvider` with their in-APK `jar:file://…/base.apk!/assets/aa/Android/<name>.bundle`
 InternalIds — i.e. exactly how the other 118 bundles already load from inside the APK. That also removes the
@@ -210,4 +219,6 @@ produces, with or without `--ff-late`, `--skip-asset-packs` and the nav step: th
 re-reads the output and fails the build if either file still turns PAD on, or if a listed pack bundle is not inside
 the APK. The nav step only appends `AssetBundleProvider`/`BundledAssetProvider` entries to `catalog.json` and never
 touches either file, and the PAD check runs after the nav verify. The 2026-12-05 failure of the empty list came
-from emptying it while the PAD init was still on. Expected; to be confirmed on a device.
+from emptying it while the PAD init was still on. The PAD-off base was device-confirmed in embONL1b (no PAD misses;
+docs/STATUS.md); the patcher step itself produced the same two files and is expected to behave the same, to be
+confirmed on a device with a base it made.

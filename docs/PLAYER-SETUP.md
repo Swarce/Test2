@@ -1,9 +1,10 @@
 # Player setup
 
-> **Not ready for your main install yet.** Build 01 is a developer test: the game starts and logs in to the
-> local server, but does not reach the lobby (expected; to be confirmed on a device). Following these steps
-> replaces the Play version on your phone. Only do it if you are testing, or after you have done the backup
-> and read the rollback section.
+> **Still a test setup.** The current builds run the server inside the game, so the phone needs no computer once
+> installed; what works on a device is listed at the top of [STATUS.md](STATUS.md#current-state). One step is not
+> in the repository's tools yet: adding the embedded server split (step 5) is done by hand. Following these steps
+> replaces the Play version on your phone. Only do it if you are testing, or after you have done the backup and read
+> the rollback section.
 
 ## What you need
 
@@ -44,11 +45,13 @@ Google Play downloads part of the game after install: an asset pack named `ff_la
 93 MB), stored with the app's private files under `assetpacks/ff_late/1362/1362/`. Open the game once on
 Wi-Fi first so the download is complete.
 
-**This step has no tested, documented method yet.** The folder is in app-private storage, which normal file
-managers and `adb backup` cannot read on current Android versions; tools with root or elevated access can.
-A patched (re-signed) app will never get this pack from Google Play again, so a copy is needed. Until a
-tested method is written here, `--skip-asset-packs` patches without it (the affected content will be
-missing).
+**Only needed when your base APK lacks the pack's bundles.** The patcher turns Play Asset Delivery off in every
+base it makes (research note 05, "PAD off in every patched base") and checks whether every bundle the pack lists is
+inside the APK: if so, its report says `asset packs: all … bundles … are already inside the APK` and no `ff_late` copy
+is needed. If bundles are missing, it stops and asks for `--ff-late`; then a copy is needed, and **this has no
+tested, documented method yet**: the folder is in app-private storage, which normal file managers and `adb backup`
+cannot read on current Android versions; tools with root or elevated access can. A patched (re-signed) app never gets
+this pack from Google Play.
 
 ## 4. Patch
 
@@ -56,29 +59,37 @@ missing).
 CNR_XAPK=game CNR_FF_LATE=path/to/ff_late scripts/build.sh patch
 ```
 
+`scripts/build.sh patch` asks for `CNR_FF_LATE`. Without a copy (step 3), build once and call the patcher directly:
+`scripts/build.sh build && dotnet patcher/bin/Release/net10.0/cnr-patch.dll --input game --out deliver`.
+
 The first run creates your signing key in `~/.config/CNR/`. **Back up that folder.** Every future build must
 be signed with the same key to install over the current one and keep your progress. If an install ever fails
 with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, the key is different: restore the folder and patch again. **Do not
 uninstall to get around it**; that deletes the game's data.
 
-## 5. Install (first time)
+## 5. Add the embedded server
+
+The game needs the server inside the app: the arm64 config split must carry `libcnrsrv.so` and `libcnrboot.so`, with
+`libmain.so` loading the loader. **This is a manual step outside the repository's tools for now** (how the libraries
+are built and packed: [DEV-LOOP.md](DEV-LOOP.md#embedded-build)). The split must be signed with your key, like the
+base from step 4.
+
+## 6. Install (first time) and play
 
 The patched app is signed with your key, so Android will not install it over the Play version. Uninstall the
-Play version once (this deletes its local data), then install:
+Play version once (this deletes its local data), then install the patched base with the embedded split:
 
 ```bash
 adb uninstall com.joydo.minestrikenew
-scripts/build.sh install
+adb install-multiple -r deliver/cnr-b01-base.apk path/to/embedded-config.arm64_v8a.apk
 ```
 
-## 6. Run (build 01: server on the computer)
+Then start the game on the phone; no computer is needed while playing. Saves and logs are in the app's files
+(`cnr-data/`); see [DEV-LOOP.md](DEV-LOOP.md#logs) for the logs to collect. Later builds install the same way over
+this one (`-r` keeps your data).
 
-```bash
-scripts/build.sh server     # leave it running
-scripts/build.sh reverse    # lets the phone reach it over USB; again after replugging
-```
-
-Then start the game on the phone. See [DEV-LOOP.md](DEV-LOOP.md) for the logs to collect.
+Developers can instead install the patcher's own split (`scripts/build.sh install`) and run the server on the
+computer (`scripts/build.sh server`), as described in [DEV-LOOP.md](DEV-LOOP.md).
 
 ## Going back to the original
 
