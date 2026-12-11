@@ -1706,3 +1706,15 @@ confirmed on a device.
   skipped. libcnrsrv.so rebuilt with build-srv13.sh (generators OK), sha256 584d2531…; libcnrboot.so rebuilt with
   build-boot.sh (all host self-tests pass), sha256 fce97f85…. Exports: cnr_start, cnr_stop, cnr_set_native_transport,
   cnr_game_state; cnrboot_https_init / _request / _free / _state / _transport.
+- Patch step: `scripts/build.sh patch` no longer requires CNR_FF_LATE; the patcher names the pack when one is missing.
+
+<a id="embpol1"></a>**embPOL1 build (2026-12-11)** — the polish pass in a delivered build. Config split
+`cnr-b01embPOL1-config.arm64_v8a.apk` = the embLIVE3 split with libcnrsrv.so 584d2531… and libcnrboot.so fce97f85…
+replaced (both checked inside the signed APK); the base stays `cnr-b01embONL1b-base.apk`. Signed v1/v2/v3 with the
+project key (cert bfa12fc0…4928); install both together over the current build to keep the save. Expected; to be
+confirmed on a device. What to look for in the next log:
+- fewer or no refused hooks at start (the slab), with the map selection guard, the NetworkLogic::Start reset and the
+  scene-change signal installed;
+- the battle pass, sign-in and events keep their progress (window rule back to "roll only after it ended");
+- the live workshop behaves as in embLIVE3 (held session, ticks acked, idle close after leaving, no NREs);
+- no new errors from the save, UGC or official-client paths.

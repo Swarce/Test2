@@ -59,8 +59,8 @@ this pack from Google Play.
 CNR_XAPK=game CNR_FF_LATE=path/to/ff_late scripts/build.sh patch
 ```
 
-`scripts/build.sh patch` asks for `CNR_FF_LATE`. Without a copy (step 3), build once and call the patcher directly:
-`scripts/build.sh build && dotnet patcher/bin/Release/net10.0/cnr-patch.dll --input game --out deliver`.
+`CNR_FF_LATE` is optional: leave it out when your copy already holds the pack (step 3). If the pack is
+missing, the patcher stops and names it.
 
 The first run creates your signing key in `~/.config/CNR/`. **Back up that folder.** Every future build must
 be signed with the same key to install over the current one and keep your progress. If an install ever fails

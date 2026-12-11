@@ -21,7 +21,7 @@ usage: scripts/build.sh <command>
               tools/gen_weapon_grades.py; both need UnityPy and keep an existing snapshot when they cannot read)
   test        run the tests; real-game tests run when CNR_XAPK / CNR_FF_LATE / CNR_PROTOS are set
   server      run the standalone server on 127.0.0.1:15030 (data in ./cnr-data)
-  patch       patch your game: needs CNR_XAPK and CNR_FF_LATE; writes ./deliver
+  patch       patch your game: needs CNR_XAPK (CNR_FF_LATE when the pack is not in it); writes ./deliver
   install     adb install-multiple ./deliver/*.apk, then forward the server ports (adb reverse)
   reverse     only forward the server ports to a connected phone (adb reverse)
   research    run tools/research end to end (needs CNR_XAPK, CNR_CPP2IL, Python deps)
@@ -85,9 +85,12 @@ server() {
 
 patch() {
   : "${CNR_XAPK:?set CNR_XAPK to your copy of the game (.xapk or a folder with base.apk + split_config.arm64_v8a.apk)}"
-  : "${CNR_FF_LATE:?set CNR_FF_LATE to the ff_late asset pack copied from your phone (folder or zip)}"
+  # CNR_FF_LATE is optional: a copy whose base already holds the ff_late bundles needs no pack, and the patcher
+  # says so (and how to get the pack) when one is missing.
+  local ff=()
+  [ -n "${CNR_FF_LATE:-}" ] && ff=(--ff-late "$CNR_FF_LATE")
   build
-  dotnet "patcher/bin/$CONFIG/net10.0/cnr-patch.dll" --input "$CNR_XAPK" --ff-late "$CNR_FF_LATE" --out "$ROOT/deliver" "$@"
+  dotnet "patcher/bin/$CONFIG/net10.0/cnr-patch.dll" --input "$CNR_XAPK" "${ff[@]}" --out "$ROOT/deliver" "$@"
 }
 
 reverse() {
