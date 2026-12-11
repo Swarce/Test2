@@ -546,6 +546,79 @@ static void w2_t4b_far(void) {
     printf("ok   W2 T4b verdict (damage / %.0f s without), H_FAR site 0x322EA68 D102C3FF, PatrolState look constants\n", HNS_T4B_WAIT_S);
 }
 
+// N2: fair bot seekers against a disguised human hider (hns_pure.h "N2").
+static void n2_fair_human(void) {
+    // disguise levels from the stock getters
+    CHECK(hns_disguise_level(0, 0) == HNS_HD_NONE && hns_disguise_level(0, 1537) == HNS_HD_DISGUISED &&
+          hns_disguise_level(1, 0) == HNS_HD_HIDDEN && hns_disguise_level(1, 24) == HNS_HD_HIDDEN, "disguise levels");
+    CHECK(!strcmp(hns_hd_name(HNS_HD_NONE), "undisguised") && !strcmp(hns_hd_name(HNS_HD_HIDDEN), "hidden") &&
+          !strcmp(hns_hd_name(-1), "?"), "level names");
+    CHECK(!strcmp(hns_hwhy_name(HNS_HWHY_CLOSE), "close") && !strcmp(hns_hwhy_name(HNS_HWHY_MOVED), "moved") &&
+          !strcmp(hns_hwhy_name(HNS_HWHY_SHOT), "shot") && !strcmp(hns_hwhy_name(0), "-"), "reason names");
+    // the values: the close range is the bot hiders' detection range; small move, few seconds, found window
+    CHECK(HNS_DETECT_M == 5.0f && HNS_HMOVE_M == 1.0f && HNS_HTELL_S == 3.0f && HNS_HFOUND_S == 10.0f && HNS_HUMAN_EVERY == 0.1f,
+          "N2 constants");
+    CHECK(HNS_HMOVE_M > 0.8661f, "a grid snap (half a cell per axis, sqrt(3)/2 m) is not a move");
+    hns_human_t h; memset(&h, 0, sizeof h);
+    // motion: the first sample anchors; small drift is not a move; > 1 m is; a teleport re-anchors without a tell
+    float p0[3] = { 50.f, 5.f, 50.f }, p1[3] = { 50.5f, 5.f, 50.5f }, p2[3] = { 50.7f, 5.f, 50.6f }, p3[3] = { 51.0f, 5.f, 50.6f };
+    CHECK(!hns_human_sample(&h, p0, 100.f) && h.has_anchor && h.moved_t == 0.f, "first sample anchors");
+    CHECK(!hns_human_sample(&h, p1, 100.1f) && !hns_human_sample(&h, p2, 100.2f), "0.71 / 0.92 m from the anchor: no move");
+    CHECK(hns_human_sample(&h, p3, 100.3f) && h.moved_t == 100.3f && h.anchor[0] == 51.0f, "1.17 m: a move, re-anchored");
+    CHECK(!hns_human_sample(&h, p3, 100.4f), "standing still after the move");
+    float tp[3] = { 80.f, 5.f, 80.f };
+    CHECK(!hns_human_sample(&h, tp, 100.5f) && h.moved_t == 100.3f && h.anchor[0] == 80.f, "a teleport: re-anchored, no tell");
+    float nanp[3] = { NAN, 0.f, 0.f };
+    CHECK(!hns_human_sample(&h, nanp, 100.6f) && h.anchor[0] == 80.f, "a non-finite sample is ignored");
+    float up[3] = { 80.f, 6.5f, 80.f };
+    CHECK(hns_human_sample(&h, up, 100.7f), "a 1.5 m jump up counts (3D)");
+    // tells: within 3 s; a shot is preferred over a move
+    CHECK(hns_human_tell(&h, 103.6f) == HNS_HWHY_MOVED && hns_human_tell(&h, 103.7f) == HNS_HWHY_NONE, "moved tell lasts 3 s");
+    hns_human_fired(&h, 103.0f);
+    CHECK(hns_human_tell(&h, 103.5f) == HNS_HWHY_SHOT && hns_human_tell(&h, 105.99f) == HNS_HWHY_SHOT &&
+          hns_human_tell(&h, 106.0f) == HNS_HWHY_NONE, "shot tell lasts 3 s and wins over a move");
+    CHECK(hns_human_tell(&h, 102.0f) == HNS_HWHY_MOVED, "a shot in the future (clock went back) is ignored");
+    // acquisition in view
+    memset(&h, 0, sizeof h);
+    CHECK(hns_human_acq(&h, -1, 10.f) == HNS_HACQ_NO, "not a hider: never");
+    CHECK(hns_human_acq(&h, HNS_HD_NONE, 10.f) == HNS_HACQ_NORMAL, "undisguised: a normal target");
+    CHECK(hns_human_acq(&h, HNS_HD_DISGUISED, 10.f) == HNS_HACQ_NO && hns_human_acq(&h, HNS_HD_HIDDEN, 10.f) == HNS_HACQ_NO,
+          "disguised or hidden, still, not found: not acquired in view (the embROOM1 case)");
+    h.moved_t = 9.f;
+    CHECK(hns_human_acq(&h, HNS_HD_DISGUISED, 10.f) == HNS_HACQ_MOVED && hns_human_acq(&h, HNS_HD_DISGUISED, 12.5f) == HNS_HACQ_NO,
+          "a move within 3 s: acquired (moved)");
+    hns_human_fired(&h, 11.f);
+    CHECK(hns_human_acq(&h, HNS_HD_HIDDEN, 11.5f) == HNS_HACQ_SHOT, "fired: acquired (shot)");
+    CHECK(hns_hacq_detect_why(HNS_HACQ_SHOT) == HNS_HWHY_SHOT && hns_hacq_detect_why(HNS_HACQ_MOVED) == HNS_HWHY_MOVED &&
+          hns_hacq_detect_why(HNS_HACQ_FOUND) == HNS_HWHY_NONE && hns_hacq_detect_why(HNS_HACQ_NORMAL) == HNS_HWHY_NONE,
+          "only a tell counts as a detection");
+    // found: normal combat for 10 s after the last detection / sighting / hit
+    hns_human_found(&h, HNS_HWHY_CLOSE, 20.f);
+    CHECK(h.why == HNS_HWHY_CLOSE && hns_human_is_found(&h, 29.9f) && !hns_human_is_found(&h, 30.f), "found for 10 s");
+    CHECK(hns_human_acq(&h, HNS_HD_HIDDEN, 25.f) == HNS_HACQ_FOUND, "found: acquired whatever the disguise");
+    hns_human_found(&h, 0, 28.f);
+    CHECK(h.why == HNS_HWHY_CLOSE && hns_human_is_found(&h, 37.f), "a refresh keeps the reason and extends the window");
+    CHECK(hns_human_acq(&h, HNS_HD_DISGUISED, 38.1f) == HNS_HACQ_NO, "after the window: disguised again");
+    // close-range detection: a disguise, not found, no episode, not in the cooldown
+    memset(&h, 0, sizeof h);
+    CHECK(hns_human_close_due(&h, HNS_HD_DISGUISED, 0, 0.f, 5.f) && hns_human_close_due(&h, HNS_HD_HIDDEN, 0, 0.f, 5.f),
+          "disguised (not only hidden) human: close detection runs (the old rule needed state 1)");
+    CHECK(!hns_human_close_due(&h, HNS_HD_NONE, 0, 0.f, 5.f) && !hns_human_close_due(&h, -1, 0, 0.f, 5.f), "undisguised / no hider: no");
+    CHECK(!hns_human_close_due(&h, HNS_HD_DISGUISED, 1, 0.f, 5.f) && !hns_human_close_due(&h, HNS_HD_DISGUISED, 0, 6.f, 5.f),
+          "episode running / cooldown: no");
+    hns_human_found(&h, HNS_HWHY_MOVED, 4.f);
+    CHECK(!hns_human_close_due(&h, HNS_HD_DISGUISED, 0, 0.f, 5.f), "already found: no");
+    CHECK(hns_detect_chance(0.7f) > 0.f && hns_detect_chance(4.0f) > 0.f && hns_detect_chance(5.0f) == 0.f &&
+          hns_detect_chance(25.f) == 0.f, "the close range is the bot hiders' 5 m (device: d=0.7..4.0)");
+    // T4b damage events
+    CHECK(hns_human_hit(100, 76, HNS_HD_DISGUISED) && hns_human_hit(24, 0, HNS_HD_HIDDEN) && hns_human_hit(100, 80, HNS_HD_NONE),
+          "a drop while a hider");
+    CHECK(!hns_human_hit(100, 100, HNS_HD_DISGUISED) && !hns_human_hit(80, 100, HNS_HD_DISGUISED) && !hns_human_hit(-1, 50, 1) &&
+          !hns_human_hit(100, -1, 1) && !hns_human_hit(100, 50, -1) && !hns_human_hit(0, 0, 1), "no drop / unknown / not a hider");
+    printf("ok   N2 fair seekers: disguised human only close (%.0f m), moved > %.0f m / fired within %.0f s, or found (%.0f s); "
+           "undisguised normal; T4b hits\n", HNS_DETECT_M, HNS_HMOVE_M, HNS_HTELL_S, HNS_HFOUND_S);
+}
+
 int main(void) {
     w0_switch();
     label_word();
@@ -569,6 +642,7 @@ int main(void) {
     w2_flee();
     w2_sweep();
     w2_t4b_far();
+    n2_fair_human();
     if (g_bad) { printf("hns self-test FAILED\n"); return 1; }
     printf("hns self-test passed\n");
     return 0;

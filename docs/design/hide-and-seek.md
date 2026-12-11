@@ -1,6 +1,6 @@
 # Hide and seek (GameMode 7) offline
 
-Status: **W0, W1, W2 (basic) and W3 in the loader** (embROOM1 work in progress, 2026-12-11). Not in a delivered build
+Status: **W0, W1, W2 (basic), W3 and N2 (fair seekers against a disguised player, embNAV2) in the loader** (embROOM1 work in progress, 2026-12-11). Not in a delivered build
 yet; everything below about device behaviour is expected; to be confirmed on a device. The research design is
 `DESIGN_browser_hns_polish.md` Part C with the checker's K3/K4 and the user decisions of 2026-12-10 (outside the repo).
 RVAs are libil2cpp.so 18.6.0 arm64; no game code is copied here.
@@ -171,7 +171,8 @@ only on transitions (a hide, an unhide, a death, a seeker placed), at most one h
   (`hns_pick_hider_birth`); `hns: hider bot=.. stood by seeker birth .. -> moved to hider birth ..`. Maps without
   hider births (33) move nothing. Births are read once per match (`hns: births on this map: N seeker, M hider`).
 - **Targeting (H_CHK):** hiders never acquire. Seekers, in the seek phase only, acquire the nearest hider that is not
-  hidden (bot hiders by our state, the human by the stock getter and `GetTeam` = 5) within 25 m, inside the view cone
+  hidden (bot hiders by our state; the human hider by the N2 rule since embNAV2, see
+  [N2](#n2-fair-bot-seekers-against-a-disguised-player-embnav2)) within 25 m, inside the view cone
   (CheckEnemy's angle, full cone) and with a clear eye line (`Physics.Linecast`, ~enemyLayer as the stock code), then
   `SetTarget` and true, so the stock state machine enters AttackState. The stock enemy list stays empty in mode 7
   (`AILogic::RandomPlayer` uses the cop list for teams 4/5).
@@ -322,7 +323,8 @@ W2 therefore needs one new hook, one look for patrolling seekers, and no new sta
 - **Engage:** acquisition stays W1's H_CHK (a visible hider in the view cone with a clear line, 25 m) and the stock
   AttackState shoots. A hider found by detection now runs (above) and the seeker walks to where it was, so H_CHK picks it
   up as soon as it is in view.
-- **The hidden human (risk T4b):** detection now also covers the human while a hider and hidden (`GetHideNSeekState`
+- **The hidden human (risk T4b):** (superseded by [N2](#n2-fair-bot-seekers-against-a-disguised-player-embnav2): the
+  device showed the human acquired outside this rule while disguised; the text below is the W2 version) detection now also covers the human while a hider and hidden (`GetHideNSeekState`
   = 1 through the stock getter), with the same chance and line rule. The finding seeker then targets the human (H_CHK
   answers true for that seeker while the episode runs, so SearchState switches to AttackState), and the controller reads
   the human's HP (`NetworkCharacter::GetHP` 0x32A735C) for 6 s: `hns: T4b: the hidden human took damage ...` or `hns:
@@ -390,6 +392,84 @@ PatrolState wiring, and (real game) that 0x322EA68 is encrypted on disk and the 
    decides the human flush-out fallback).
 5. Round end: `hns: W2 round end: ...` with spots and arrivals close to the number of bot hiders, frame time unchanged
    (at most 4 Linecasts and 3 SetDestination calls per frame from W2).
+
+## N2: fair bot seekers against a disguised player (embNAV2)
+
+Loader only (`hns_pure.h` "N2", `hns_bots.c`, two calls in `ai_hooks.c`); functional, outside the cnr_diag gate; team
+modes are untouched (everything runs for tracked mode-7 bots only). Expected; to be confirmed on a device.
+
+### What the device showed and which path it was
+
+embROOM1 (log 11_12-00-59, STATUS #embroom1-device): the player hid as a block and a bot seeker shot them after every
+bot hider was dead, while the round end said `human detections=0 T4b hit=0 no-damage=0`. Reading the code with the
+counters of that window (seek phase, about 1598..1701 s of wall clock):
+- `patrol acquisitions=0` (the W2 PatrolState look never fired), the Tier 3 `dmg=0/43` OnDamaged calls did not move
+  between 1531 and 1701 s (the human never hit a bot, so no stock OnDamaged retarget), `heard=0/0` (no hearing reaction;
+  the enemy list Tier 3's hearing uses is empty in mode 7), and H_FAR / H_CLOSE only answer walk goals, never a target;
+- `exec` (AttackState::Execute) stood at 5256 from 1531 to 1668 s and rose to 6617 by 1701 s, `shot` 100 -> 141, and
+  `t3: learned klass Game.PL.PlayerStateManager` at 1670.9 s, which Tier 3 learns only when a bot's AttackState target is
+  the human (B5 reload check);
+- so a seeker entered AttackState through SearchState / WarnningState -> `CheckEnemy` -> H_CHK -> `hns_chk`, whose human
+  branch took the human hider as a normal target whenever the stock `GetHideNSeekState` read 0: disguised as a block
+  (block id set, the HiderItem shape) but not snapped into the grid. That branch counted only into W1's `acquired`
+  (514 in that round, bots included). The only path that counted the human (detection, `human detections` and the T4b
+  verdict) required state 1, so both counters stayed 0.
+
+### The rule now
+
+A human hider's disguise comes from the stock getters (`hns_disguise_level`): state 1 = hidden in the grid, a block id
+= disguised, neither = no disguise (then a normal target, as before). A disguised or hidden human is acquired by a bot
+seeker only
+- **close:** by the same detection bot hiders get (`hns_detect`: within `HNS_DETECT_M` = 5 m, a clear eye line to a
+  point 0.6 m in front of it, chance 0.15 + 0.35 (1 - d/5) per 0.5 s check; the device's bot detections were at
+  d = 0.7..4.0 m). Before N2 this ran for state 1 only; it now runs for any disguise;
+- **moved / shot:** in view (25 m, the cone, a clear line: the normal acquisition) when it moved more than
+  `HNS_HMOVE_M` = 1 m (3D, from where it last stood; a grid snap moves it at most 0.87 m; a jump of 15 m or more between
+  two 0.1 s samples is a teleport and re-anchors without a tell) or fired a gun (the H_SHOT hooks: the local player's
+  WeaponShoot, `isAIPlayer` 0, knife swings and grenade throws excluded as in Tier 3's hearing) within `HNS_HTELL_S` = 3 s.
+  Samples start at the edge into the seek phase (moves of the hide phase are no tell);
+- **found:** for `HNS_HFOUND_S` = 10 s after a detection, refreshed by every in-view acquisition while found and every
+  seeker hit on the disguised human: then normal combat for every seeker. The finding seeker also engages at once (the
+  old T4b episode branch: it targets the human while the 6 s episode runs).
+
+A seeker already in AttackState keeps its target (the stock AttackState drops it only when it loses it); that is normal
+combat after a fair acquisition. The bots' own disguise (moving bot hiders are still normal targets) is unchanged.
+
+### Counting and logging
+
+- Every human detection (`g_hns_st_hdet`, the round-end `human detections=`, now split `(close a moved b shot c)`) logs
+  one line: `hns: human detection seeker=N reason=close|moved|shot d=X.X (disguised|hidden, hp=H): a normal target for 10 s`
+  (first 40 per match). A detection while found cannot happen (found ones are acquired as `found`), so the line count stays small.
+- T4b: the controller samples the human's HP every 0.1 s in the seek phase; a drop while it was a hider is one damage
+  event. With a bot seeker targeting it (`AILogic.mTarget`, the nearest if several) it counts as `T4b hit` and logs
+  `hns: T4b: bot seeker N damaged the human hider: hp a->b, disguised|hidden|undisguised, d=X.X m, found (close|moved|shot)
+  | no disguise (normal target) | NOT found (stock target kept)` (first 24 per match); without one, `hns: human hider lost
+  hp a->b (...) with no bot seeker targeting it (not counted as T4b)`. The 6 s episode after a detection still counts
+  `no-damage` when nothing hit (then no close-range detection for 15 s; moves and shots still count).
+- New round-end line: `hns: N2 round end: human acquisitions undisguised=.. found=.. moved=.. shot=..; other damage to the
+  human hider=..`.
+
+### Tests (N2)
+
+`hns_selftest.c` `n2_fair_human`: disguise levels and names, the constants (5 m close range = the bots' detection range,
+1 m, 3 s, 10 s, 0.1 s; a grid snap is not a move), motion samples (anchor, drift below 1 m, a move, a teleport, a
+non-finite sample, a vertical move), the tells (3 s, shot preferred, clock going back), the acquisition table (not a
+hider, undisguised, disguised / hidden and still = never: the embROOM1 case, moved, shot, found, window end), the
+close-detection gate (any disguise, not undisguised, episode, cooldown, already found), the detection chance at 0.7 / 4 /
+5 m, and the T4b damage events. `HideAndSeekLoaderTests.N2_bot_seekers_acquire_...`: the constants, `hns_chk`'s human
+branch through `hns_human_acq`, the detection calls and log text, the T4b hit line and counter, the seek-phase HP
+watcher, both shot hooks calling `hns_note_shot`, and no `g_diag` in hns_bots.c. No new hook or patched word.
+
+### What the next device log should show (N2; expected, to be confirmed on a device)
+
+1. As a hider disguised as a block and standing still, bot seekers walk past beyond 5 m without shooting; within 5 m:
+   `hns: human detection seeker=.. reason=close d=<5.0 (disguised|hidden, ...)` before any shot.
+2. Walking (or shooting) while disguised in a seeker's view: `reason=moved` (or `shot`) with d up to 25 m.
+3. Each hit from a bot seeker: `hns: T4b: bot seeker N damaged the human hider: hp a->b, ..., found (...)`. A line
+   saying `NOT found (stock target kept)` while disguised would mean another acquisition path still exists (a result to
+   analyse).
+4. Round end: `human detections=N (close a moved b shot c) T4b hit=M` with M > 0 if a bot shot the player, and the
+   `hns: N2 round end: ...` line; `acquired=` of W1 still counts bot and human acquisitions together.
 
 ## W3: the real hide-and-seek map 32 (loader: `mapsel_pure.h`)
 

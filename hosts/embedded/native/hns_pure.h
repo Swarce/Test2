@@ -758,6 +758,87 @@ static inline int hns_t4b_verdict(int32_t hp0, int32_t hp, float t0, float now) 
     return now - t0 >= HNS_T4B_WAIT_S ? HNS_T4B_NONE : HNS_T4B_WAIT;
 }
 
+// ---- N2 (embNAV2): fair bot seekers against a disguised human hider ---------------------------------------------------
+// Device fact (embROOM1, log 11_12-00-59): the human hid as a block and a bot seeker shot them while `human detections=0`
+// and `T4b hit=0`. Path: SearchState / WarnningState -> CheckEnemy -> H_CHK -> hns_chk, whose human branch took the human
+// hider as a normal target whenever the stock GetHideNSeekState read 0, i.e. disguised as a block but not snapped into the
+// grid (no OnDamaged call, no hearing, no patrol look in that window: dmg / heard / patrol counters unchanged), and the
+// W1 acquisition counter is the only one it moved. Detection (the only path that counted the human) covered state 1 only.
+// The rule now: a human hider with a disguise (a block id, or hidden in the grid) is acquired by a bot seeker only
+//   - when found by the close-range detection bot hiders get (HNS_DETECT_M with a clear line, hns_detect_chance per check);
+//   - or, in view (HNS_SEE_M, cone, clear line), when it moved more than HNS_HMOVE_M or fired within HNS_HTELL_S;
+//   - or while found (HNS_HFOUND_S after the last detection, sighting in view or seeker hit): normal combat.
+// A human hider without a disguise (block id 0, state 0) is a normal target. Team modes never reach this (mode 7 only).
+#define HNS_HMOVE_M       1.0f            // more than this (3D) from where the human last stood = it moved (a grid snap
+                                          // moves it at most sqrt(3)/2 m: half a cell per axis)
+#define HNS_HMOVE_JUMP_M  15.0f           // a jump this large between two samples (0.1 s) is a teleport: re-anchor, no tell
+#define HNS_HTELL_S       3.0f            // moved or fired within this long: seen as a moving / firing block
+#define HNS_HFOUND_S      10.0f           // a found human stays a normal target this long after the last detection,
+                                          // in-view acquisition or seeker hit
+#define HNS_HUMAN_EVERY   0.1f            // the controller samples the human's position and HP this often
+#define HNS_HDET_LINES    40              // log lines per match: human detections
+#define HNS_T4B_LINES     24              // ... and seeker hits on the human hider
+enum { HNS_HD_NONE = 0, HNS_HD_DISGUISED, HNS_HD_HIDDEN };
+// The human hider's disguise from the stock getters: state 1 = hidden in the grid; a block id = disguised (the HiderItem
+// shape, standing or moving); neither = no disguise.
+static inline int hns_disguise_level(int32_t state, int32_t block) {
+    return state == 1 ? HNS_HD_HIDDEN : block != 0 ? HNS_HD_DISGUISED : HNS_HD_NONE;
+}
+static inline const char *hns_hd_name(int lvl) {
+    return lvl == HNS_HD_HIDDEN ? "hidden" : lvl == HNS_HD_DISGUISED ? "disguised" : lvl == HNS_HD_NONE ? "undisguised" : "?";
+}
+enum { HNS_HWHY_NONE = 0, HNS_HWHY_CLOSE, HNS_HWHY_MOVED, HNS_HWHY_SHOT };
+static inline const char *hns_hwhy_name(int w) {
+    return w == HNS_HWHY_CLOSE ? "close" : w == HNS_HWHY_MOVED ? "moved" : w == HNS_HWHY_SHOT ? "shot" : "-";
+}
+typedef struct {
+    float anchor[3]; uint8_t has_anchor, why;   // where it last stood still; the reason of the current "found"
+    float moved_t, shot_t, found_until;         // last move, last own shot, found until (Time.time; 0 = never)
+} hns_human_t;
+// One position sample (seek phase, every HNS_HUMAN_EVERY): 1 when this sample counts as a move (re-anchored there).
+static inline int hns_human_sample(hns_human_t *h, const float p[3], float now) {
+    if (!isfinite(p[0] + p[1] + p[2])) return 0;
+    if (!h->has_anchor) { memcpy(h->anchor, p, sizeof h->anchor); h->has_anchor = 1; return 0; }
+    float dx = p[0] - h->anchor[0], dy = p[1] - h->anchor[1], dz = p[2] - h->anchor[2];
+    float d = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (d <= HNS_HMOVE_M) return 0;
+    memcpy(h->anchor, p, sizeof h->anchor);
+    if (d >= HNS_HMOVE_JUMP_M) return 0;     // teleport / respawn: no tell
+    h->moved_t = now > 0.f ? now : 1e-3f;
+    return 1;
+}
+static inline void hns_human_fired(hns_human_t *h, float now) { h->shot_t = now > 0.f ? now : 1e-3f; }
+// The tell a seeker in view may act on: SHOT (fired within HNS_HTELL_S; preferred), MOVED, or NONE.
+static inline int hns_human_tell(const hns_human_t *h, float now) {
+    if (h->shot_t > 0.f && now >= h->shot_t && now - h->shot_t < HNS_HTELL_S) return HNS_HWHY_SHOT;
+    if (h->moved_t > 0.f && now >= h->moved_t && now - h->moved_t < HNS_HTELL_S) return HNS_HWHY_MOVED;
+    return HNS_HWHY_NONE;
+}
+static inline int hns_human_is_found(const hns_human_t *h, float now) { return h->found_until > 0.f && now < h->found_until; }
+static inline void hns_human_found(hns_human_t *h, int why, float now) {
+    if (why) h->why = (uint8_t)why;
+    h->found_until = now + HNS_HFOUND_S;
+}
+// What lets a seeker that sees the human hider (in view, in range, clear line) acquire it. lvl < 0: not a hider (never).
+enum { HNS_HACQ_NO = 0, HNS_HACQ_NORMAL, HNS_HACQ_FOUND, HNS_HACQ_MOVED, HNS_HACQ_SHOT };
+static inline int hns_human_acq(const hns_human_t *h, int lvl, float now) {
+    if (lvl < 0) return HNS_HACQ_NO;
+    if (lvl == HNS_HD_NONE) return HNS_HACQ_NORMAL;
+    if (hns_human_is_found(h, now)) return HNS_HACQ_FOUND;
+    int t = hns_human_tell(h, now);
+    return t == HNS_HWHY_SHOT ? HNS_HACQ_SHOT : t == HNS_HWHY_MOVED ? HNS_HACQ_MOVED : HNS_HACQ_NO;
+}
+// An in-view acquisition on a tell is a human detection (reason moved / shot); FOUND and NORMAL are not.
+static inline int hns_hacq_detect_why(int acq) {
+    return acq == HNS_HACQ_SHOT ? HNS_HWHY_SHOT : acq == HNS_HACQ_MOVED ? HNS_HWHY_MOVED : HNS_HWHY_NONE;
+}
+// The close-range detection may run for the human: a disguise, not found already, no T4b episode, not in the cooldown.
+static inline int hns_human_close_due(const hns_human_t *h, int lvl, int t4b_on, float cool_until, float now) {
+    return lvl >= HNS_HD_DISGUISED && !t4b_on && now >= cool_until && !hns_human_is_found(h, now);
+}
+// A drop of the human's HP between two samples while it was a hider (prev_lvl >= 0): one T4b damage event.
+static inline int hns_human_hit(int32_t prev, int32_t hp, int prev_lvl) { return prev_lvl >= 0 && prev > 0 && hp >= 0 && hp < prev; }
+
 // ---- switches -------------------------------------------------------------------------------------------------------
 // files/cnr_no_hns turns W1 off together with W0 (the "hns" group is not installed; at run time its hooks forward to stock
 // and the next phase tick removes every voxel of ours). W1 needs the Tier 3 groups core, b2 and b3 installed.

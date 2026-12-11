@@ -205,6 +205,39 @@ public sealed partial class HideAndSeekLoaderTests
         Assert.Equal(0x52A86908u, Word(lib, 0x4141570UL));   // mov w8,#200.0 (PatrolState SetAngleSpeed, HNS_ANGLE_SPD)
     }
 
+    [Fact]
+    public void N2_bot_seekers_acquire_a_disguised_human_only_close_on_a_tell_or_once_found()
+    {
+        var p = Native("hns_pure.h");
+        var b = Native("hns_bots.c");
+        var a = Native("ai_hooks.c");
+        // the values: the close range is the bot hiders' detection range (5 m); a small move, a few seconds, a found window
+        Assert.Matches(new Regex(@"#define\s+HNS_DETECT_M\s+5\.0f"), p);
+        Assert.Matches(new Regex(@"#define\s+HNS_HMOVE_M\s+1\.0f"), p);
+        Assert.Matches(new Regex(@"#define\s+HNS_HTELL_S\s+3\.0f"), p);
+        Assert.Matches(new Regex(@"#define\s+HNS_HFOUND_S\s+10\.0f"), p);
+        // a disguised, still, unfound human is never acquired in view; an undisguised one is a normal target
+        Assert.Matches(new Regex(@"if\s*\(\s*lvl\s*==\s*HNS_HD_NONE\s*\)\s*return\s+HNS_HACQ_NORMAL;"), p);
+        // hns_chk's human branch goes through the N2 rule (no more "state 0 = normal target"), and a tell is a detection
+        Assert.Matches(new Regex(@"acq\s*=\s*hns_human_acq\(\s*&g_hns_hm\s*,\s*lvl\s*,\s*g_hns_now\s*\);\s*if\s*\(\s*acq\s*==\s*HNS_HACQ_NO\s*\)\s*continue;"), b);
+        Assert.DoesNotMatch(new Regex(@"if\s*\(\s*o_gst\(\s*\(void \*\)c\s*,\s*0\s*\)\s*!=\s*0\s*\)\s*continue;"), b);
+        Assert.Matches(new Regex(@"if\s*\(\s*why\s*\)\s*hns_human_detect\(\s*b\s*,\s*why\s*,\s*bd\s*,\s*hlvl\s*\);"), b);
+        // the close-range detection covers a disguised human (not only state 1) and is a human detection with its reason
+        Assert.Matches(new Regex(@"hns_human_close_due\(\s*&g_hns_hm\s*,\s*lvl\s*,"), b);
+        Assert.Matches(new Regex(@"hns_human_detect\(\s*s\s*,\s*HNS_HWHY_CLOSE\s*,\s*d\s*,\s*lvl\s*\);"), b);
+        Assert.Matches(new Regex(@"g_hns_st_hdet\+\+;"), b);
+        Assert.Contains("hns: human detection seeker=%d reason=%s d=%.1f", b, StringComparison.Ordinal);
+        // T4b: one line per seeker hit on the human hider, counted; the HP watcher runs in the seek phase
+        Assert.Contains("hns: T4b: bot seeker %d damaged the human hider", b, StringComparison.Ordinal);
+        Assert.Matches(new Regex(@"if\s*\(\s*by\s*\)\s*\{\s*g_hns_st_t4b_hit\+\+;"), b);
+        Assert.Matches(new Regex(@"if\s*\(\s*phase\s*==\s*3\s*\)\s*hns_human_tick\(\);"), b);
+        // the "fired" tell: both shot hooks report the human's gunshots before Tier 3's hearing (independent of b3's switch)
+        Assert.Equal(2, Regex.Matches(a, @"hns_note_shot\(\s*ws\s*,\s*ra\s*\);\s*t3_shot_event\(\s*ws\s*,\s*ra\s*\);").Count);
+        Assert.Matches(new Regex(@"if\s*\(\s*t3_ra_not_gunshot\(\s*ra\s*-\s*g_t3_base\s*\)\s*\|\|\s*T3_RD\(\s*uint8_t\s*,\s*ws\s*,\s*WS_ISAI\s*\)\s*\)\s*return;"), b);
+        // functional, not diagnostic: none of it sits behind the cnr_diag gate
+        Assert.DoesNotMatch(new Regex(@"\bg_diag\b"), b);
+    }
+
     [GeneratedRegex(@"\{\s*""([^""]+)"",\s*([^,]+),\s*([^,]+),\s*1,\s*\(void \*\)(\w+),\s*\(void \*\)&o_\w+,\s*0,\s*0,\s*([01])\s*\}")]
     private static partial Regex HookRx();
 

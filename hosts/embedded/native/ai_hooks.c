@@ -1433,14 +1433,18 @@ static void h_dmg(void *ai, const uint8_t *a, const void *mi) {
 // Shooter: ws+0x18 mHandheldPropCtrl -> +0x60 mNetworkCharacter (what GetBulletTeam uses for remote shooters); for the
 // local human (ws+0x98 isAIPlayer == 0) whose owner pointer is not a NetworkCharacter, the bot's cached human enemy.
 // ================================================================================================
+// Knife swings and grenade throws (their TriggerSound / TriggerSpecialSound call sites) are not gunshots.
+static inline int t3_ra_not_gunshot(uintptr_t off) {
+    return off == T3_RA_SPSND_MELEE || off == T3_RA_SPSND_RMELEE || off == T3_RA_SND_MELEE || off == T3_RA_SND_RMELEE ||
+           off == T3_RA_SND_GREN || off == T3_RA_SND_RGREN;
+}
+static void hns_note_shot(void *ws, uintptr_t ra);   // hide and seek N2: the human's "fired" tell (hns_bots.c)
 static t3_shot_seen_t g_t3_shot_ring[T3_SHOT_RING];
 static uint32_t g_t3_shot_pos;
 static void t3_shot_event(void *ws, uintptr_t ra) {
     if (!g_t3_b3 || g_t3_kill || !ws || ((uintptr_t)ws & 7) || !g_t3_main_tid || gettid() != g_t3_main_tid) return;
     if (!K_NETCHAR.klass || g_t3_frame == INT32_MIN || g_busy_shot == g_t3_frame) return;
-    uintptr_t off = ra - g_t3_base;
-    if (off == T3_RA_SPSND_MELEE || off == T3_RA_SPSND_RMELEE || off == T3_RA_SND_MELEE || off == T3_RA_SND_RMELEE ||
-        off == T3_RA_SND_GREN || off == T3_RA_SND_RGREN) return;   // knife swings and grenade throws are not gunshots
+    if (t3_ra_not_gunshot(ra - g_t3_base)) return;   // knife swings and grenade throws are not gunshots
     if (t3_shot_dedupe(g_t3_shot_ring, &g_t3_shot_pos, ws, g_t3_frame)) return;
     void *snc = 0, *hpc = T3_RD(void *, ws, WS_HPC);
     if (hpc && !((uintptr_t)hpc & 7)) {
@@ -1484,11 +1488,13 @@ static void t3_shot_event(void *ws, uintptr_t ra) {
 }
 static uint32_t h_spsnd(void *ws, const void *mi) {   // mi: callers do not set x1; passed through, never read
     uintptr_t ra = (uintptr_t)__builtin_return_address(0);   // stub is ldr/br: the game caller's LR
+    hns_note_shot(ws, ra);
     t3_shot_event(ws, ra);
     return o_spsnd(ws, mi);                      // raw w0 (callers: tbnz w0,#0)
 }
 static uint32_t h_snd(void *ws, const void *mi) {
     uintptr_t ra = (uintptr_t)__builtin_return_address(0);
+    hns_note_shot(ws, ra);
     t3_shot_event(ws, ra);
     return o_snd(ws, mi);
 }

@@ -2350,3 +2350,22 @@ project key (cert bfa12fc0…4928). Content and device checklist: [embROOM1 buil
   after HnS shows every row; the status page says "Bot map swap: active". A `removal NOT verified` line is a result to
   analyse (bot-less battle, lock back, page says "failed"), not a crash. Full checklist in the design section.
 
+- **N2, fair bot seekers against a disguised player** (design
+  [hide-and-seek.md, N2](design/hide-and-seek.md#n2-fair-bot-seekers-against-a-disguised-player-embnav2)). Which path
+  acquired the human in embROOM1: SearchState / WarnningState -> `CheckEnemy` -> H_CHK -> `hns_chk`'s human branch, which
+  took a disguised (block id, state 0) human hider as a normal target; the window's counters rule out the others
+  (`patrol acquisitions=0`, Tier 3 OnDamaged calls unchanged at 43, `heard=0/0`; AttackState::Execute and shots rose and
+  Tier 3 learned PlayerStateManager, i.e. a bot targeted the human, at 1670.9 s). Only detection counted the human, and it
+  required state 1, so `human detections` and the T4b verdict stayed 0. Now a disguised or hidden human hider is acquired
+  only by the bots' close-range detection (5 m, clear line, the same chance per 0.5 s), in view when it moved more than
+  1 m or fired a gun within 3 s, or while found (10 s after the last detection, in-view acquisition or seeker hit; then
+  normal combat); an undisguised human hider is a normal target; team modes untouched. One line per human detection
+  (`hns: human detection seeker=.. reason=close|moved|shot d=..`), one line per bot-seeker hit on the human hider
+  (`hns: T4b: bot seeker N damaged the human hider: hp a->b, ..., found (..)`, from a 0.1 s HP watcher), the round end
+  splits detections by reason and adds `hns: N2 round end: human acquisitions ...`. No new hook or patched word (the
+  shot tell rides on the existing H_SHOT hooks; all functional, outside the cnr_diag gate). Tests: `hns_selftest`
+  `n2_fair_human`, `HideAndSeekLoaderTests.N2_...`. dotnet: 1107 tests (1106 pass + 1 skipped with the real-game
+  variables, 1080 + 27 without); build-boot.sh all host self-tests pass (77 hooks in 2 pages); libcnrboot.so sha256
+  `8be091e0f9d8c8e5c4e217b247a979050c8a1a9acf779373e7269b94369f8196`; no server change (libcnrsrv.so as N1).
+  Expected; to be confirmed on a device: a still, disguised player is shot only after a `reason=close` detection (or
+  `moved` / `shot`), and every bot hit logs a `T4b:` line with `T4b hit=` > 0 at the round end.
