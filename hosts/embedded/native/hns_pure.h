@@ -761,8 +761,9 @@ static inline int hns_t4b_verdict(int32_t hp0, int32_t hp, float t0, float now) 
 // ---- N2 (embNAV2): fair bot seekers against a disguised human hider ---------------------------------------------------
 // Device fact (embROOM1, log 11_12-00-59): the human hid as a block and a bot seeker shot them while `human detections=0`
 // and `T4b hit=0`. Path: SearchState / WarnningState -> CheckEnemy -> H_CHK -> hns_chk, whose human branch took the human
-// hider as a normal target whenever the stock GetHideNSeekState read 0, i.e. disguised as a block but not snapped into the
-// grid (no OnDamaged call, no hearing, no patrol look in that window: dmg / heard / patrol counters unchanged), and the
+// hider as a normal target whenever the stock GetHideNSeekState read 0 (no OnDamaged call, no hearing, no patrol look in
+// that window: dmg / heard / patrol counters unchanged); why it read 0 is open (disguised but not snapped into the grid,
+// or the getters read 0 for the local human: the "human hider state=.. block=.." line decides), and the
 // W1 acquisition counter is the only one it moved. Detection (the only path that counted the human) covered state 1 only.
 // The rule now: a human hider with a disguise (a block id, or hidden in the grid) is acquired by a bot seeker only
 //   - when found by the close-range detection bot hiders get (HNS_DETECT_M with a clear line, hns_detect_chance per check);
@@ -838,6 +839,17 @@ static inline int hns_human_close_due(const hns_human_t *h, int lvl, int t4b_on,
 }
 // A drop of the human's HP between two samples while it was a hider (prev_lvl >= 0): one T4b damage event.
 static inline int hns_human_hit(int32_t prev, int32_t hp, int prev_lvl) { return prev_lvl >= 0 && prev > 0 && hp >= 0 && hp < prev; }
+// What one such damage event counts as (review N2-R2 / N2-R3): T4B = a disguised or hidden human hit while a bot seeker
+// targets it; T4B_EPISODE = the same with no seeker targeting it at that sample but a T4b episode running (the episode's
+// seeker dropped the target in the frame of its last bullet: still its hit); UNDISGUISED = a seeker hit on a human hider
+// without a disguise (a normal target, counted apart so "T4b hit" means a disguised player only); OTHER = anything else.
+enum { HNS_HC_OTHER = 0, HNS_HC_T4B, HNS_HC_T4B_EPISODE, HNS_HC_UNDISGUISED };
+static inline int hns_hit_class(int prev_lvl, int targeter, int episode_seeker) {
+    if (prev_lvl == HNS_HD_NONE) return targeter ? HNS_HC_UNDISGUISED : HNS_HC_OTHER;
+    if (prev_lvl < HNS_HD_DISGUISED) return HNS_HC_OTHER;
+    return targeter ? HNS_HC_T4B : episode_seeker ? HNS_HC_T4B_EPISODE : HNS_HC_OTHER;
+}
+#define HNS_HSTATE_LINES  16              // log lines per match: the human hider's raw state / block id on change
 
 // ---- switches -------------------------------------------------------------------------------------------------------
 // files/cnr_no_hns turns W1 off together with W0 (the "hns" group is not installed; at run time its hooks forward to stock

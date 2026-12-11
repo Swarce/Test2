@@ -113,7 +113,11 @@ static float g_hns_hm_next;              // next human sample (Time.time)
 static int32_t g_hns_hhp = -1;           // the human's HP at the last sample (-1 = none)
 static int g_hns_hhp_lvl = -1;           // its disguise level then (-1 = not a hider)
 static uint32_t g_hns_st_hdet_why[4], g_hns_st_hacq[5], g_hns_st_hdmg_other;
+static uint32_t g_hns_st_hit_undis;      // bot seeker hits on the human hider without a disguise (not T4b, review N2-R3)
+static uint32_t g_hns_st_hacq_t3[2];     // human acquisitions through Tier 3's own switches: [0] B5 re-pick, [1] hearing
 static int g_hns_lines_hdet, g_hns_lines_t4b;
+static int32_t g_hns_hraw_st = INT32_MIN, g_hns_hraw_bid = INT32_MIN;   // the human hider's raw state / block id last logged
+static int g_hns_lines_hstate;
 static t3_klass_t K_PATROL = { "", "PatrolState", 0 };   // global namespace, as AttackState / SearchState
 static uintptr_t g_hns_attack_klass;
 static int g_hns_lines_spot, g_hns_lines_flee, g_hns_lines_stuck;
@@ -149,6 +153,12 @@ static int hns_human_disguise(uintptr_t hu);    // N2 (below)
 static void hns_human_detect(hns_bot_t *s, int why, float d, int lvl);
 static int32_t hns_human_hp(uintptr_t hu);
 static t3_v3 hns_nc_pos(uintptr_t nc) { return t3_alive((void *)nc) ? t3_pos((void *)nc) : t3v(0, 0, 0); }
+// The point 0.6 m in front of a hider's cell, towards the seeker: the end of an eye line that the hider's own block does
+// not cut (detection, and the in-view line to a hidden human, review N2-R3).
+static t3_v3 hns_front_of(t3_v3 hp, t3_v3 me) {
+    float dx = me.x - hp.x, dz = me.z - hp.z, l = sqrtf(dx * dx + dz * dz);
+    return l > 0.01f ? t3v(hp.x + dx / l * 0.6f, hp.y, hp.z + dz / l * 0.6f) : hp;
+}
 static void hns_set_team(hns_bot_t *b, int team) {
     T3C(hns_fn_setteam, HNS_RVA_SETTEAM)((void *)b->nc, (uint32_t)team, 0);
     uint8_t now = 0;
@@ -366,7 +376,8 @@ static int hns_chk(void *ai, float angle) {
         t3_v3 p = hns_nc_pos(c);
         float d = t3_dxz(p, me);
         if (d >= bd || !hns_in_cone(fx, fz, p.x - me.x, p.z - me.z, angle)) continue;
-        if (!hns_lc_take(&g_hns_lc, g_hns_frame) || t3_lc_blocked_h(me, p, CV_EYE_H, mask)) continue;
+        t3_v3 lp = lvl == HNS_HD_HIDDEN ? hns_front_of(p, me) : p;   // a hidden human sits inside its own block
+        if (!hns_lc_take(&g_hns_lc, g_hns_frame) || t3_lc_blocked_h(me, lp, CV_EYE_H, mask)) continue;
         best = (void *)c; bd = d;
         hacq = acq; hlvl = lvl;
     }
@@ -396,9 +407,10 @@ static void hns_log_stats(const char *when) {
          g_hns_st_flee[HNS_FLEE_DAMAGED], g_hns_st_flee[HNS_FLEE_FOUND], g_hns_st_flee[HNS_FLEE_NERVOUS], g_hns_st_swept,
          g_hns_st_sweep_stuck, g_hns_st_goal_ans, g_hns_st_dest, g_hns_st_look, g_hns_st_hdet, g_hns_st_hdet_why[HNS_HWHY_CLOSE],
          g_hns_st_hdet_why[HNS_HWHY_MOVED], g_hns_st_hdet_why[HNS_HWHY_SHOT], g_hns_st_t4b_hit, g_hns_st_t4b_none);
-    LOGI("hns: N2 %s: human acquisitions undisguised=%u found=%u moved=%u shot=%u; other damage to the human hider=%u", when,
+    LOGI("hns: N2 %s: human acquisitions undisguised=%u found=%u moved=%u shot=%u (by Tier 3 re-pick %u, hearing %u); "
+         "undisguised hits=%u; other damage to the human hider=%u", when,
          g_hns_st_hacq[HNS_HACQ_NORMAL], g_hns_st_hacq[HNS_HACQ_FOUND], g_hns_st_hacq[HNS_HACQ_MOVED], g_hns_st_hacq[HNS_HACQ_SHOT],
-         g_hns_st_hdmg_other);
+         g_hns_st_hacq_t3[0], g_hns_st_hacq_t3[1], g_hns_st_hit_undis, g_hns_st_hdmg_other);
 }
 static void hns_cleanup(const char *why) {
     int32_t cells[HNS_MAX_BOTS][3];
@@ -779,7 +791,9 @@ static void hns_sweep_step(hns_bot_t *b, void *ai, int *dests) {
     if (!b->arrived && g_hns_now >= b->next_dest && *dests > 0) { (*dests)--; hns_go(b, ai, HNS_SPD_SWEEP); }
 }
 // Risk T4b episode: a bot seeker found the human (any reason) and targets it; the verdict comes from the human's HP within
-// HNS_T4B_WAIT_S. A hit is counted and logged by hns_human_tick (one line per damage event); without damage the episode
+// HNS_T4B_WAIT_S, read from the watcher's 0.1 s HP samples (hns_human_tick runs first in the same controller tick and sees
+// the same drop, so a HIT verdict is always counted there, with the episode still on: review N2-R2). A hit is counted and
+// logged by hns_human_tick (one line per damage event); without damage the episode
 // counts "no-damage" and the close-range detection leaves the human alone for HNS_T4B_COOLDOWN_S.
 static void hns_t4b_tick(int phase) {
     if (!g_hns_t4b_on) return;
@@ -791,7 +805,7 @@ static void hns_t4b_tick(int phase) {
         LOGI("hns: T4b: the human is %s before a verdict (normal targeting takes over)", lvl < 0 ? "no longer a hider" : "undisguised");
         return;
     }
-    int32_t hp = hns_human_hp(h);
+    int32_t hp = g_hns_hhp;                          // the watcher's sample: a HIT here was counted by hns_human_tick this tick
     int v = hns_t4b_verdict(g_hns_t4b_hp0, hp, g_hns_t4b_t0, g_hns_now);
     if (v == HNS_T4B_WAIT) return;
     g_hns_t4b_on = 0;
@@ -847,8 +861,7 @@ static void hns_detect(hns_bot_t *s) {
         t3_v3 hp = hns_nc_pos(h->nc);
         float d = t3_dxz(hp, me), ch = hns_detect_chance(d);
         if (ch <= 0.f) continue;
-        float dx = me.x - hp.x, dz = me.z - hp.z, l = sqrtf(dx * dx + dz * dz);
-        t3_v3 front = l > 0.01f ? t3v(hp.x + dx / l * 0.6f, hp.y, hp.z + dz / l * 0.6f) : hp;
+        t3_v3 front = hns_front_of(hp, me);
         if (!hns_lc_take(&g_hns_lc, g_hns_frame) || t3_lc_blocked_h(me, front, CV_EYE_H, mask)) continue;
         if (t3_rand(0.f, 1.f) >= ch) continue;
         g_hns_st_found++;
@@ -868,18 +881,20 @@ static void hns_detect(hns_bot_t *s) {
     t3_v3 hp = hns_nc_pos(hu);
     float d = t3_dxz(hp, me), ch = hns_detect_chance(d);
     if (ch <= 0.f) return;
-    float dx = me.x - hp.x, dz = me.z - hp.z, l = sqrtf(dx * dx + dz * dz);
-    t3_v3 front = l > 0.01f ? t3v(hp.x + dx / l * 0.6f, hp.y, hp.z + dz / l * 0.6f) : hp;
+    t3_v3 front = hns_front_of(hp, me);
     if (!hns_lc_take(&g_hns_lc, g_hns_frame) || t3_lc_blocked_h(me, front, CV_EYE_H, mask)) return;
     if (t3_rand(0.f, 1.f) >= ch) return;
     hns_human_detect(s, HNS_HWHY_CLOSE, d, lvl);
 }
 // ---- N2: the human hider -------------------------------------------------------------------------------------------
 // Its disguise level from the stock getters (hns_disguise_level), -1 when it is not a hider (or GetTeam is not ready).
-static int hns_human_disguise(uintptr_t hu) {
+static int hns_human_raw(uintptr_t hu, int32_t *st, int32_t *bid) {
+    *st = *bid = 0;
     if (!hu || hns_human_team(hu) != HNS_TEAM_HIDER) return -1;
-    return hns_disguise_level(o_gst((void *)hu, 0), o_gid((void *)hu, 0));
+    *st = o_gst((void *)hu, 0); *bid = o_gid((void *)hu, 0);
+    return hns_disguise_level(*st, *bid);
 }
+static int hns_human_disguise(uintptr_t hu) { int32_t st, bid; return hns_human_raw(hu, &st, &bid); }
 static int32_t hns_human_hp(uintptr_t hu) {
     return hu && hns_fn_ready(T3_RVA_GETHP, 0x6DBD23E9u) ? ((t3_fn_iid)(g_t3_base + T3_RVA_GETHP))((void *)hu, 0) : -1;
 }
@@ -887,7 +902,7 @@ static int32_t hns_human_hp(uintptr_t hu) {
 // the human found (normal target for HNS_HFOUND_S), and a T4b episode (does this seeker's attack damage it?) when none runs.
 static void hns_human_detect(hns_bot_t *s, int why, float d, int lvl) {
     uintptr_t hu = hns_human_nc();
-    int32_t hp = hns_human_hp(hu);
+    int32_t hp = g_hns_hhp >= 0 ? g_hns_hhp : hns_human_hp(hu);   // the T4b verdict compares watcher samples
     g_hns_st_hdet++;
     if (why >= 1 && why <= 3) g_hns_st_hdet_why[why]++;
     hns_human_found(&g_hns_hm, why, g_hns_now);
@@ -904,42 +919,84 @@ static void hns_note_shot(void *ws, uintptr_t ra) {
     if (t3_ra_not_gunshot(ra - g_t3_base) || T3_RD(uint8_t, ws, WS_ISAI)) return;
     hns_human_fired(&g_hns_hm, g_hns_now);
 }
-// Every HNS_HUMAN_EVERY in the seek phase: the human's position (the "moved" tell) and HP. A drop while it was a hider is a
-// T4b damage event: the bot seeker that targets it (the nearest one, if several) is named, counted (T4b hit), keeps the
-// human found (normal combat), and one line is logged; a drop with no seeker on it counts as other damage.
+// Every HNS_HUMAN_EVERY in the seek phase: the human's position (the "moved" tell), HP, and its raw disguise values (one
+// line on each change: which of "disguised, not snapped" and "the getters read 0 for the human" the device shows, review
+// N2-R1). A drop while it was a hider is a damage event (hns_hit_class): with a bot seeker targeting it (the nearest one,
+// if several), or else the seeker of a running T4b episode, a disguised / hidden human's drop is a "T4b hit" (the human
+// stays found: normal combat) and an undisguised one's is counted apart; one line is logged; anything else is other damage.
 static void hns_human_tick(void) {
     if (g_hns_now < g_hns_hm_next && g_hns_now + 1.f >= g_hns_hm_next) return;
     g_hns_hm_next = g_hns_now + HNS_HUMAN_EVERY;
     uintptr_t hu = hns_human_nc();
     if (!hu) { g_hns_hhp = -1; g_hns_hhp_lvl = -1; return; }
-    int lvl = hns_human_disguise(hu);
+    int32_t rst, rbid;
+    int lvl = hns_human_raw(hu, &rst, &rbid);
+    if (lvl >= 0 && (rst != g_hns_hraw_st || rbid != g_hns_hraw_bid)) {
+        g_hns_hraw_st = rst; g_hns_hraw_bid = rbid;
+        if (++g_hns_lines_hstate <= HNS_HSTATE_LINES)
+            LOGI("hns: human hider state=%d block=%d (%s)", (int)rst, (int)rbid, hns_hd_name(lvl));
+    }
     t3_v3 p = hns_nc_pos(hu);
     if (lvl >= 0 && !t3_is_zero(p)) { float pf[3] = { p.x, p.y, p.z }; hns_human_sample(&g_hns_hm, pf, g_hns_now); }
     int32_t hp = hns_human_hp(hu), prev = g_hns_hhp;
     int prev_lvl = g_hns_hhp_lvl;
     g_hns_hhp = hp; g_hns_hhp_lvl = lvl;
     if (!hns_human_hit(prev, hp, prev_lvl)) return;
-    hns_bot_t *by = 0; float bd = 1e30f;
+    hns_bot_t *by = 0, *ep = 0; float bd = 1e30f;
     for (int i = 0; i < HNS_MAX_BOTS; i++) {
         hns_bot_t *s = &g_hns_tab.b[i];
         if (!s->used || hns_is_hider(s) || !hns_nc_ok(s)) continue;
+        if (g_hns_t4b_on && s->pid == g_hns_t4b_by) ep = s;
         void *ai = hns_ai_of(s);
         if (!ai || T3_RD(uintptr_t, ai, AI_TARGET) != hu) continue;
         float d = t3_dxz(hns_nc_pos(s->nc), p);
         if (d < bd) { bd = d; by = s; }
     }
+    int hc = hns_hit_class(prev_lvl, by != 0, ep != 0);
+    if (hc == HNS_HC_T4B_EPISODE) { by = ep; bd = t3_dxz(hns_nc_pos(ep->nc), p); }
     int found = hns_human_is_found(&g_hns_hm, g_hns_now);
-    if (by) { g_hns_st_t4b_hit++; if (prev_lvl >= HNS_HD_DISGUISED) hns_human_found(&g_hns_hm, 0, g_hns_now); }
+    if (hc == HNS_HC_T4B || hc == HNS_HC_T4B_EPISODE) { g_hns_st_t4b_hit++; hns_human_found(&g_hns_hm, 0, g_hns_now); }
+    else if (hc == HNS_HC_UNDISGUISED) g_hns_st_hit_undis++;
     else g_hns_st_hdmg_other++;
     if (++g_hns_lines_t4b > HNS_T4B_LINES) return;
-    if (by)
-        LOGI("hns: T4b: bot seeker %d damaged the human hider: hp %d->%d, %s, d=%.1f m, %s", (int)by->pid, (int)prev, (int)hp,
-             hns_hd_name(prev_lvl), bd, prev_lvl == HNS_HD_NONE ? "no disguise (normal target)" :
+    if (hc == HNS_HC_UNDISGUISED)
+        LOGI("hns: bot seeker %d hit the human hider without a disguise (a normal target, not T4b): hp %d->%d, d=%.1f m",
+             (int)by->pid, (int)prev, (int)hp, bd);
+    else if (by)
+        LOGI("hns: T4b: bot seeker %d damaged the human hider: hp %d->%d, %s, d=%.1f m, %s%s", (int)by->pid, (int)prev, (int)hp,
+             hns_hd_name(prev_lvl), bd,
              found ? (g_hns_hm.why == HNS_HWHY_CLOSE ? "found (close)" : g_hns_hm.why == HNS_HWHY_MOVED ? "found (moved)" :
-                      g_hns_hm.why == HNS_HWHY_SHOT ? "found (shot)" : "found") : "NOT found (stock target kept)");
+                      g_hns_hm.why == HNS_HWHY_SHOT ? "found (shot)" : "found") : "NOT found (stock target kept)",
+             hc == HNS_HC_T4B_EPISODE ? " (episode seeker, no longer targeting it)" : "");
     else
         LOGI("hns: human hider lost hp %d->%d (%s) with no bot seeker targeting it (not counted as T4b)", (int)prev, (int)hp,
              hns_hd_name(prev_lvl));
+}
+// N2 guard for Tier 3's own target switches (B5 re-pick in ai_hooks.c, B3 hearing / damage reaction in aw_tick): -1 = not
+// the mode-7 human hider (stock / Tier 3 rules), HNS_HACQ_NO = must not switch to it, else the acquisition kind
+// (review N2-R1 / N2-R2). Today these paths read the stock enemy list, which RandomPlayer fills with team 2 / 3 players
+// and so stays empty in mode 7 (0x322EFD4: cmp w8,#2; cinc); this is a guard, not an observed path. A re-pick needs a
+// tell within HNS_SEE_M (it has its own clear line, no cone); hearing acts on the tell alone (a gunshot it heard).
+static int hns_t3_gate(void *ai, void *c, float d, int heard) {
+    uintptr_t hu = hns_human_nc();
+    if (!hu || (uintptr_t)c != hu) return -1;
+    hns_bot_t *b = hns_entry_of_ai(ai);
+    if (!b) return -1;
+    int lvl = hns_human_disguise(hu);
+    if (lvl < 0) return -1;
+    if (hns_is_hider(b) || g_hns_ctl_phase != 3 || b->frozen) return HNS_HACQ_NO;
+    int acq = hns_human_acq(&g_hns_hm, lvl, g_hns_now);
+    if ((acq == HNS_HACQ_MOVED || acq == HNS_HACQ_SHOT) && !heard && !(d < HNS_SEE_M)) return HNS_HACQ_NO;
+    return acq;
+}
+// After such a switch took: counted like hns_chk's (a tell is a human detection with its reason, a found one stays found).
+static void hns_t3_took(void *ai, int acq, float d, int heard) {
+    hns_bot_t *b = hns_entry_of_ai(ai);
+    if (!b || acq <= HNS_HACQ_NO || acq > HNS_HACQ_SHOT) return;
+    g_hns_st_hacq[acq]++; g_hns_st_hacq_t3[heard ? 1 : 0]++;
+    int why = hns_hacq_detect_why(acq);
+    if (why) hns_human_detect(b, why, d, hns_human_disguise(hns_human_nc()));
+    else if (acq == HNS_HACQ_FOUND) hns_human_found(&g_hns_hm, 0, g_hns_now);
 }
 static void hns_ctl_tick(int phase) {
     if (!g_hns_tab.n || !hns_main() || !g_t3_base) return;   // idle: no draw this match (every non-HnS match)
@@ -964,6 +1021,7 @@ static void hns_ctl_tick(int phase) {
     if (phase != g_hns_ctl_phase) {
         if (phase == 3) {
             g_hns_hm.has_anchor = 0; g_hns_hm.moved_t = g_hns_hm.shot_t = 0.f;   // N2: hide-phase moves are no tell
+            g_hns_hraw_st = g_hns_hraw_bid = INT32_MIN;                       // and the first seek sample logs the raw values
             for (int i = 0; i < HNS_MAX_BOTS; i++) {
                 hns_bot_t *b = &g_hns_tab.b[i];
                 if (!b->used || !hns_nc_ok(b)) continue;
@@ -1084,4 +1142,6 @@ static void hns_w1_reset(void) {
     memset(&g_hns_hm, 0, sizeof g_hns_hm); g_hns_hm_next = 0.f; g_hns_hhp = -1; g_hns_hhp_lvl = -1;
     memset(g_hns_st_hdet_why, 0, sizeof g_hns_st_hdet_why); memset(g_hns_st_hacq, 0, sizeof g_hns_st_hacq);
     g_hns_st_hdmg_other = 0; g_hns_lines_hdet = g_hns_lines_t4b = 0;
+    g_hns_st_hit_undis = 0; memset(g_hns_st_hacq_t3, 0, sizeof g_hns_st_hacq_t3);
+    g_hns_hraw_st = g_hns_hraw_bid = INT32_MIN; g_hns_lines_hstate = 0;
 }

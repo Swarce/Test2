@@ -615,6 +615,16 @@ static void n2_fair_human(void) {
           "a drop while a hider");
     CHECK(!hns_human_hit(100, 100, HNS_HD_DISGUISED) && !hns_human_hit(80, 100, HNS_HD_DISGUISED) && !hns_human_hit(-1, 50, 1) &&
           !hns_human_hit(100, -1, 1) && !hns_human_hit(100, 50, -1) && !hns_human_hit(0, 0, 1), "no drop / unknown / not a hider");
+    // what a damage event counts as: disguised hits only in "T4b hit" (episode seeker too), undisguised apart
+    CHECK(hns_hit_class(HNS_HD_DISGUISED, 1, 0) == HNS_HC_T4B && hns_hit_class(HNS_HD_HIDDEN, 1, 1) == HNS_HC_T4B,
+          "disguised / hidden, a seeker targets it: T4b hit");
+    CHECK(hns_hit_class(HNS_HD_HIDDEN, 0, 1) == HNS_HC_T4B_EPISODE && hns_hit_class(HNS_HD_DISGUISED, 0, 0) == HNS_HC_OTHER,
+          "no targeter at the sample: the running episode's seeker, else other damage");
+    CHECK(hns_hit_class(HNS_HD_NONE, 1, 1) == HNS_HC_UNDISGUISED && hns_hit_class(HNS_HD_NONE, 0, 1) == HNS_HC_OTHER &&
+          hns_hit_class(-1, 1, 1) == HNS_HC_OTHER, "undisguised: counted apart (never T4b); not a hider: other");
+    // the T4b verdict reads the watcher's sampled HP, so a HIT verdict always follows a damage event in the same tick
+    CHECK(hns_t4b_verdict(100, 76, 10.f, 10.1f) == HNS_T4B_HIT && hns_human_hit(100, 76, HNS_HD_DISGUISED),
+          "the drop the verdict sees is the drop the watcher counts");
     printf("ok   N2 fair seekers: disguised human only close (%.0f m), moved > %.0f m / fired within %.0f s, or found (%.0f s); "
            "undisguised normal; T4b hits\n", HNS_DETECT_M, HNS_HMOVE_M, HNS_HTELL_S, HNS_HFOUND_S);
 }

@@ -229,7 +229,22 @@ public sealed partial class HideAndSeekLoaderTests
         Assert.Contains("hns: human detection seeker=%d reason=%s d=%.1f", b, StringComparison.Ordinal);
         // T4b: one line per seeker hit on the human hider, counted; the HP watcher runs in the seek phase
         Assert.Contains("hns: T4b: bot seeker %d damaged the human hider", b, StringComparison.Ordinal);
-        Assert.Matches(new Regex(@"if\s*\(\s*by\s*\)\s*\{\s*g_hns_st_t4b_hit\+\+;"), b);
+        // only a disguised / hidden human's hit is a T4b hit (also by the running episode's seeker); undisguised apart
+        Assert.Matches(new Regex(@"if\s*\(\s*hc\s*==\s*HNS_HC_T4B\s*\|\|\s*hc\s*==\s*HNS_HC_T4B_EPISODE\s*\)\s*\{\s*g_hns_st_t4b_hit\+\+;"), b);
+        Assert.Matches(new Regex(@"else\s+if\s*\(\s*hc\s*==\s*HNS_HC_UNDISGUISED\s*\)\s*g_hns_st_hit_undis\+\+;"), b);
+        Assert.Matches(new Regex(@"if\s*\(\s*prev_lvl\s*==\s*HNS_HD_NONE\s*\)\s*return\s+targeter\s*\?\s*HNS_HC_UNDISGUISED\s*:\s*HNS_HC_OTHER;"), p);
+        // the T4b verdict reads the watcher's sample, so a HIT is always counted by the watcher first
+        Assert.Matches(new Regex(@"int32_t\s+hp\s*=\s*g_hns_hhp;\s*//[^\n]*\n\s*int\s+v\s*=\s*hns_t4b_verdict\("), b);
+        // the human hider's raw state / block id, one line on change (which explanation of embROOM1 holds)
+        Assert.Contains("hns: human hider state=%d block=%d (%s)", b, StringComparison.Ordinal);
+        // a hidden human: the in-view line ends in front of its cell, as detection's
+        Assert.Matches(new Regex(@"t3_v3\s+lp\s*=\s*lvl\s*==\s*HNS_HD_HIDDEN\s*\?\s*hns_front_of\(\s*p\s*,\s*me\s*\)\s*:\s*p;"), b);
+        // Tier 3's own switches (B5 re-pick, hearing) go through the N2 rule and are counted
+        Assert.Matches(new Regex(@"int\s+q\s*=\s*hns_t3_gate\(\s*ai\s*,\s*c\s*,\s*d\s*,\s*0\s*\);\s*if\s*\(\s*q\s*==\s*HNS_HACQ_NO\s*\)\s*continue;"), a);
+        Assert.Matches(new Regex(@"if\s*\(\s*bq\[k\]\s*>\s*0\s*\)\s*hns_t3_took\(\s*ai\s*,\s*bq\[k\]\s*,\s*bdst\[k\]\s*,\s*0\s*\);"), a);
+        Assert.Matches(new Regex(@"int\s+hq\s*=\s*hns_t3_gate\(\s*ai\s*,\s*who\s*,\s*hd\s*,\s*1\s*\);\s*if\s*\(\s*hq\s*==\s*HNS_HACQ_NO\s*\)\s*return;"), a);
+        Assert.Matches(new Regex(@"if\s*\(\s*hq\s*>\s*0\s*\)\s*hns_t3_took\(\s*ai\s*,\s*hq\s*,\s*hd\s*,\s*1\s*\);"), a);
+        Assert.Matches(new Regex(@"if\s*\(\s*why\s*\)\s*hns_human_detect\(\s*b\s*,\s*why\s*,\s*d\s*,"), b);
         Assert.Matches(new Regex(@"if\s*\(\s*phase\s*==\s*3\s*\)\s*hns_human_tick\(\);"), b);
         // the "fired" tell: both shot hooks report the human's gunshots before Tier 3's hearing (independent of b3's switch)
         Assert.Equal(2, Regex.Matches(a, @"hns_note_shot\(\s*ws\s*,\s*ra\s*\);\s*t3_shot_event\(\s*ws\s*,\s*ra\s*\);").Count);

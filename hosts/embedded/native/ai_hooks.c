@@ -781,8 +781,11 @@ static float b5_hpfrac(void *nc) {               // nc: klass-checked, alive
     int32_t h = T3C(t3_fn_iid, T3_RVA_GETHP)(nc, 0), m = T3C(t3_fn_iid, T3_RVA_GETMAXHP)(nc, 0);
     return m > 0 ? (float)h / (float)m : 1.f;
 }
+// Hide and seek N2 (hns_bots.c): the guard for Tier 3's own switches onto the human hider, and the count after one took.
+static int hns_t3_gate(void *ai, void *c, float d, int heard);
+static void hns_t3_took(void *ai, int acq, float d, int heard);
 // Every RP_PERIOD in ENGAGE: score the cached enemies, Linecast at most the two best that could win, SetTarget the first
-// visible one. Never stores AILogic+0x48 itself.
+// visible one. Never stores AILogic+0x48 itself. A disguised, unfound human hider is no candidate (hns_t3_gate).
 static void b5_repick(t3_bot_t *e, void *ai, void *tgt, t3_v3 me, t3_v3 tp) {
     float now = g_t3_now;
     if (now < e->repick_next && now + 1.f >= e->repick_next) return;
@@ -791,7 +794,8 @@ static void b5_repick(t3_bot_t *e, void *ai, void *tgt, t3_v3 me, t3_v3 tp) {
     int recent = e->hurt_t > 0.f && now >= e->hurt_t && now - e->hurt_t < RP_HURT_S;
     float cur = t3_tgt_score(t3_dxz(me, tp), b5_hpfrac(tgt), recent && e->hurt_by == tgt, b5_mates_on(e, tgt), 1,
                              !e->los_clear);
-    void *best[2] = { 0, 0 }; float bs[2] = { -1e9f, -1e9f }; t3_v3 bp[2] = { { 0, 0, 0 }, { 0, 0, 0 } };
+    void *best[2] = { 0, 0 }; float bs[2] = { -1e9f, -1e9f }, bdst[2] = { 0, 0 }; t3_v3 bp[2] = { { 0, 0, 0 }, { 0, 0, 0 } };
+    int bq[2] = { -1, -1 };                      // hns_t3_gate's answer for each (-1: not the mode-7 human hider)
     void *en[AW_EN_MAX];
     int nen = t3_enemies_live(ai, e->nc, en, AW_EN_MAX);
     for (int i = 0; i < nen; i++) {
@@ -803,10 +807,14 @@ static void b5_repick(t3_bot_t *e, void *ai, void *tgt, t3_v3 me, t3_v3 tp) {
         if (!(d <= RP_RANGE)) continue;
         float ub = t3_tgt_score(d, 0.f, hm, 0, 0, 0);      // upper bound: hp 0, nobody else on it
         if (ub <= cur + RP_MARGIN || ub <= bs[1]) continue;
+        int q = hns_t3_gate(ai, c, d, 0);
+        if (q == HNS_HACQ_NO) continue;          // hide and seek N2: a disguised, still, unfound human hider
         float sc = t3_tgt_score(d, b5_hpfrac(c), hm, b5_mates_on(e, c), 0, 0);
         if (sc <= cur + RP_MARGIN) continue;
-        if (sc > bs[0]) { best[1] = best[0]; bs[1] = bs[0]; bp[1] = bp[0]; best[0] = c; bs[0] = sc; bp[0] = cp; }
-        else if (sc > bs[1]) { best[1] = c; bs[1] = sc; bp[1] = cp; }
+        if (sc > bs[0]) {
+            best[1] = best[0]; bs[1] = bs[0]; bp[1] = bp[0]; bdst[1] = bdst[0]; bq[1] = bq[0];
+            best[0] = c; bs[0] = sc; bp[0] = cp; bdst[0] = d; bq[0] = q;
+        } else if (sc > bs[1]) { best[1] = c; bs[1] = sc; bp[1] = cp; bdst[1] = d; bq[1] = q; }
     }
     int32_t mask = ~T3_RD(int32_t, ai, AI_ENEMYL);
     for (int k = 0; k < 2 && best[k]; k++) {
@@ -816,6 +824,7 @@ static void b5_repick(t3_bot_t *e, void *ai, void *tgt, t3_v3 me, t3_v3 tp) {
         T3C(t3_fn_settgt, T3_RVA_SETTARGET)(ai, best[k], 0);
         if (T3_RD(void *, ai, AI_TARGET) != best[k]) return;           // patched away: nothing changed
         g_st_repick++;
+        if (bq[k] > 0) hns_t3_took(ai, bq[k], bdst[k], 0);             // the human hider: counted as an acquisition
         if (!g_t3_once_repick) {
             g_t3_once_repick = 1;
             LOGI("t3: b5 first re-pick: bot %d score %.0f > current %.0f + %.0f", (int)e->inst_id, bs[k], cur, RP_MARGIN);
@@ -1186,10 +1195,14 @@ static void aw_tick(t3_bot_t *e, void *ai) {
         void *en[AW_EN_MAX]; int nen = t3_enemies_live(ai, e->nc, en, AW_EN_MAX), live = 0;
         for (int i = 0; i < nen; i++) if (en[i] == who) { live = 1; break; }   // still an enemy, from the live list
         if (!who || !live || T3_RD(uint8_t, who, NC_STATUS) == 3) return;
+        float hd = t3_dxz(t3_bot_pos(e, ai), t3_pos(who));
+        int hq = hns_t3_gate(ai, who, hd, 1);
+        if (hq == HNS_HACQ_NO) return;          // hide and seek N2: a disguised human hider without a tell is no target
         if (T3_RD(void *, ai, AI_TARGET) != who) {
             T3C(t3_fn_settgt, T3_RVA_SETTARGET)(ai, who, 0);
             if (T3_RD(void *, ai, AI_TARGET) != who) return;   // SetTarget did not take (IFix): leave stock alone
             e->unconf_tgt = who;                 // known by ear only until pk_pre sees it (H_CLOSE never goes live)
+            if (hq > 0) hns_t3_took(ai, hq, hd, 1);   // the human hider: a detection (reason shot / moved) or found
         }
         e->ls_pos = e->aw_pos; e->ls_t = now; e->ls_target = who;
         e->aw_react_t = now;

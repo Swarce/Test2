@@ -2353,7 +2353,8 @@ project key (cert bfa12fc0…4928). Content and device checklist: [embROOM1 buil
 - **N2, fair bot seekers against a disguised player** (design
   [hide-and-seek.md, N2](design/hide-and-seek.md#n2-fair-bot-seekers-against-a-disguised-player-embnav2)). Which path
   acquired the human in embROOM1: SearchState / WarnningState -> `CheckEnemy` -> H_CHK -> `hns_chk`'s human branch, which
-  took a disguised (block id, state 0) human hider as a normal target; the window's counters rule out the others
+  took the human hider as a normal target whenever the stock state getter read 0 (two candidate reasons, see the review
+  fixes below: disguised but not snapped, or the getters read 0 for the local human); the window's counters rule out the others
   (`patrol acquisitions=0`, Tier 3 OnDamaged calls unchanged at 43, `heard=0/0`; AttackState::Execute and shots rose and
   Tier 3 learned PlayerStateManager, i.e. a bot targeted the human, at 1670.9 s). Only detection counted the human, and it
   required state 1, so `human detections` and the T4b verdict stayed 0. Now a disguised or hidden human hider is acquired
@@ -2369,3 +2370,26 @@ project key (cert bfa12fc0…4928). Content and device checklist: [embROOM1 buil
   `8be091e0f9d8c8e5c4e217b247a979050c8a1a9acf779373e7269b94369f8196`; no server change (libcnrsrv.so as N1).
   Expected; to be confirmed on a device: a still, disguised player is shot only after a `reason=close` detection (or
   `moved` / `shot`), and every bot hit logs a `T4b:` line with `T4b hit=` > 0 at the round end.
+- **N2 review fixes** (two reviews, each finding checked against the code and the binary). Held and fixed:
+  the embROOM1 diagnosis is now stated as two candidates, not a fact: (a) disguised but not snapped (state 0, block id
+  set) or (b) the stock getters read 0 for the local human (`GetHideNSeekState` 0x32AABEC returns 0 when
+  `photonPlayer` at +0xF0 is null, `cbz x19` at 0x32AAC68, else reads custom property `s`; never seen on a device). Under
+  (b) N2 would change nothing; a new line `hns: human hider state=S block=B (level)` (on change in the seek phase, first 16
+  per match; functional, outside cnr_diag) decides. `T4b hit` now counts only hits on a disguised or hidden human;
+  seeker hits on an undisguised human hider count apart (`undisguised hits=` in the N2 round-end line, their own log
+  line). A hit on a disguised human while no seeker targets it at that 0.1 s sample but a T4b episode runs is that
+  episode's seeker's T4b hit (`(episode seeker, no longer targeting it)`), and the episode verdict reads the same HP
+  samples (start HP too), so a HIT verdict always comes with a counted hit (`hns_hit_class` in hns_pure.h, self-tested).
+  For a hidden (state 1) human, `hns_chk`'s in-view line ends 0.6 m in front of its cell as detection's does (it would end
+  inside the block otherwise); the design no longer promises that every seeker fights a found hidden human, the stock
+  AttackState's own checks are left to the device. Held as a guard only: the B5 re-pick and the B3 hearing / damage
+  reaction can `SetTarget` without the N2 rule, but both read the stock enemy list, which `RandomPlayer` fills with team
+  2 / 3 players (0x322EFD4 `cmp w8,#2` / `cinc`), so it is empty in mode 7 (`repick=0`, `heard=0/0` in embROOM1); both
+  now ask `hns_t3_gate` (a disguised, unfound human without a tell is skipped; a re-pick needs a tell within 25 m) and a
+  switch that takes is counted as a human acquisition / detection (`by Tier 3 re-pick N, hearing M`). Doc only: the shot
+  tell matters only if a hider can fire, not expected with stock hider weapons (`SwitchHider` turns weapons off).
+  dotnet: 1107 tests (1106 pass + 1 skipped with the real-game variables, 1080 + 27 without); build-boot.sh all host
+  self-tests pass (77 hooks in 2 pages); libcnrboot.so sha256
+  `13a4f02016e7c1702f933f078e3e70f4fcc7ccf184d5f15d27adb2e428aebe2a`; no server change. Expected; to be confirmed on a
+  device: the raw-value line shows a block id while the player is disguised, and bot hits on the disguised player log
+  `T4b:` lines counted in `T4b hit=`.
