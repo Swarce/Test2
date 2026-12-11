@@ -2269,11 +2269,14 @@ project key (cert bfa12fc0…4928). Content and device checklist: [embROOM1 buil
   (the human a hider), 12 role rpcs, 64 disguise blocks; seekers placed at seeker births and frozen; 10 hider spots, 8
   bots hid as blocks; seek phase 203 s; seekers won (no hider left). **T4 answered: shooting a bot's disguise damages
   it** (`T4a disguise hit ... forwarded to AILogic.OnDamaged`, 35 hits; bots fled when found or damaged and died after
-  enough hits). Bot seekers made no detection of the human (`human detections=0`, `T4b hit=0`); the human ended as a
-  seeker. The app was sent to the background four times during the round (the hide phase spans 189 s of wall clock for
+  enough hits). The player hid as a block and was shot by a bot seeker (player's report), about 1684-1701 s by the
+  shot counters, after every bot hider was dead; yet `human detections=0` and `T4b hit=0`: the stock AttackState acquired
+  the disguised human outside the W2 detection rule (bots see through the disguise) and the T4b counters missed the
+  hit. Next: seekers only acquire a disguised, still human within the same close range as bot hiders (or when it
+  moves or shoots), and count that path. The app was sent to the background four times during the round (the hide phase spans 189 s of wall clock for
   67 s of game time).
 - Second HnS Join (recent row): the battle loaded on 32 and the room list was back 6 s later, before the countdown;
-  cause not in the log (the player leaving, or the match ending) — to be asked.
+  the player confirmed they left themselves (not a fault).
 - The accepted caveat showed four times: Peace (create-room), FFA, Team and Stronghold after the HnS session ran
   bot-less on 33 (`botless=hns-session`). This is the main thing to remove next (unloading the old nav mesh).
 - Live workshop: two held sessions ended by the official server with EOF after 154 s and 79 s (earlier runs held 602 s
