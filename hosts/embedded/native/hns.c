@@ -15,6 +15,11 @@
 //                  hns: round end: ...                     (edge into 4: our reading of the counts, time in the seek phase)
 //   hns_h_role   NetworkLogic::SendHideNSeekModeAllocRoleRPC(PhotonPlayer target, bool roleIsHider) 0x331FB3C (static):
 //                  hns: role rpc #k -> none|player id=.. as seeker|hider    (at most HNS_ROLE_LINES per match)
+// Managed exceptions (S2 review BIN-1): GetAllCharacters is called only once the static dictionary reads non-null (its
+// only throw path); get_player has none; GetTeam is a plain byte read for a bot (NetworkCharacter::get_team, +0xC8) and
+// can throw only on the human's path (PhotonNetwork.player or its PlayerLogic null, which Check at the same frame would
+// hit too). If it ever throws, cnr_trace_common's CFI unwinds the exception into set_CurPhase's caller (Update / Check),
+// where Unity logs it as it would a stock one; that frame's phase store is skipped and the next frame retries.
 // Expected; to be confirmed on a device.
 
 #ifndef HNS_FN_ADDR
@@ -30,6 +35,10 @@
 // HideNSeekMode klass: .got slot -> metadata variable -> Il2CppClass* (set_CurPhase 0x3352950: ldr x20,[slot]; ldr x0,[x20]);
 // static fields at klass+0xB8, _curPhase at +0x0; cctor-finished flag at klass+0xE0.
 #define HNS_RVA_GOT_MODE     0x73057B8ULL
+// NetworkCharacter klass, same chain (GetAllCharacters 0x32B46E0: ldr x19,[slot]; ldr x0,[x19]; ldr x8,[x0,#0xb8];
+// ldr x0,[x8,#8]; cbz x0 -> NRE): the static networkCharacters dictionary must be non-null before GetAllCharacters runs.
+#define HNS_RVA_GOT_NC       0x72F9A58ULL
+#define HNS_NC_ST_DICT       0x8
 #define HNS_NC_ISAI          0x88           // NetworkCharacter.isAIplayer
 #define HNS_NC_PID           0xCC           // NetworkCharacter.playerId
 #define HNS_PP_ID            0x10           // PhotonPlayer.ID
@@ -70,6 +79,13 @@ static int hns_read_phase(void) {
         return -1;
     return p;
 }
+// 1 when NetworkCharacter's class is initialised and its static dictionary is set: GetAllCharacters then has no throw
+// path (its only one is the null dictionary, 0x32B4704 cbz -> 0x32B4758 NRE).
+static int hns_dict_ready(void) {
+    uintptr_t var = 0, k = 0, st = 0, dict = 0; uint32_t cctor = 0;
+    return !(hns_ptr(g_il2cpp_base + HNS_RVA_GOT_NC, &var) || hns_ptr(var, &k) || safe_read(k + 0xE0, &cctor, 4) || !cctor ||
+             hns_ptr(k + 0xB8, &st) || hns_ptr(st + HNS_NC_ST_DICT, &dict));
+}
 static int32_t hns_local_id(void) {
     int32_t id = -1;
     if (!hns_fn_ready(HNS_RVA_GETPLAYER, HNS_W_GETPLAYER)) return -1;
@@ -80,7 +96,9 @@ static int32_t hns_local_id(void) {
 // The character list; returns its size (may exceed `cap`; only the first `cap` are filled) or -1 if unreadable.
 static int hns_gather(hns_char_t *out, int cap, int *filled) {
     *filled = 0;
-    if (!hns_fn_ready(HNS_RVA_GETALLCHARS, HNS_W_GETALLCHARS) || !hns_fn_ready(HNS_RVA_GETTEAM, HNS_W_GETTEAM)) return -1;
+    if (!hns_fn_ready(HNS_RVA_GETALLCHARS, HNS_W_GETALLCHARS) || !hns_fn_ready(HNS_RVA_GETTEAM, HNS_W_GETTEAM) ||
+        !hns_dict_ready())
+        return -1;
     uintptr_t list = (uintptr_t)((hns_fn_obj)HNS_FN_ADDR(HNS_RVA_GETALLCHARS))(0), items = 0;
     int32_t size = 0;
     if (!list || hns_ptr(list + HNS_LIST_ITEMS, &items) || safe_read(list + HNS_LIST_SIZE, &size, 4) || size < 0 || size > 4096)

@@ -1826,3 +1826,27 @@ confirmed on a device.
   ... human=in-list team=4|5` (or `MISSING` with a `!` bot: the id collision W1 must handle), `hns: draw: N=12 -> ... 3
   seeker(s)`; about 45 s later `hns: phase 2->3` followed at once by `hns: phase 3->4` and `hns: round end: ...`, then
   the result screen and rewards.
+
+*Stage S2 review fixes* (two independent reviews of 4682367; each finding checked with dg6 before the change). Loader
+only, no server change. Expected; to be confirmed on a device.
+- **BIN-1 (held):** hns.c is the first trace handler that calls managed code, and `cnr_trace_common` had no unwind info
+  (checked: no FDE covered it), so an il2cpp exception thrown inside the handler would end in std::terminate. The
+  trampoline now carries CFI (`.cfi_def_cfa_offset 0x140`, x29/x30 at their save slots; `llvm-dwarfdump --eh-frame`
+  shows the FDE over the whole trampoline): an exception unwinds into the hooked method's caller, as a stock one would.
+  hns.c also calls `GetAllCharacters` only once `NetworkCharacter.networkCharacters` (.got 0x72F9A58, statics +0xB8,
+  +0x8) reads non-null, its only throw path (0x32B4704 `cbz` -> NRE; new hns_hosttest case). The residual case (the
+  human's `GetTeam` path) is written into design/hide-and-seek.md.
+- **BIN-2 (held, log wording only):** the draw thresholds assume `HideNSeekMode.isTest` == false (Check 0x3353484 csinc
+  5/1, Update 0x33544A4 csel 10/2); noted at `hns_draw_seekers` and in the design doc (the static hook has no `this`).
+- **N1 (held, cnr_diag only):** new flag `TF_NOHITLOG` (functional handler rows only; diag_selftest checks the tag rule
+  and the counts) on the `set_CurPhase` row, so Update's per-frame calls no longer spend its 40 per-hit trace lines.
+- **N2 (held, wording):** the role-RPC row's reason now reads "confirms the draw ran and which roles reached a
+  PhotonPlayer" (the seeker count follows from N); the docs say W1 must delete the row in the change that adds H_ROLE.
+- **N3 (held):** the gate thread's W0 switch is the pure `hns_w0_wanted(no_hns)` (hns_pure.h), tested in hns_selftest
+  and checked against `cnr_trace_wanted` for the TF_HNS rows in diag_selftest; the C# loader test matches the rows and
+  calls with whitespace-tolerant regexes.
+- Tests: 1094 in total (no new C# tests; the hide-and-seek rows are now matched token-wise); with the real-game
+  variables 1093 pass and 1 is skipped, without them 1070 pass and 24 are skipped. build-boot.sh: all host self-tests
+  pass. libcnrboot.so sha256 aeca2555…; libcnrsrv.so unchanged (no server code changed).
+- What the next device log should show (expected; to be confirmed on a device): the same as stage S2; with
+  `files/cnr_diag` no `trace: HideNSeekMode::set_CurPhase #n` lines (the `hns:` lines stay); no abort in mode 7.

@@ -55,10 +55,27 @@ Both handlers return 0, so the hooked methods run unchanged.
     nobody .., to the local player ..); human ... team ..`;
   - at the edge into 4: `hns: round end: <our reading of the counts>; seek phase lasted T ms`.
 - `SendHideNSeekModeAllocRoleRPC(PhotonPlayer target, bool roleIsHider)` is static: `hns: role rpc #k -> none|player
-  id=.. as seeker|hider` (at most 16 per match). This row was added to the design's single `set_CurPhase` hook: while
-  bot roles go nowhere the phase-2 team counts show at most the player's own role, so only the RPCs show how many
-  seekers the draw picked. W1 replaces it with the H_ROLE stub (which needs the caller's lr and sp; checker K3.1).
+  id=.. as seeker|hider` (at most 16 per match). This row was added to the design's single `set_CurPhase` hook. The
+  seeker count itself follows from N (the `hns: draw:` line prints it); the RPC lines confirm that the draw actually ran
+  and which roles reached a PhotonPlayer. W1 replaces it with the H_ROLE stub at the same first word (which needs the
+  caller's lr and sp; checker K3.1) and must delete this `TRACE_TARGETS` row in the same change: the row turns `D10103FF`
+  into `b stub`, so H_ROLE's expect word would never match, and diag_selftest's duplicate-RVA check covers only the
+  trace table.
 - The battle start (`NetworkLogic::Start`) resets the phase and RPC bookkeeping.
+- With `files/cnr_diag` the `set_CurPhase` row logs no per-hit `trace:` lines (`TF_NOHITLOG`): Update hits it every
+  frame, so the 40-line budget would be gone within a second of the countdown; the handler's `hns:` lines stand in.
+- The draw table and the round-end reading assume `HideNSeekMode.isTest` (+0x11) is false, as in normal play (with it
+  the stock code aborts only at N <= 1 and leaves phase 0 at N >= 2 instead of 10: Check 0x3353484, Update 0x33544A4).
+  The static hook has no `this`; only the log wording would differ.
+- **Managed exceptions.** These are the first trace handlers that call managed code. `GetAllCharacters` is called only
+  once `NetworkCharacter.networkCharacters` (klass via .got 0x72F9A58, statics +0xB8, +0x8) reads non-null, which is its
+  only throw path (0x32B4704 `cbz x0` -> NRE); `get_player` has none; `GetTeam` on a bot is the byte read at +0xC8
+  (`NetworkCharacter::get_team` 0x32A1E5C) and can throw only on the human's path (PhotonNetwork.player or its
+  PlayerLogic null; `Check` reads the same list in the same frame). As a backstop the loader's `cnr_trace_common`
+  trampoline carries CFI (FDE checked with `llvm-dwarfdump --eh-frame`), so a C++ (il2cpp) exception thrown in a handler
+  unwinds through it into the hooked method's caller, as if the hooked method had thrown at its entry: Unity logs it
+  from `Update` as it would a stock one, that frame's phase store is skipped and the next frame retries. Without the CFI
+  the unwinder would stop at the trampoline and call std::terminate (abort). Expected; to be confirmed on a device.
 
 **Switch.** `files/cnr_no_hns` (read once at the loader's start) turns all of W0 off: the label word, the three spawn
 fallbacks and the two log hooks. Dev switch only; W0 changes nothing outside mode 7.
@@ -66,8 +83,10 @@ fallbacks and the two log hooks. Dev switch only; W0 changes nothing outside mod
 **Tests.** `hns_selftest.c` (the label word against the branch encoder, the three trampolines and their list fields,
 the summary with the human present or missing, the draw table, the round-end reading, the RPC counters, the
 character line), `hns_hosttest.c` (hns.c's handlers on fake il2cpp objects: one edge per real change, no managed call
-on the no-change path, the battle-start reset, the id collision, an undecoded method), `diag_selftest.c` (the two
-rows, `TF_HNS` never behind `cnr_diag`, the counts with and without `cnr_no_hns`), `boot_selftest.c` (the shared
+on the no-change path, the battle-start reset, the id collision, an undecoded method, a null character dictionary),
+`diag_selftest.c` (the two rows, `TF_HNS` never behind `cnr_diag`, `TF_NOHITLOG`, the counts with and without
+`cnr_no_hns`, and `hns_w0_wanted` (the gate thread's switch for the label word and the spawn fallbacks) agreeing with
+the hooks' switch), `boot_selftest.c` (the shared
 encoder reproduces the list-2 trampoline; the new slots fit the slab window). All run by `build-boot.sh`.
 
 ### What the next device log should show (W0; expected, to be confirmed on a device)
@@ -84,7 +103,7 @@ encoder reproduces the list-2 trampoline; the new slots fit the slab window). Al
    (player seeker) or `no seeker left: hiders win` (player hider); then the result screen and rewards.
 
 These answer the W1 questions: is the human in the character list (`human=in-list` vs `MISSING` with a `!` bot, which
-would need W1's human fallback), how many seekers the draw picks (`role rpc` lines), and whether the round ends at the
+would need W1's human fallback), whether the draw ran and which roles reached a player (`role rpc` lines), and whether the round ends at the
 seek phase (`phase 3->4` right after `2->3`).
 
 ## Corrections to the design found against the binary

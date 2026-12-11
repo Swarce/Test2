@@ -23,6 +23,10 @@
 #include <string.h>
 #include "stub.h"
 
+// 1 when boot.c's gate thread installs the W0 words (the wait label and the spawn fallbacks 4/5/6); the log hooks follow
+// the same switch through cnr_trace_wanted (trace_targets.h).
+static inline int hns_w0_wanted(int no_hns) { return !no_hns; }
+
 // ---- 1. the wait label --------------------------------------------------------------------------------------------
 // 0x44C7D30 cmp w20,#0x13 ; 0x44C7D34 b.le 0x44C7D94 (the countdown label "InGame_WaittingStart: {n}") ; the fall-through
 // builds "Survival_WaitJoin: {PlayerCount}/10". Clear at rest (disk word = memory word, chk/w.py), so it lands at tick 0.
@@ -97,7 +101,10 @@ static inline void hns_summarize(const hns_char_t *c, int n, int32_t local_id, h
     }
 }
 // Seekers the stock draw gives N characters (HideNSeekMode::Check: N <= 5 aborts with phase 4, 6..11 -> 2, exactly 12 -> 3,
-// more than 12 -> no roles).
+// more than 12 -> no roles). The thresholds here and in hns_end_reading assume HideNSeekMode.isTest (+0x11) == false, as in
+// normal play: with isTest the stock code aborts only at N <= 1 (Check 0x3353484 csinc 5/1) and leaves phase 0 at N >= 2
+// instead of 10 (Update 0x33544A4 csel 10/2). The static set_CurPhase hook has no `this`, so only the log wording is
+// affected; the game's own decisions are untouched.
 static inline int hns_draw_seekers(int n) { return n <= 5 ? 0 : n < 12 ? 2 : n == 12 ? 3 : 0; }
 
 // Our reading of the counts at the edge into phase 4 (the result screen is what counts). The game ends the round once the

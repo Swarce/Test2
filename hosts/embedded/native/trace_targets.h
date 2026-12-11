@@ -44,6 +44,10 @@
 #define TF_FUNC  16u
 #define TF_DIAG  32u
 #define TF_HNS   64u
+//  TF_NOHITLOG  (with TF_FUNC only) no per-hit `trace:` lines even with cnr_diag: for a site hit every frame, whose
+//               handler logs its own lines (set_CurPhase: Update calls it each frame, so the TRACE_MAX budget would be
+//               spent on near-identical lines within a second of the countdown and never reset; S2 review N1).
+#define TF_NOHITLOG 128u
 
 // Optional per-site handler (navmesh loader step, mapsel.c): called on EVERY hit, before the TRACE_MAX budget and the
 // TF_ARM check, with the hooked method's x0..x4. It returns 0 to resume the method, or another address to resume at
@@ -130,9 +134,12 @@ static const cnr_trace_target_t TRACE_TARGETS[] = {
     //    character list (N, seekers, hiders, the human's team, bots whose id equals the local actor id), the draw summary
     //    at the edge into phase 2 and the round end at the edge into phase 4.
     //  - NetworkLogic::SendHideNSeekModeAllocRoleRPC(PhotonPlayer target, bool roleIsHider) (static): one line per role
-    //    sent by the draw (target or none, seeker or hider), so the log shows how many seekers were drawn even though the
-    //    bots' roles go nowhere yet (W1 replaces this entry with the H_ROLE stub, which needs lr and sp: K3.1).
-    { "HideNSeekMode::set_CurPhase",                  0x33528CCULL, 0xA9BE57FEu, TF_FUNC | TF_HNS, hns_h_phase },
+    //    sent by the draw (target or none, seeker or hider). The seeker count already follows from N (the `hns: draw:`
+    //    line); these lines confirm that the draw actually ran and which roles reached a PhotonPlayer. W1 replaces this
+    //    entry with the H_ROLE stub at the same first word (it needs lr and sp: K3.1) and must delete this row in the same
+    //    change: the row turns D10103FF into `b stub`, so H_ROLE's expect word would never match (diag_selftest checks
+    //    duplicate RVAs only within this table).
+    { "HideNSeekMode::set_CurPhase",                  0x33528CCULL, 0xA9BE57FEu, TF_FUNC | TF_HNS | TF_NOHITLOG, hns_h_phase },
     { "NetworkLogic::SendHideNSeekModeAllocRoleRPC",  0x331FB3CULL, 0xD10103FFu, TF_FUNC | TF_HNS, hns_h_role },
 };
 #define N_TRACE_TARGETS ((int)(sizeof(TRACE_TARGETS) / sizeof(TRACE_TARGETS[0])))
@@ -140,7 +147,7 @@ static const cnr_trace_target_t TRACE_TARGETS[] = {
 // The counts THIS build expects: change them together with the table (a row added without its tag or its count fails
 // diag_selftest). embPOL1: 8 functional + 41 diagnostic = 49 (the device log of embLIVE3 shows `trace: hooked` x49).
 // HnS W0: +2 functional, both TF_HNS (set_CurPhase, as the checker planned, and SendHideNSeekModeAllocRoleRPC, added
-// because the phase counts alone cannot show how many seekers the draw picked while bot roles go nowhere).
+// to confirm that the draw ran and which roles reached a PhotonPlayer; the seeker count itself follows from N).
 // Planned: embROOM1 adds 2 functional (LobbyRoomWindow::OnEnable, LobbyRoomCtrl::JoinRoomAndStart).
 #define CNR_TRACE_FUNC_EXPECTED 10
 #define CNR_TRACE_HNS_EXPECTED  2
@@ -171,6 +178,7 @@ static inline int cnr_trace_tag_ok(const cnr_trace_target_t *t) {
     int f = (t->flags & TF_FUNC) != 0, d = (t->flags & TF_DIAG) != 0;
     if (f == d) return 0;
     if ((t->flags & TF_HNS) && (!f || !t->handler)) return 0;
+    if ((t->flags & TF_NOHITLOG) && (!f || !t->handler)) return 0;
     int works = t->handler != 0 || (t->flags & TF_ARMER) != 0;
     return f == works;
 }
@@ -180,9 +188,10 @@ static inline int cnr_trace_wanted(uint32_t flags, int diag, int no_hns) {
     if ((flags & TF_HNS) && no_hns) return 0;
     return (flags & TF_FUNC) != 0 || ((flags & TF_DIAG) != 0 && diag);
 }
-// Log per-hit lines for this entry? Only with cnr_diag (a functional hook logs once, at install, otherwise).
+// Log per-hit lines for this entry? Only with cnr_diag (a functional hook logs once, at install, otherwise), and never for
+// a TF_NOHITLOG entry (its handler's own lines stand in).
 static inline int cnr_trace_logs_hits(uint32_t flags, int diag) {
-    return diag && (flags & (TF_FUNC | TF_DIAG)) != 0;
+    return diag && (flags & (TF_FUNC | TF_DIAG)) != 0 && !(flags & TF_NOHITLOG);
 }
 // The WarehouseWindow pair is one unit: whunlisten only with the marker; the forcehook only with the marker AND an
 // installed whunlisten (a forcehook without its unlisten leaves a second listener copy on the destroyed window: the

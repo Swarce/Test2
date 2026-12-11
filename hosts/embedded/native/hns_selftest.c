@@ -124,7 +124,15 @@ static void chars_line(void) {
     printf("ok   chars line: pid:team<a|H>, '!' on a bot with the local id, truncation\n");
 }
 
+// The W0 switch (files/cnr_no_hns): boot.c's gate thread asks hns_w0_wanted for the label word and the spawn fallbacks,
+// trace_targets.h's cnr_trace_wanted for the two log hooks (diag_selftest.c checks that the two agree).
+static void w0_switch(void) {
+    CHECK(hns_w0_wanted(0) && !hns_w0_wanted(1), "hns_w0_wanted(no_hns)");
+    printf("ok   switch: files/cnr_no_hns drops the label word and the spawn fallbacks\n");
+}
+
 int main(void) {
+    w0_switch();
     label_word();
     spawn_cases();
     phases();

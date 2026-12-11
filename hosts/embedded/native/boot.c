@@ -718,6 +718,12 @@ static void install_force_onaddlistener_hook(uintptr_t base) {
 // The two MutiplayCheatProtect entries are EARLY_STUBS (movz w0,#0 ; ret): their expect is the stub's first
 // word, so they are hooked only after the stub is in place and the displaced word is that movz.
 // Logging goes through __android_log_print, which takes only liblog's own lock; we never hook liblog.
+// Unwinding (S2 review BIN-1): cnr_trace_common carries CFI, so a managed exception thrown inside a handler (il2cpp throws
+// C++ exceptions; hns.c calls managed methods) unwinds through cnr_trace_log and cnr_trace_common straight into the hooked
+// method's caller, as if the hooked method had thrown at its entry, instead of hitting a frame without unwind info
+// (std::terminate). It is entered by b + br from the site's first word, so at its entry x30 still holds the caller's
+// return address and sp the caller's sp: CFA = sp + 0x140 after the push, x29/x30 at their save slots. The stub slot is
+// never on the stack.
 #define TRACE_MAX 40
 // The table (TRACE_TARGETS), its flags (TF_FUNC / TF_DIAG and the logging flags TF_ARMER / TF_ARM / TF_EXC / TF_STR0)
 // and the handler type live in trace_targets.h. Since polish tier 1 (A14) only the TF_FUNC entries are installed by
@@ -845,7 +851,9 @@ __asm__(
     ".hidden cnr_trace_common\n"
     ".type cnr_trace_common,%function\n"
     "cnr_trace_common:\n"
+    "    .cfi_startproc\n"
     "    sub  sp, sp, #0x140\n"
+    "    .cfi_def_cfa_offset 0x140\n"
     "    stp  x0, x1, [sp, #0x00]\n"
     "    stp  x2, x3, [sp, #0x10]\n"
     "    stp  x4, x5, [sp, #0x20]\n"
@@ -856,6 +864,8 @@ __asm__(
     "    stp  x14, x15, [sp, #0x70]\n"
     "    stp  x17, x18, [sp, #0x80]\n"
     "    stp  x29, x30, [sp, #0x90]\n"
+    "    .cfi_offset x29, -0xb0\n"
+    "    .cfi_offset x30, -0xa8\n"
     "    mrs  x9, nzcv\n"
     "    str  x9, [sp, #0xa0]\n"
     "    stp  q0, q1, [sp, #0xb0]\n"
@@ -879,6 +889,8 @@ __asm__(
     "    ldr  x9, [sp, #0xa0]\n"
     "    msr  nzcv, x9\n"
     "    ldp  x29, x30, [sp, #0x90]\n"
+    "    .cfi_restore x29\n"
+    "    .cfi_restore x30\n"
     "    ldp  x17, x18, [sp, #0x80]\n"
     "    ldp  x14, x15, [sp, #0x70]\n"
     "    ldp  x12, x13, [sp, #0x60]\n"
@@ -889,7 +901,9 @@ __asm__(
     "    ldp  x2, x3, [sp, #0x10]\n"
     "    ldp  x0, x1, [sp, #0x00]\n"
     "    add  sp, sp, #0x140\n"
+    "    .cfi_def_cfa_offset 0\n"
     "    br   x16\n"
+    "    .cfi_endproc\n"
     ".size cnr_trace_common, .-cnr_trace_common\n");
 #endif
 extern char cnr_trace_common[];
@@ -1214,7 +1228,7 @@ static void *gate_thread(void *_unused) {
         if (cnr_trace_wanted(TRACE_TARGETS[i].flags, g_diag, g_no_hns)) { left++; ntrace++; } else tdone[i] = 1;
     }
     // hide-and-seek W0: the wait-label word and the spawn fallbacks 4/5/6 (unless files/cnr_no_hns)
-    if (g_no_hns) {
+    if (!hns_w0_wanted(g_no_hns)) {
         for (int i = 0; i < N_HNS_WORD_PATCHES; i++) hwdone[i] = 1;
         for (int i = 0; i < N_HNS_SPAWN_CASES; i++) hsdone[i] = 1;
         LOGI("hns: W0 off (files/" CNR_MARKER_NO_HNS "): stock wait label, no spawn fallback 4/5/6, no hns log hooks");

@@ -42,8 +42,8 @@ static uintptr_t fake_fn(uint64_t rva) {
 static int g_bad;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); g_bad = 1; } } while (0)
 
-static uint8_t klass[0x100], statics[0x20];
-static uintptr_t klass_var;
+static uint8_t klass[0x100], statics[0x20], nc_klass[0x100], nc_statics[0x20], nc_dict[0x40];
+static uintptr_t klass_var, nc_klass_var;
 static void p64(void *at, uintptr_t v) { memcpy(at, &v, 8); }
 static void i32(void *at, int32_t v) { memcpy(at, &v, 4); }
 static void w32(uint64_t rva, uint32_t w) { memcpy((void *)(g_il2cpp_base + rva), &w, 4); }
@@ -65,6 +65,11 @@ static void world(int local_id) {
     i32(klass + 0xE0, 1);
     p64(klass + 0xB8, (uintptr_t)statics);
     i32(statics, 0);
+    p64((void *)(g_il2cpp_base + HNS_RVA_GOT_NC), (uintptr_t)&nc_klass_var);
+    nc_klass_var = (uintptr_t)nc_klass;
+    i32(nc_klass + 0xE0, 1);
+    p64(nc_klass + 0xB8, (uintptr_t)nc_statics);
+    p64(nc_statics + HNS_NC_ST_DICT, (uintptr_t)nc_dict);
     w32(HNS_RVA_GETALLCHARS, HNS_W_GETALLCHARS); w32(HNS_RVA_GETTEAM, HNS_W_GETTEAM); w32(HNS_RVA_GETPLAYER, HNS_W_GETPLAYER);
 }
 // What Update / Check do: call the setter (our handler runs first), then the stock body stores the phase if it changed.
@@ -138,6 +143,16 @@ int main(void) {
     int e2 = g_hns_edges;
     set_phase(1);
     CHECK(g_hns_edges == e2 + 1 && g_hns_last.n == -1 && calls == 1 /* only get_player */, "undecoded GetTeam: %d calls n=%d",
+          calls, g_hns_last.n);
+    // NetworkCharacter.networkCharacters still null (GetAllCharacters would throw a NullReferenceException): not called
+    world(1);
+    add_char(0, 1, 1);
+    p64(nc_statics + HNS_NC_ST_DICT, 0);
+    hns_battle_start();
+    calls = 0;
+    int e3 = g_hns_edges;
+    set_phase(1);
+    CHECK(g_hns_edges == e3 + 1 && g_hns_last.n == -1 && calls == 1 /* only get_player */, "null dictionary: %d calls n=%d",
           calls, g_hns_last.n);
     // the class not initialised yet: the static reads -1, which counts as a change (logged, nothing read wrongly)
     world(1);

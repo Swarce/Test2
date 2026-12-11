@@ -36,7 +36,7 @@ public sealed partial class HideAndSeekLoaderTests
     public void The_wait_label_word_turns_the_b_le_into_a_b_to_the_countdown_block()
     {
         var (rva, expect, word) = LabelRow();
-        Assert.Contains("#define HNS_LABEL_RVA       0x44C7D34ULL", Native("hns_pure.h"));
+        Assert.Matches(new Regex(@"#define\s+HNS_LABEL_RVA\s+0x44C7D34ULL"), Native("hns_pure.h"));
         Assert.Equal(0x5400030Du, expect);                                    // b.le 0x44C7D94
         Assert.Equal(0xDu, expect & 0xF);                                      // cond le
         Assert.Equal(0x44C7D94UL, rva + ((expect >> 5) & 0x7FFFF) * 4);
@@ -63,16 +63,34 @@ public sealed partial class HideAndSeekLoaderTests
     public void The_hide_and_seek_log_hooks_are_functional_and_switchable()
     {
         var t = Native("trace_targets.h");
-        Assert.Contains("{ \"HideNSeekMode::set_CurPhase\",                  0x33528CCULL, 0xA9BE57FEu, TF_FUNC | TF_HNS, hns_h_phase },", t);
-        Assert.Contains("{ \"NetworkLogic::SendHideNSeekModeAllocRoleRPC\",  0x331FB3CULL, 0xD10103FFu, TF_FUNC | TF_HNS, hns_h_role },", t);
-        Assert.Contains("#define CNR_TRACE_HNS_EXPECTED  2", t);
-        Assert.Contains("#define CNR_MARKER_NO_HNS       \"cnr_no_hns\"", t);
+        var table = t[t.IndexOf("TRACE_TARGETS[] = {", StringComparison.Ordinal)..];
+        var phase = Row(table, "HideNSeekMode::set_CurPhase");
+        Assert.Equal((0x33528CCUL, 0xA9BE57FEu, "hns_h_phase"), (phase.Rva, phase.Expect, phase.Handler));
+        Assert.Equal(["TF_FUNC", "TF_HNS", "TF_NOHITLOG"], phase.Flags);   // per-frame site: no per-hit trace lines
+        var role = Row(table, "NetworkLogic::SendHideNSeekModeAllocRoleRPC");
+        Assert.Equal((0x331FB3CUL, 0xD10103FFu, "hns_h_role"), (role.Rva, role.Expect, role.Handler));
+        Assert.Equal(["TF_FUNC", "TF_HNS"], role.Flags);
+        Assert.Matches(new Regex(@"#define\s+CNR_TRACE_HNS_EXPECTED\s+2\b"), t);
+        Assert.Matches(new Regex(@"#define\s+CNR_MARKER_NO_HNS\s+""cnr_no_hns"""), t);
         // never behind cnr_diag: no TF_DIAG row carries TF_HNS
-        Assert.DoesNotMatch(new Regex(@"TF_DIAG[^}\n]*TF_HNS|TF_HNS[^}\n]*TF_DIAG"), t[t.IndexOf("TRACE_TARGETS[] = {", StringComparison.Ordinal)..]);
+        Assert.DoesNotMatch(new Regex(@"TF_DIAG[^}\n]*TF_HNS|TF_HNS[^}\n]*TF_DIAG"), table);
+        // the gate thread follows the same switch for the hooks, the label word and the spawn fallbacks
         var boot = Native("boot.c");
-        Assert.Contains("cnr_trace_wanted(TRACE_TARGETS[i].flags, g_diag, g_no_hns)", boot);
-        Assert.Contains("apply_early_words(HNS_WORD_PATCHES, N_HNS_WORD_PATCHES, hwdone, tick)", boot);
-        Assert.Contains("#include \"hns.c\"", boot);
+        Assert.Matches(new Regex(@"cnr_trace_wanted\(\s*TRACE_TARGETS\[i\]\.flags\s*,\s*g_diag\s*,\s*g_no_hns\s*\)"), boot);
+        Assert.Matches(new Regex(@"if\s*\(\s*!\s*hns_w0_wanted\(\s*g_no_hns\s*\)\s*\)"), boot);
+        Assert.Matches(new Regex(@"apply_early_words\(\s*HNS_WORD_PATCHES\s*,"), boot);
+        Assert.Matches(new Regex(@"install_spawn_case\("), boot);
+        Assert.Matches(new Regex(@"#include\s+""hns\.c"""), boot);
+    }
+
+    private static (ulong Rva, uint Expect, string[] Flags, string Handler) Row(string table, string name)
+    {
+        var m = new Regex(@"\{\s*""" + Regex.Escape(name) + @"""\s*,\s*(0x[0-9A-F]+)ULL\s*,\s*(0x[0-9A-F]+)u\s*,\s*([A-Z_|\s]+?)\s*,\s*(\w+)\s*\}")
+            .Match(table);
+        Assert.True(m.Success, $"TRACE_TARGETS row {name} not found");
+        var flags = m.Groups[3].Value.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Array.Sort(flags, StringComparer.Ordinal);
+        return (Hex64(m.Groups[1].Value), Hex(m.Groups[2].Value), flags, m.Groups[4].Value);
     }
 
     [Fact]
@@ -144,9 +162,9 @@ public sealed partial class HideAndSeekLoaderTests
         throw new InvalidDataException($"rva {rva:X} not in a PT_LOAD segment");
     }
 
-    [GeneratedRegex(@"HNS_LABEL_RVA, (0x[0-9A-F]+)u, (0x[0-9A-F]+)u \}")]
+    [GeneratedRegex(@"HNS_LABEL_RVA\s*,\s*(0x[0-9A-F]+)u\s*,\s*(0x[0-9A-F]+)u\s*\}")]
     private static partial Regex LabelRx();
 
-    [GeneratedRegex(@"\{ (\d), (0x[0-9A-F]+)ULL, (0x[0-9A-F]+)u, ""\w+"" \}")]
+    [GeneratedRegex(@"\{\s*(\d)\s*,\s*(0x[0-9A-F]+)ULL\s*,\s*(0x[0-9A-F]+)u\s*,\s*""\w+""\s*\}")]
     private static partial Regex SpawnRx();
 }
